@@ -42,7 +42,7 @@ as *istats*(1) (signed shorts) and *dstats*(1) (doubles).
 ====
 [source,console]
 ----
-$ pix-bw scene.pix | bw-d | d-u > scene.ushorts
+$ pix-bw scene.pix | cv convert huc hus > scene.ushorts
 $ ustats scene.ushorts
 ----
 Converts a color image to single-channel data, then to unsigned shorts,

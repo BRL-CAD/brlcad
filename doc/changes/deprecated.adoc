@@ -485,12 +485,9 @@ image tools
 	asc2pix' : incorporating into icv
 	Removed as part of distillation effort [deprecated 7.26]
 signal analysis tools
-	a-d', d-a', bw-a', i-a', u-a' : incorporating into cv
-	d-a', d-bw', d-f', d-i', d-u' : incorporating into cv
-	a-d', bw-d', c-d', f-d', i-d', u-d' : incorporating into cv
-	f-d', f-i', d-f', i-f', u-f', u-bw' : incorporating into cv
-	d2-c', double-asc' : incorporating into cv
-	Removed as part of distillation effort [deprecated 7.26]
+	a-d, bw-a, bw-d, c-d, d-a, d-bw, d-f, d-i, d-u, d2-c, double-asc,
+	f-d, f-i, i-a, i-d, i-f, u-a, u-bw, u-d, u-f
+	Replaced by cv; see the migration table in cv(1) [deprecated 7.26]
 include/bu/ptbl.h
 	BU_PTBL_BASEADDR, BU_PTBL_LASTADDR, BU_PTBL_END
 	Removed as private implementation detail [deprecated 7.26]

@@ -50,13 +50,11 @@ several common formats including PNG, RLE, PPM, PS, and SUN images as
 well as a variety of image processing tools that work on raw image
 data.  This includes LIBICV.
 
-There are a variety of signal processing utilities (e.g. *mod, ifft,
-dfft, s-i, i-d, cv, wavelet) in the package that categorically
-manipulate raw data streams according to specified criteria.  These
-manipulations include data conversion and filtering capabilities as
-well as various transformations including discrete and non-discrete
-Fast Fourier transforms (FFT) and wavelet decomposition.  It may make
-sense to merge this capability into ICV.
+= Signal Processing (CV) =
+
+LIBCV provides one-dimensional sample processing for utilities such as
+dmod, dfft, and dconv.  The cv command converts raw sample streams and
+documents replacements for the deprecated signal converters.
 
 = Network Package Library =
 

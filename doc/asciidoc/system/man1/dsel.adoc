@@ -79,7 +79,7 @@ before writing _head_scaled.d_.
 [[see_also]]
 == SEE ALSO
 
-*brlcad*(1), *dconv*(1), *dmod*(1), *dstats*(1), *dpeak*(1), *d-f*(1), *f-d*(1)
+*brlcad*(1), *cv*(1), *dconv*(1), *dmod*(1), *dstats*(1), *dpeak*(1)
 
 [[author]]
 == AUTHOR

@@ -14,7 +14,6 @@ dsp_add             src/util/dsp_add.c
 
 # others:
 3dm-g
-a-d                 src/sig/a-d.c
 alias-pix           src/util/alias-pix.c
 all_sf              src/irprep/all_sf.c
 anim_cascade        src/anim/anim_cascade.c
@@ -36,21 +35,12 @@ breplicator
 brickwall           src/proc-db/brickwall.c
 brlman
 burst               src/burst/burst.c
-bw-a                src/util/bw-a.c
-bw-d                src/sig/bw-d.c
 bwish
-c-d                 src/sig/c-d.c
 chan_add            src/anim/chan_add.c
 check-express
 clutter             src/proc-db/clutter.c
 contours            src/proc-db/contours.c
 csgbrep
-d-a                 src/sig/d-a.c
-d-bw                src/sig/d-bw.c
-d-f                 src/sig/d-f.c
-d-i                 src/sig/d-i.c
-d-u                 src/sig/d-u.c
-d2-c                src/sig/d2-c.c
 damdf               src/sig/damdf.c
 dauto               src/sig/dauto.c
 dauto2              src/sig/dauto2.c
@@ -59,15 +49,12 @@ ddisp               src/sig/ddisp.c
 dem-g               src/conv/dem-g.c
 dfft                src/sig/dfft.c
 dmod                src/sig/dmod.c
-double-asc          src/util/double-asc.c
 dpeak               src/sig/dpeak.c
 dsel                src/sig/dsel.c
 dstats              src/sig/dstats.c
 dwin                src/sig/dwin.c
 euclid_format       src/conv/euclid/euclid_format.c
 euclid_unformat     src/conv/euclid/euclid_unformat.c
-f-d                 src/sig/f-d.c
-f-i                 src/sig/f-i.c
 fbgammamod          src/fb/fbgammamod.c
 fence               src/shapes/fence.c
 fhor                src/sig/fhor.c
@@ -82,9 +69,6 @@ gastank             src/shapes/gastank.c
 globe               src/proc-db/globe.c
 handle              src/shapes/handle.c
 human               src/libged/human.c
-i-a                 src/sig/i-a.c
-i-d                 src/sig/i-d.c
-i-f                 src/sig/i-f.c
 ihist               src/sig/ihist.c
 imod                src/sig/imod.c
 isst
@@ -144,10 +128,6 @@ tgf-g
 torii               src/proc-db/torii.c
 ttcp                src/util/ttcp/ttcp.c
 tube                src/proc-db/tube.c
-u-a                 src/sig/u-a.c
-u-bw                src/sig/u-bw.c
-u-d                 src/sig/u-d.c
-u-f                 src/sig/u-f.c
 umod                src/sig/umod.c
 ustats              src/sig/ustats.c
 vegetation          src/proc-db/vegetation.c

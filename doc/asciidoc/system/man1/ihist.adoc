@@ -65,7 +65,7 @@ be fed to a plotting program.
 [[see_also]]
 == SEE ALSO
 
-*brlcad*(1), *istats*(1), *imod*(1), *ustats*(1), *bw-d*(1)
+*brlcad*(1), *cv*(1), *istats*(1), *imod*(1), *ustats*(1)
 
 [[author]]
 == AUTHOR

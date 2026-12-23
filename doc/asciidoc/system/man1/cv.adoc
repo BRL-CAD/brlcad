@@ -4,20 +4,26 @@
 :manmanual: BRL-CAD
 
 == NAME
-cv - convert binary data files between representation formats
+cv - convert numeric data and raw sample streams
 
 == SYNOPSIS
 
 [source]
 ----
 cv in_pat out_pat [[infile] outfile]
+cv convert [-s factor | -n] [-i] from to [values ...]
+cv bytes high|low
+cv extract [-r] [-i] [-m] [-p] [-z]
+cv interleave real_file imag_file
+cv dump [-a] [-c] [-f format] [-s size] [-w width] [-n height] [-# depth] [file]
+cv bitmap [-a] [-s size] [-w width] [-n height] [file]
 ----
 
 
 [[description]]
 == DESCRIPTION
 
-*cv* converts a stream of binary numbers from one representation
+In its original pattern syntax, *cv* converts a stream of binary numbers from one representation
 (format) to another, reading from _infile_ and writing the converted
 result to _outfile_. Each format is described by a short pattern (no
 embedded blanks) drawn from the choices `[h|n][s|u][c|s|i|l|d|8|16|32|64]`:
@@ -58,6 +64,93 @@ For example, `hui` is a host unsigned int and `nl` is a network
 *outfile*::
   File to write the converted data to. Present only when two filenames
   are supplied; otherwise output goes to standard output.
+
+== SAMPLE STREAMS
+
+*cv convert* reads from standard input and writes to standard output. It
+accepts `huc` (unsigned 8-bit), `hss` (signed 16-bit), `hus` (unsigned
+16-bit), `hf` (float32), `hd` (double), and `ascii`. Binary formats use
+host representation. ASCII input accepts whitespace-separated numbers
+and `#` comments; for ASCII input only, trailing command-line values can
+replace standard input. ASCII output has one value per line; `-i`
+prefixes each line with its zero-based index.
+
+`-s` multiplies each sample by a finite nonzero factor before
+conversion. `-n` divides integer input by 255 (`huc`), 32768
+(`hss`), or 65536 (`hus`) when converting to floating-point. In the
+reverse direction it multiplies by 255, 32767, or 65536, respectively.
+Between floating-point formats it has no effect. Scaling and
+normalization do not apply to ASCII output. Integer outputs
+truncate toward zero after clipping to the type's range. Clipped
+samples are counted on standard error, and NaN is rejected for integer
+output.
+
+*cv bytes* reads host unsigned 16-bit words and writes either their most
+significant (`high`) or least significant (`low`) byte, independent of
+host byte order.
+
+*cv extract* reads interleaved real/imaginary host doubles. Select one or
+more fields. For each pair, selected fields are emitted in the order
+real, imaginary, magnitude, phase, zero, regardless of option order.
+Phase is in radians and uses the historical `atan2(real, imaginary)`
+convention, with phase zero for a zero pair.
+
+*cv interleave* joins two streams of host doubles into real/imaginary
+pairs on standard output. `-` means standard input and `.` means a
+missing component. Missing or shorter inputs are padded with zeros to
+match the longer input. If both inputs are `-`, standard input is read
+in alternating blocks of up to 1024 real and 1024 imaginary values.
+
+*cv dump* converts network-order doubles from a named file or standard
+input to text. `-#` sets the number of doubles per line (1 by default,
+maximum 8192). `-f` sets the format applied to each value (default
+`" %g"`); it may contain literal text, escaped `%%`, and at most one
+floating-point `printf` conversion with fixed width and precision.
+`-c` prefixes zero-based column and row coordinates. The row wraps at
+the given width (512 by default); `-w` and `-s` set that width, and
+`-n` is accepted for compatibility but does not limit the output.
+`-a` attempts to infer dimensions from a named input file; an explicit
+dimension after `-a` disables inference.
+
+*cv bitmap* reads a raw 8-bit grayscale image from a named file or
+standard input and outputs `#` for values below 127 and `-` otherwise.
+It shares the dimension options with *cv dump*, emits one newline per
+complete row, and does not reorder rows.
+
+The sample-stream subcommands reject incomplete binary samples or
+records rather than silently dropping them.
+
+== REPLACING DEPRECATED CONVERTERS
+
+The following commands use the same standard input and standard output
+as their predecessors unless a filename is shown. For rows marked
+"scale", replace the former positional factor with `-s factor`
+before the formats, or replace `-n` with `-n`.
+
+[cols="1,3,2",options="header"]
+|===
+|Deprecated command |Replacement |Options and compatibility
+|`a-d` |`cv convert ascii hd` |Optional trailing values are still accepted.
+|`bw-a` |`cv bitmap` |Same dimension options and optional filename.
+|`bw-d` |`cv convert huc hd` |Scale.
+|`c-d` |`cv extract` |The `-r`, `-i`, `-m`, `-p`, and `-z` options are unchanged.
+|`d-a` |`cv convert hd ascii` |Use `cv convert -i hd ascii` for `-n`.
+|`d-bw` |`cv convert hd huc` |Scale.
+|`d-f` |`cv convert hd hf` |Scale.
+|`d-i` |`cv convert hd hss` |Scale.
+|`d-u` |`cv convert hd hus` |Scale.
+|`d2-c` |`cv interleave real_file imag_file` |The two input arguments, including `-` and `.`, are unchanged.
+|`double-asc` |`cv dump` |Same options and optional filename; format strings are validated.
+|`f-d` |`cv convert hf hd` |Scale.
+|`f-i` |`cv convert hf hss` |Scale.
+|`i-a` |`cv convert hss ascii` |
+|`i-d` |`cv convert hss hd` |Scale.
+|`i-f` |`cv convert hss hf` |Scale.
+|`u-a` |`cv convert hss ascii` |Matches the old command's signed output; use `hus` for unsigned output.
+|`u-bw` |`cv bytes high` |Use `cv bytes low` for `-l`.
+|`u-d` |`cv convert hus hd` |Scale.
+|`u-f` |`cv convert hus hf` |Scale.
+|===
 
 [[examples]]
 == EXAMPLES

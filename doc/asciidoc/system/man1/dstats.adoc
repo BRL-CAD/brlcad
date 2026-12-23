@@ -21,7 +21,7 @@ dstats [-h] [file.doubles]
 numbers and computes basic statistics over the values. If a _file.doubles_
 argument is given, *dstats* reads from that file; otherwise it reads from
 standard input. The values are interpreted as packed binary doubles (as
-produced by tools such as *a-d*(1) or *dmod*(1)), not as ASCII text.
+produced by tools such as *cv*(1) or *dmod*(1)), not as ASCII text.
 
 The following statistics are written to standard output in a human-readable
 text format: the number of values read (with its square root shown twice, a
@@ -43,9 +43,9 @@ The unsigned-char and short-integer analogues are *ustats*(1) and *istats*(1).
 ====
 [source,console]
 ----
-$ a-d < data.txt | dstats
+$ cv convert ascii hd < data.txt | dstats
 ----
-Convert ASCII sample data to raw doubles with *a-d*(1) and pipe the
+Convert ASCII sample data to raw doubles with *cv*(1) and pipe the
 result into *dstats* to quickly check the value range, mean, and variance of a
 signal before further processing. Reviewing the reported minimum and maximum is
 a fast way to confirm a stream is scaled as expected before feeding it to
@@ -55,7 +55,7 @@ a fast way to confirm a stream is scaled as expected before feeding it to
 [[see_also]]
 == SEE ALSO
 
-*brlcad*(1), *a-d*(1), *dmod*(1), *dfft*(1), *istats*(1), *ustats*(1)
+*brlcad*(1), *cv*(1), *dmod*(1), *dfft*(1), *istats*(1), *ustats*(1)
 
 [[author]]
 == AUTHOR

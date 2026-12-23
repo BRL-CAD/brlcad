@@ -51,14 +51,14 @@ $ dfft < signal.doubles | dpeak 1024 > peaks.doubles
 ----
 Computes the power spectrum of _signal.doubles_ with *dfft*(1) and pipes it to
 *dpeak*, which reports the bin index of the strongest peak in each 1024-sample
-window. The resulting indices can be converted to text with *d-a*(1) for
+window. The resulting indices can be converted to text with `cv convert hd ascii` for
 inspection.
 ====
 
 [[see_also]]
 == SEE ALSO
 
-*brlcad*(1), *dfft*(1), *dmod*(1), *dstats*(1), *d-a*(1)
+*brlcad*(1), *cv*(1), *dfft*(1), *dmod*(1), *dstats*(1)
 
 [[author]]
 == AUTHOR

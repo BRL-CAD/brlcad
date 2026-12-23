@@ -1,7 +1,6 @@
 set(
   man1_EN
   3dm-g.adoc
-  a-d.adoc
   adrt.adoc
   adrt_master.adoc
   adrt_slave.adoc
@@ -22,8 +21,6 @@ set(
   brlcad-launcher.adoc
   brlman.adoc
   btclsh.adoc
-  bw-a.adoc
-  bw-d.adoc
   bw-fb.adoc
   bw-pix.adoc
   bw-png.adoc
@@ -41,7 +38,6 @@ set(
   bwshrink.adoc
   bwstat.adoc
   bwthresh.adoc
-  c-d.adoc
   cad_boundp.adoc
   cad_parea.adoc
   coil.adoc
@@ -49,12 +45,6 @@ set(
   conv-vg2g.adoc
   csg-g.adoc
   cv.adoc
-  d-a.adoc
-  d-bw.adoc
-  d-f.adoc
-  d-i.adoc
-  d-u.adoc
-  d2-c.adoc
   damdf.adoc
   dauto.adoc
   dauto2.adoc
@@ -65,7 +55,6 @@ set(
   dfft.adoc
   dm_ogl_probe.adoc
   dmod.adoc
-  double-asc.adoc
   dpeak.adoc
   dpix-pix.adoc
   dsel.adoc
@@ -73,8 +62,6 @@ set(
   dwin.adoc
   dxf-g.adoc
   enf-g.adoc
-  f-d.adoc
-  f-i.adoc
   fast4-g.adoc
   fb-bw.adoc
   fb-fb.adoc
@@ -138,9 +125,6 @@ set(
   halftone.adoc
   handle.adoc
   human.adoc
-  i-a.adoc
-  i-d.adoc
-  i-f.adoc
   icv.adoc
   ifc-g.adoc
   iges-g.adoc
@@ -256,10 +240,6 @@ set(
   tire.adoc
   tree.adoc
   ttcp.adoc
-  u-a.adoc
-  u-bw.adoc
-  u-d.adoc
-  u-f.adoc
   ug-g.adoc
   umod.adoc
   ustats.adoc

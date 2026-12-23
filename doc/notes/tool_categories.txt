@@ -103,34 +103,18 @@ showshot
 
 Conversion Tools
 ================
-a-d
 alias-pix
 any-png.sh
 ap-pix
 asc2pix
-bw-a
-bw-d
 bw-imp
 bw-pix
 bw-png
 bw-ps
 bw-rle
 bw3-pix
-c-d
 cv
-d-a
-d-bw
-d-f
-d-i
-d-u
-d2-c
-double-asc
 dpix-pix
-f-d
-f-i
-i-a
-i-d
-i-f
 mac-pix
 pix-alias
 pix-bw
@@ -146,10 +130,6 @@ png-bw
 png-pix
 rle-pix
 sun-pix
-u-a
-u-bw
-u-d
-u-f
 yuv-pix
 
 Framebuffer Tools

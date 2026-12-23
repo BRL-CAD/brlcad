@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* replaced deprecated signal converters with cv subcmds - Cliff Yapp
 * gqa reports overlaps by estimated volume - Sean Morrison
 * added pipe routing with keep-outs and guide points - Sean Morrison
 * added dockable mged panes with saved layouts - Sean Morrison

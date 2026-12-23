@@ -93,9 +93,6 @@ def main():
         kernel.write_bytes(pack("d", [1, 2]))
         run("dconv", samples, str(kernel), success=False)
 
-    expect_samples(run("bw-d", bytes([10, 26, 255]), "-n"), [10 / 255, 26 / 255, 1])
-    expect_samples(run("i-d", shorts, ".5"), [-16384, -1, 16383.5])
-    expect_samples(run("u-d", pack("H", [13, 32768, 65535]), "-n"), [13 / 65536, .5, 65535 / 65536])
 
 
 if __name__ == "__main__":

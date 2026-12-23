@@ -14,7 +14,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 
 == A
 
-* link:man1/a-d.html[a-d]
 * link:man1/adrt_master.html[adrt_master]
 * link:man1/adrt_slave.html[adrt_slave]
 * link:man1/alias-pix.html[alias-pix]
@@ -41,8 +40,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 * link:man1/brledit.html[brledit]
 * link:man1/brlman.html[brlman]
 * link:man1/btclsh.html[btclsh]
-* link:man1/bw-a.html[bw-a]
-* link:man1/bw-d.html[bw-d]
 * link:man1/bw-fb.html[bw-fb]
 * link:man1/bw-pix.html[bw-pix]
 * link:man1/bw-png.html[bw-png]
@@ -63,7 +60,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 
 == C
 
-* link:man1/c-d.html[c-d]
 * link:man1/cad_boundp.html[cad_boundp]
 * link:man1/cad_parea.html[cad_parea]
 * link:man1/coil.html[coil]
@@ -73,12 +69,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 
 == D
 
-* link:man1/d-a.html[d-a]
-* link:man1/d-bw.html[d-bw]
-* link:man1/d-f.html[d-f]
-* link:man1/d-i.html[d-i]
-* link:man1/d-u.html[d-u]
-* link:man1/d2-c.html[d2-c]
 * link:man1/damdf.html[damdf]
 * link:man1/dauto.html[dauto]
 * link:man1/dauto2.html[dauto2]
@@ -90,7 +80,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 * link:man1/dfft.html[dfft]
 * link:man1/dm_ogl_probe.html[dm_ogl_probe]
 * link:man1/dmod.html[dmod]
-* link:man1/double-asc.html[double-asc]
 * link:man1/dpeak.html[dpeak]
 * link:man1/dpix-pix.html[dpix-pix]
 * link:man1/dsel.html[dsel]
@@ -104,8 +93,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 
 == F
 
-* link:man1/f-d.html[f-d]
-* link:man1/f-i.html[f-i]
 * link:man1/fast4-g.html[fast4-g]
 * link:man1/fb-bw.html[fb-bw]
 * link:man1/fb-fb.html[fb-fb]
@@ -180,9 +167,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 
 == I
 
-* link:man1/i-a.html[i-a]
-* link:man1/i-d.html[i-d]
-* link:man1/i-f.html[i-f]
 * link:man1/icv.html[icv]
 * link:man1/ifc-g.html[ifc-g]
 * link:man1/iges-g.html[iges-g]
@@ -330,10 +314,6 @@ BRL-CAD command-line tools. See also link:mann_index.html[MGED / GED Commands] a
 
 == U
 
-* link:man1/u-a.html[u-a]
-* link:man1/u-bw.html[u-bw]
-* link:man1/u-d.html[u-d]
-* link:man1/u-f.html[u-f]
 * link:man1/ug-g.html[ug-g]
 * link:man1/umod.html[umod]
 * link:man1/ustats.html[ustats]

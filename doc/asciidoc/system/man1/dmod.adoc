@@ -28,8 +28,8 @@ left-to-right pipeline.
 
 If a file argument is supplied, *dmod* reads from it; otherwise it reads
 from standard input. Both the input and output are raw binary doubles,
-so the standard input and output must not be a terminal. See *dconv*(1)
-and *d-i*(1) for converting between doubles and other numeric formats.
+so the standard input and output must not be a terminal. See *cv*(1)
+for converting between doubles and other numeric formats.
 
 [[options]]
 == OPTIONS
@@ -77,7 +77,7 @@ are applied left to right, so the scaling happens before the absolute value.
 [[see_also]]
 == SEE ALSO
 
-*brlcad*(1), *dconv*(1), *d-i*(1), *d-f*(1)
+*brlcad*(1), *cv*(1), *dconv*(1)
 
 [[author]]
 == AUTHOR

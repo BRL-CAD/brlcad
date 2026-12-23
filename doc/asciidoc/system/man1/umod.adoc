@@ -78,7 +78,7 @@ command-line order, swapping *-a* and *-m* would yield a different result.
 ====
 [source,console]
 ----
-$ pix-bw scene.pix | bw-d | d-u | umod -s 8000 -m 2 > stretched.s
+$ pix-bw scene.pix | cv convert huc hus | umod -s 8000 -m 2 > stretched.s
 ----
 The intensity of a *pix*(5) image is reduced to a single channel, converted to
 an unsigned short stream, then darkened by subtracting an offset and brightened
