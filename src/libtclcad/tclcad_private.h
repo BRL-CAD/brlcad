@@ -101,6 +101,7 @@ extern int to_listen(struct ged *gedp,
 		     int maxargs);
 
 /* Dm functions */
+extern int tclcad_dm_type_supported(const char *type);
 extern int
 dm_list_tcl(ClientData clientData,
 	    Tcl_Interp *interp,

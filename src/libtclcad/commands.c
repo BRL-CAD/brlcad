@@ -39,8 +39,6 @@
 #include <assert.h>
 #include <float.h>
 
-#include "png.h"
-
 #include "tcl.h"
 
 #include "bio.h"
@@ -4564,7 +4562,6 @@ to_new_view(struct ged *gedp,
 {
     struct bview *new_gdvp;
     static const int name_index = 1;
-    const char *type = NULL;
     struct bu_vls event_vls = BU_VLS_INIT_ZERO;
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
@@ -4583,27 +4580,9 @@ to_new_view(struct ged *gedp,
 	return BRLCAD_ERROR;
     }
 
-    if (BU_STR_EQUAL(argv[2], "nu"))
-	type = argv[2];
-
-    /* find display manager type */
-    if (argv[2][0] == 'X' || argv[2][0] == 'x')
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "tk") || BU_STR_EQUAL(argv[2], "tkswrast"))
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "ogl"))
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "wgl"))
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "qt"))
-	type = argv[2];
-
-    if (!type) {
-	bu_vls_printf(gedp->ged_result_str, "ERROR:  Requisite display manager is not available.\nBRL-CAD may need to be recompiled with support for:  %s\nRun 'fbhelp' for a list of available display managers.\n", argv[2]);
+    const char *type = argv[2];
+    if (!tclcad_dm_type_supported(type)) {
+	bu_vls_printf(gedp->ged_result_str, "ERROR:  Requisite display manager is not available.\nBRL-CAD may need to be recompiled with support for:  %s\nRun 'fbhelp' for a list of available display managers.\n", type);
 	return BRLCAD_ERROR;
     }
 
@@ -4937,11 +4916,9 @@ to_pix(struct ged *gedp,
 {
     FILE *fp = NULL;
     unsigned char *scanline;
-    unsigned char *pixels;
+    unsigned char *pixels = NULL;
     static int bytes_per_pixel = 3;
     int i = 0;
-    int height = 0;
-    int make_ret = 0;
     int bytes_per_line;
 
     /* initialize result */
@@ -4963,39 +4940,26 @@ to_pix(struct ged *gedp,
 	return BRLCAD_ERROR;
     }
 
-    if (!BU_STR_EQUIV(dm_get_type((struct dm *)gdvp->dmp), "wgl") && !BU_STR_EQUIV(dm_get_type((struct dm *)gdvp->dmp), "ogl")) {
-	bu_vls_printf(gedp->ged_result_str, "%s: not yet supported for this display manager (i.e. must be OpenGL based)", argv[0]);
-	return BRLCAD_OK;
+    struct dm *dmp = (struct dm *)gdvp->dmp;
+    /* Rows come back top first, a pix file starts at the bottom */
+    if (dm_get_display_image(dmp, &pixels, 1, 0) != BRLCAD_OK || !pixels) {
+	bu_vls_printf(gedp->ged_result_str, "%s: Couldn't get display image\n", argv[0]);
+	return BRLCAD_ERROR;
     }
-
-    bytes_per_line = dm_get_width((struct dm *)gdvp->dmp) * bytes_per_pixel;
 
     if ((fp = fopen(argv[2], "wb")) == NULL) {
 	bu_vls_printf(gedp->ged_result_str,
 		"%s: cannot open \"%s\" for writing.",
 		argv[0], argv[2]);
+	bu_free(pixels, "pixels");
 	return BRLCAD_ERROR;
     }
 
-    height = dm_get_height((struct dm *)gdvp->dmp);
+    bytes_per_line = dm_get_pixel_width(dmp) * bytes_per_pixel;
+    for (i = dm_get_pixel_height(dmp) - 1; i >= 0; --i) {
+	scanline = pixels + (size_t)i * bytes_per_line;
 
-    make_ret = dm_make_current((struct dm *)gdvp->dmp);
-    if (!make_ret) {
-	bu_vls_printf(gedp->ged_result_str, "%s: Couldn't make context current\n", argv[0]);
-	fclose(fp);
-	return BRLCAD_ERROR;
-    }
-
-    if (dm_get_display_image((struct dm *)gdvp->dmp, &pixels, 0, 0) != BRLCAD_OK) {
-    	bu_vls_printf(gedp->ged_result_str, "%s: Couldn't get display image\n", argv[0]);
-	fclose(fp);
-	return BRLCAD_ERROR;
-    }
-
-    for (i = 0; i < height; ++i) {
-	scanline = (unsigned char *)(pixels + (i*bytes_per_line));
-
-	if (fwrite((char *)scanline, bytes_per_line, 1, fp) != 1) {
+	if (fwrite(scanline, bytes_per_line, 1, fp) != 1) {
 	    perror("fwrite");
 	    break;
 	}
@@ -5016,18 +4980,7 @@ to_png(struct ged *gedp,
 	const char *usage,
 	int UNUSED(maxargs))
 {
-    png_structp png_p;
-    png_infop info_p;
     FILE *fp = NULL;
-    unsigned char **rows = NULL;
-    unsigned char *pixels;
-    static int bytes_per_pixel = 3;
-    static int bits_per_channel = 8;  /* bits per color channel */
-    int i = 0;
-    int width = 0;
-    int height = 0;
-    int make_ret = 0;
-    int bytes_per_line;
 
     /* initialize result */
     bu_vls_trunc(gedp->ged_result_str, 0);
@@ -5048,13 +5001,6 @@ to_png(struct ged *gedp,
 	return BRLCAD_ERROR;
     }
 
-    if (!BU_STR_EQUIV(dm_get_type((struct dm *)gdvp->dmp), "wgl") && !BU_STR_EQUIV(dm_get_type((struct dm *)gdvp->dmp), "ogl")) {
-	bu_vls_printf(gedp->ged_result_str, "%s: not yet supported for this display manager (i.e. must be OpenGL based)", argv[0]);
-	return BRLCAD_OK;
-    }
-
-    bytes_per_line = dm_get_width((struct dm *)gdvp->dmp) * bytes_per_pixel;
-
     if ((fp = fopen(argv[2], "wb")) == NULL) {
 	bu_vls_printf(gedp->ged_result_str,
 		"%s: cannot open \"%s\" for writing.",
@@ -5062,54 +5008,12 @@ to_png(struct ged *gedp,
 	return BRLCAD_ERROR;
     }
 
-    png_p = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    if (!png_p) {
-	bu_vls_printf(gedp->ged_result_str, "%s: could not create PNG write structure.", argv[0]);
-	fclose(fp);
-	return BRLCAD_ERROR;
-    }
-
-    info_p = png_create_info_struct(png_p);
-    if (!info_p) {
-	bu_vls_printf(gedp->ged_result_str, "%s: could not create PNG info structure.", argv[0]);
-	fclose(fp);
-	return BRLCAD_ERROR;
-    }
-
-    width = dm_get_width((struct dm *)gdvp->dmp);
-    height = dm_get_height((struct dm *)gdvp->dmp);
-    make_ret = dm_make_current((struct dm *)gdvp->dmp);
-    if (make_ret) {
-	bu_vls_printf(gedp->ged_result_str, "%s: Couldn't make context current\n", argv[0]);
-	fclose(fp);
-	return BRLCAD_ERROR;
-    }
-
-    if (dm_get_display_image((struct dm *)gdvp->dmp, &pixels, 0, 0) != BRLCAD_OK) {
-    	bu_vls_printf(gedp->ged_result_str, "%s: Couldn't get display image\n", argv[0]);
-	fclose(fp);
-	return BRLCAD_ERROR;
-    }
-
-    rows = (unsigned char **)bu_calloc(height, sizeof(unsigned char *), "rows");
-
-    for (i = 0; i < height; ++i)
-	rows[i] = (unsigned char *)(pixels + ((height-i-1)*bytes_per_line));
-
-    png_init_io(png_p, fp);
-    png_set_filter(png_p, 0, PNG_FILTER_NONE);
-    png_set_compression_level(png_p, 9);
-    png_set_IHDR(png_p, info_p, width, height, bits_per_channel,
-	    PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
-	    PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-    png_set_gAMA(png_p, info_p, 0.5);
-    png_write_info(png_p, info_p);
-    png_write_image(png_p, rows);
-    png_write_end(png_p, NULL);
-
-    bu_free(rows, "rows");
-    bu_free(pixels, "pixels");
+    int ret = dm_write_image(gedp->ged_result_str, fp, (struct dm *)gdvp->dmp);
     fclose(fp);
+    if (ret != BRLCAD_OK) {
+	bu_vls_printf(gedp->ged_result_str, "%s: Couldn't write display image\n", argv[0]);
+	return BRLCAD_ERROR;
+    }
 
     return BRLCAD_OK;
 }
