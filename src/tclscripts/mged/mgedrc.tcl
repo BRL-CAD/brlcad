@@ -219,15 +219,21 @@ proc dump_mged_state {fd} {
     puts $fd "# Activate/deactivate zclipping, F2"
     puts $fd "set mged_default(zclip) $mged_gui($id,zclip)"
     puts $fd ""
+    # Checking the settings makes the display manager current
+    set save_win [winset]
+    set zbuffer_supported [mged_dm_supports $id zbuffer]
+    set lighting_supported [mged_dm_supports $id lighting]
+    catch {winset $save_win}
+
     puts $fd "# zbuffer"
-    if { $mged_gui($id,dtype) == "ogl" } {
+    if {$zbuffer_supported} {
 	puts $fd "set mged_default(zbuffer) $mged_gui($id,zbuffer)"
     } else {
 	puts $fd "set mged_default(zbuffer) $mged_default(zbuffer)"
     }
     puts $fd ""
     puts $fd "# lighting"
-    if { $mged_gui($id,dtype) == "ogl" } {
+    if {$lighting_supported} {
 	puts $fd "set mged_default(lighting) $mged_gui($id,lighting)"
     } else {
 	puts $fd "set mged_default(lighting) $mged_default(lighting)"

@@ -209,6 +209,10 @@ proc mged_dm_supports {id setting} {
     if {[catch {winset $mged_gui($id,active_dm)}]} {
 	return 0
     }
+    return [mged_curr_dm_supports $setting]
+}
+
+proc mged_curr_dm_supports {setting} {
     if {[catch {dm set $setting} value]} {
 	return 0
     }

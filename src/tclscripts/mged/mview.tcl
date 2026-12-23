@@ -43,8 +43,10 @@ proc openmv { id w wc dpy dtype } {
 	dm set zclip 1
 	dm set zbuffer 1
     }
-    if { $dtype == "ogl" } {
+    if {[mged_curr_dm_supports zbuffer]} {
 	dm set zbuffer $mged_default(zbuffer)
+    }
+    if {[mged_curr_dm_supports lighting]} {
 	dm set lighting $mged_default(lighting)
     }
     set faceplate $mged_default(faceplate)
@@ -57,8 +59,10 @@ proc openmv { id w wc dpy dtype } {
 	dm set zclip 1
 	dm set zbuffer 1
     }
-    if { $dtype == "ogl" } {
+    if {[mged_curr_dm_supports zbuffer]} {
 	dm set zbuffer $mged_default(zbuffer)
+    }
+    if {[mged_curr_dm_supports lighting]} {
 	dm set lighting $mged_default(lighting)
     }
     set faceplate $mged_default(faceplate)
@@ -71,8 +75,10 @@ proc openmv { id w wc dpy dtype } {
 	dm set zclip 1
 	dm set zbuffer 1
     }
-    if { $dtype == "ogl" } {
+    if {[mged_curr_dm_supports zbuffer]} {
 	dm set zbuffer $mged_default(zbuffer)
+    }
+    if {[mged_curr_dm_supports lighting]} {
 	dm set lighting $mged_default(lighting)
     }
     set faceplate $mged_default(faceplate)
@@ -85,8 +91,10 @@ proc openmv { id w wc dpy dtype } {
 	dm set zclip 1
 	dm set zbuffer 1
     }
-    if { $dtype == "ogl" } {
+    if {[mged_curr_dm_supports zbuffer]} {
 	dm set zbuffer $mged_default(zbuffer)
+    }
+    if {[mged_curr_dm_supports lighting]} {
 	dm set lighting $mged_default(lighting)
     }
     set faceplate $mged_default(faceplate)
