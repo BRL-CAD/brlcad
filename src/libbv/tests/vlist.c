@@ -32,6 +32,55 @@
 #include "bu.h"
 #include "bv.h"
 
+static int
+vlist_dispmode_test(void)
+{
+    int ret = 1;
+    point_t pt = VINIT_ZERO;
+    struct bview view;
+    bv_init(&view, NULL);
+
+    struct bv_scene_obj *sp = bv_obj_get(&view, BV_LOCAL_OBJS);
+    if (!sp || sp->s_displayobj != BV_DISP_NONE)
+	goto done;
+
+    /* DISPLAY_MAT alone must not set BV_DISP_POINT on fallthrough */
+    BV_VLIST_SET_DISP_MAT(sp->vlfree, &sp->s_vlist, pt);
+    BV_VLIST_SET_MODEL_MAT(sp->vlfree, &sp->s_vlist);
+    if (bv_scene_obj_bound(sp, &view) != 1 ||
+	sp->s_displayobj != BV_DISP_MAT)
+	goto done;
+
+    BV_ADD_VLIST(sp->vlfree, &sp->s_vlist, pt, BV_VLIST_POINT_DRAW);
+    if (bv_scene_obj_bound(sp, &view) != 1 ||
+	sp->s_displayobj != (BV_DISP_MAT | BV_DISP_POINT))
+	goto done;
+
+    BV_FREE_VLIST(sp->vlfree, &sp->s_vlist);
+    if (bv_scene_obj_bound(sp, &view) != 0 ||
+	sp->s_displayobj != BV_DISP_NONE)
+	goto done;
+
+    BV_ADD_VLIST(sp->vlfree, &sp->s_vlist, pt, BV_VLIST_POINT_DRAW);
+    if (bv_scene_obj_bound(sp, &view) != 1 ||
+	sp->s_displayobj != BV_DISP_POINT)
+	goto done;
+
+    bv_obj_put(sp);
+    sp = bv_obj_get(&view, BV_LOCAL_OBJS);
+    if (!sp || sp->s_displayobj != BV_DISP_NONE)
+	goto done;
+
+    ret = 0;
+
+done:
+    if (sp)
+	bv_obj_put(sp);
+    bv_vlist_cleanup(&view.gv_objs.gv_vlfree);
+    bv_free(&view);
+    return ret;
+}
+
 int
 vlist_main(int argc, char* argv[])
 {
@@ -41,11 +90,14 @@ vlist_main(int argc, char* argv[])
     size_t cmd_cnt_length = 0;
     int expected_length = 0;
 
-    sscanf(argv[1], "%d", &expected_length);
-
     if (argc < 2) {
 	bu_exit(1, "ERROR: input format is test_args [%s]\n", argv[0]);
     }
+    if (BU_STR_EQUAL(argv[1], "dispmode")) {
+	return vlist_dispmode_test();
+    }
+
+    sscanf(argv[1], "%d", &expected_length);
 
     BU_LIST_INIT(&head);
     BU_LIST_INIT(&vlfree);

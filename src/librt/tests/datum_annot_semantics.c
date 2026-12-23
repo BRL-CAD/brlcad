@@ -36,6 +36,25 @@ check_vector(const char *name, const fastf_t *actual, const fastf_t *expected)
 }
 
 
+static void
+check_plot_bbox(int id, struct rt_db_internal *ip, int expected_dispmode,
+	point_t *bmin, point_t *bmax)
+{
+    struct bu_list vhead;
+    BU_LIST_INIT(&vhead);
+    VSETALL(*bmin, INFINITY);
+    VSETALL(*bmax, -INFINITY);
+    struct bg_tess_tol ttol = BG_TESS_TOL_INIT_TOL;
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    int dispmode = -1;
+    if (OBJ[id].ft_plot(&vhead, ip, &ttol, &tol, NULL) < 0 ||
+	    bv_vlist_bbox(&vhead, bmin, bmax, NULL, &dispmode) != 0 ||
+	    dispmode != expected_dispmode)
+	bu_exit(1, "%s plot bbox/dispmode mismatch\n", OBJ[id].ft_label);
+    BV_FREE_VLIST(&rt_vlfree, &vhead);
+}
+
+
 static struct directory *
 lookup(struct db_i *dbip, const char *name)
 {
@@ -345,6 +364,14 @@ main(int argc, char **argv)
 	    for (i = 0; i < loaded->ant.count; ++i)
 		if (*(uint32_t *)loaded->ant.segments[i] == ANN_FSEG_MAGIC)
 		    bu_exit(1, "main-era reader unexpectedly loaded a fill segment\n");
+	    loaded->flags &= ~RT_ANNOT_MODEL_SPACE;
+	    point_t bmin, bmax;
+	    check_plot_bbox(ID_ANNOT, &legacy_intern, BV_DISP_MAT,
+		&bmin, &bmax);
+	    VSET(expected, 9.0, 19.0, 29.0);
+	    check_vector("view-space annot plot bmin", bmin, expected);
+	    VSET(expected, 11.0, 21.0, 31.0);
+	    check_vector("view-space annot plot bmax", bmax, expected);
 	}
 	rt_db_free_internal(&legacy_intern);
 	bu_free_external(&legacy);
@@ -366,6 +393,12 @@ main(int argc, char **argv)
 		!NEAR_EQUAL(loaded->dimensions[0], 5.0, SMALL_FASTF) ||
 		!NEAR_EQUAL(loaded->dimensions[1], 6.0, SMALL_FASTF))
 	    bu_exit(1, "enhanced datum fields did not round trip\n");
+	point_t bmin, bmax;
+	check_plot_bbox(ID_DATUM, &intern, BV_DISP_POINT, &bmin, &bmax);
+	VSET(expected, 0.0, 1.0, 2.0);
+	check_vector("datum plot bmin", bmin, expected);
+	VSET(expected, 3.0, 5.0, 7.0);
+	check_vector("datum plot bmax", bmax, expected);
     }
     rt_db_free_internal(&intern);
 
@@ -463,9 +496,12 @@ main(int argc, char **argv)
 	}
 	{
 	    point_t bmin, bmax;
+	    int dispmode = -1;
 	    VSET(bmin, INFINITY, INFINITY, INFINITY);
 	    VSET(bmax, -INFINITY, -INFINITY, -INFINITY);
-	    (void)bv_vlist_bbox(&vhead, &bmin, &bmax, NULL, NULL);
+	    if (bv_vlist_bbox(&vhead, &bmin, &bmax, NULL, &dispmode) != 0 ||
+		    dispmode != BV_DISP_NONE)
+		bu_exit(1, "model-space annotation dispmode mismatch\n");
 	    if (!NEAR_EQUAL(bmin[X], 10.0, SMALL_FASTF) ||
 		    !NEAR_EQUAL(bmax[X], 10.0, SMALL_FASTF) ||
 		    bmax[Y] <= bmin[Y] || bmax[Z] <= bmin[Z])
