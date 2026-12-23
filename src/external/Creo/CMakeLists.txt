@@ -103,13 +103,19 @@ if(NOT DEFINED BRLCAD_BUILDTEST_EXTERNALS)
     manifold
     mmesh
     OpenNURBS
+    openvdb
     regex_brl
+    tbb12
     z_brl
     )
   set(CREO_BRLCAD_RUNTIME_DLLS)
   file(TO_CMAKE_PATH "${BRLCAD_DIR}" CREO_BRLCAD_PACKAGE_DIR)
   foreach(dll_name ${CREO_BRLCAD_RUNTIME_DLL_NAMES})
     set(dll_path "${CREO_BRLCAD_PACKAGE_DIR}/bin/${dll_name}.dll")
+    if(NOT EXISTS "${dll_path}" AND
+       EXISTS "${CREO_BRLCAD_PACKAGE_DIR}/bin/${dll_name}_debug.dll")
+      set(dll_path "${CREO_BRLCAD_PACKAGE_DIR}/bin/${dll_name}_debug.dll")
+    endif()
     if(NOT EXISTS "${dll_path}")
       message(FATAL_ERROR "Missing BRL-CAD runtime DLL: ${dll_path}")
     endif()
