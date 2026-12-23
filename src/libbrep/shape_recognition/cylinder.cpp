@@ -27,6 +27,7 @@
 
 #include <set>
 #include <map>
+#include <memory>
 
 #include "bio.h"  // for NOMINMAX
 
@@ -40,6 +41,121 @@
 #define L4_OFFSET 8
 
 #define TIKZ_OUT1 0
+
+
+bool
+csg_cylinder_plane_section(ON_Curve **curve3d, ON_Curve **curve2d,
+    const ON_Surface &surface, const ON_Plane &plane,
+    const ON_2dPoint &start, const ON_2dPoint &end)
+{
+    const ON_RevSurface *revolution = ON_RevSurface::Cast(&surface);
+    if (!revolution || !revolution->m_curve || !plane.IsValid() ||
+	    !start.IsValid() || !end.IsValid())
+	return false;
+
+    const ON_Curve &generator = *revolution->m_curve;
+    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&generator);
+    if (!ON_LineCurve::Cast(&generator) &&
+	    (!nurbs || nurbs->IsRational() || nurbs->Order() != 2 || nurbs->CVCount() != 2))
+	return false;
+    const ON_3dVector axis = revolution->m_axis.Direction().UnitVector();
+    const ON_3dVector motion = generator.PointAtEnd() - generator.PointAtStart();
+    if (axis.IsParallelTo(motion, VUNITIZE_TOL) == 0)
+	return false;
+
+    const int angular = revolution->m_bTransposed ? 1 : 0;
+    const int axial = 1 - angular;
+    const double parameter_span = end[angular] - start[angular];
+    const double angle_span = revolution->m_angle.Length() *
+	parameter_span / revolution->m_t.Length();
+    const ON_3dVector normal = plane.Normal();
+    const double projection = axis * normal;
+    if (!std::isfinite(angle_span) || fabs(angle_span) <= ON_ZERO_TOLERANCE ||
+	    fabs(projection) <= ON_ZERO_TOLERANCE)
+	return false;
+
+    const ON_3dPoint first = surface.PointAt(start.x, start.y);
+    const ON_3dPoint last = surface.PointAt(end.x, end.y);
+    const ON_3dPoint center = revolution->m_axis.ClosestPointTo(first);
+    const ON_3dVector radial = first - center;
+    const ON_3dVector tangent = ON_CrossProduct(angle_span > 0.0 ? axis : -axis, radial);
+    const ON_Arc arc(ON_Circle(ON_Plane(center, radial, tangent), radial.Length()),
+	fabs(angle_span));
+    if (!arc.IsValid())
+	return false;
+
+    ON_Xform lift = ON_Xform::IdentityTransformation;
+    for (int row = 0; row < 3; ++row) {
+	for (int column = 0; column < 3; ++column)
+	    lift[row][column] -= axis[row] * normal[column] / projection;
+	lift[row][3] = axis[row] * (plane.Origin() * normal) / projection;
+    }
+    auto section = std::make_unique<ON_NurbsCurve>();
+    constexpr double section_tol = brep_support_tol / 10.0;
+    if (!ON_ArcCurve(arc).GetNurbForm(*section) || !section->Transform(lift) ||
+	    section->PointAtStart().DistanceTo(first) > section_tol ||
+	    section->PointAtEnd().DistanceTo(last) > section_tol)
+	return false;
+
+    const ON_Interval height = surface.Domain(axial);
+    const auto sample = [&](double fraction, ON_2dPoint &uv, ON_2dVector &derivative) {
+	uv[angular] = start[angular] + fraction * parameter_span;
+	uv[axial] = height.Mid();
+	ON_3dPoint point;
+	ON_3dVector derivatives[2];
+	if (!surface.Ev1Der(uv.x, uv.y, point, derivatives[0], derivatives[1]))
+	    return false;
+	const double slope = derivatives[axial] * normal;
+	if (fabs(slope) <= ON_ZERO_TOLERANCE)
+	    return false;
+	uv[axial] -= plane.DistanceTo(point) / slope;
+	if (!uv.IsValid() || !height.Includes(uv[axial]) ||
+		!surface.Ev1Der(uv.x, uv.y, point, derivatives[0], derivatives[1]))
+	    return false;
+	derivative[angular] = parameter_span;
+	derivative[axial] = -parameter_span * (derivatives[angular] * normal) / slope;
+	return derivative.IsValid();
+    };
+
+    auto trim = std::make_unique<ON_PolyCurve>();
+    constexpr int spans = 16;
+    constexpr int checks_per_span = 8;
+    for (int span = 0; span < spans; ++span) {
+	const double lower = double(span) / spans;
+	const double upper = double(span + 1) / spans;
+	ON_2dPoint lower_uv, upper_uv;
+	ON_2dVector lower_tangent, upper_tangent;
+	if (!sample(lower, lower_uv, lower_tangent) || !sample(upper, upper_uv, upper_tangent))
+	    return false;
+	if (span == 0)
+	    lower_uv = start;
+	if (span + 1 == spans)
+	    upper_uv = end;
+	const double handle = (upper - lower) / 3.0;
+	ON_2dPointArray controls;
+	controls.Append(lower_uv);
+	controls.Append(lower_uv + handle * lower_tangent);
+	controls.Append(upper_uv - handle * upper_tangent);
+	controls.Append(upper_uv);
+	auto segment = std::make_unique<ON_NurbsCurve>();
+	if (!ON_BezierCurve(controls).GetNurbForm(*segment) || !segment->SetDomain(lower, upper))
+	    return false;
+	for (int check = 0; check <= checks_per_span; ++check) {
+	    const ON_3dPoint uv = segment->PointAt(segment->Domain().ParameterAt(double(check) / checks_per_span));
+	    if (!height.Includes(uv[axial]) ||
+		    fabs(plane.DistanceTo(surface.PointAt(uv.x, uv.y))) > section_tol)
+		return false;
+	}
+	if (!trim->Append(segment.get()))
+	    return false;
+	segment.release();
+    }
+
+    *curve3d = section.release();
+    *curve2d = trim.release();
+    return true;
+}
+
 
 int
 cyl_validate_face(const ON_BrepFace *forig, const ON_BrepFace *fcand)
@@ -221,9 +337,16 @@ cyl_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *c
 
     // Use the intersection and the projection of the cylinder axis onto the plane
     // to calculate min and max points on the cylinder from this plane.
+    ON_3dPointArray perpendicular_cap_stations;
+    bool only_perpendicular_caps = true;
     for (int i = 0; i < (*cyl_planes).Count(); i++) {
-	// Note - don't intersect the implicit plane, since it doesn't play a role in defining the main cylinder
-	if (!(*cyl_planes)[i].Normal().IsPerpendicularTo(cylinder.Axis(), VUNITIZE_TOL) && i != implicit_plane_ind) {
+	if (i == implicit_plane_ind)
+	    continue;
+	const ON_3dVector normal = (*cyl_planes)[i].Normal();
+	const bool perpendicular_cap = ON_CrossProduct(normal, cylinder.Axis()).Length() <= VUNITIZE_TOL;
+	if (!perpendicular_cap)
+	    only_perpendicular_caps = false;
+	if (!normal.IsPerpendicularTo(cylinder.Axis(), VUNITIZE_TOL)) {
 	    ON_3dPoint ipoint = ON_LinePlaneIntersect(l, (*cyl_planes)[i]);
 #if TIKZ_OUT1
 	    bu_log("\\coordinate (ip%d) at (%f, %f, %f);\n", i, ipoint.x, ipoint.y, ipoint.z);
@@ -233,6 +356,8 @@ cyl_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *c
 #endif
 	    if ((*cyl_planes)[i].Normal().IsParallelTo(cylinder.Axis(), VUNITIZE_TOL)) {
 		axis_pts_init.Append(ipoint);
+		if (perpendicular_cap)
+		    perpendicular_cap_stations.Append(ipoint);
 	    } else {
 		double dpc = ON_DotProduct(cylinder.Axis(), (*cyl_planes)[i].Normal());
 		ON_3dVector pvect = cylinder.Axis() - ((*cyl_planes)[i].Normal() * dpc);
@@ -281,11 +406,14 @@ cyl_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *c
     }
 
     // For everything that's left, project it back onto the central axis line and see
-    // if it's further up or down the line than anything previously checked.  We want
-    // the min and the max points on the centeral axis.
+    // if it's further up or down the line than anything previously checked.  For
+    // a sector with perpendicular end caps, the chord plane can exclude the entire
+    // axis, but cannot change either cap's axial station.
     double tmin = 0.0;
     double tmax = 0.0;
-    if (!axis_parameter_range(l, axis_pts_2nd, tmin, tmax))
+    const bool bounded_sector = implicit_plane_ind >= 0 && only_perpendicular_caps &&
+	perpendicular_cap_stations.Count() == 2;
+    if (!axis_parameter_range(l, bounded_sector ? perpendicular_cap_stations : axis_pts_2nd, tmin, tmax))
 	return -1;
 
     // Populate the CSG implicit primitive data

@@ -89,6 +89,7 @@ struct csg_object_params {
 
 /* Forward declarations */
 struct subbrep_island_data;
+struct csg_recipe_node;
 
 /* Topological shoal */
 struct subbrep_shoal_data {
@@ -99,6 +100,7 @@ struct subbrep_shoal_data {
     struct csg_object_params *params;
     /* struct csg_obj_params */
     struct bu_ptbl *shoal_children;
+    struct csg_recipe_node *recipe;
 
     /* Closed residual geometry which could not be represented analytically. */
     ON_Brep *local_brep;
@@ -127,6 +129,7 @@ struct subbrep_island_data {
     /* Shape representation data */
     ON_Brep *local_brep;
     char local_brep_bool_op; /* Boolean operator - u = union (default), - = subtraction, + = intersection */
+    struct bu_ptbl *partition_cores;
 
     /* Nucleus */
     struct subbrep_shoal_data *nucleus;
@@ -159,7 +162,12 @@ struct subbrep_island_data {
 
 
 extern BREP_EXPORT struct bu_ptbl *brep_to_csg(struct bu_vls *msgs, const ON_Brep *brep);
+extern BREP_EXPORT struct bu_ptbl *brep_to_csg_approximate(struct bu_vls *msgs, const ON_Brep *brep,
+    double max_deviation_mm);
 extern BREP_EXPORT void brep_to_csg_free(struct bu_ptbl *subbreps);
+extern BREP_EXPORT void brep_csg_audit(struct bu_vls *report, const ON_Brep *brep, const char *source_name);
+extern BREP_EXPORT void brep_csg_audit(struct bu_vls *report, const ON_Brep *brep, const char *source_name,
+    double max_deviation_mm);
 
 
 } /* extern C++ */

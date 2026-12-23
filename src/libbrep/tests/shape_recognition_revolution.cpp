@@ -85,6 +85,15 @@ main(int argc, char **argv)
     if (!recognizes_nurbs_form())
 	return 2;
 
+    const double fillet_radius = BREP_PLANAR_TOL / 4.0;
+    const ON_Torus torus(ON_Plane::World_xy, 1.0, fillet_radius);
+    const std::unique_ptr<ON_RevSurface> fillet(torus.RevSurfaceForm());
+    if (!fillet || !fillet->IsPlanar(nullptr, BREP_PLANAR_TOL) ||
+	    GetSurfaceType(fillet.get()) != SURFACE_TORUS) {
+	bu_log("thin toroidal revolution must not be classified as planar\n");
+	return 5;
+    }
+
     std::unique_ptr<ON_Brep> source = revolution_brep();
     ON_wString validation_messages;
     ON_TextLog validation_log(validation_messages);

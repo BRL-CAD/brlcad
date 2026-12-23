@@ -131,7 +131,7 @@ cone_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *
     int need_arbn = 1;
     if ((*cone_planes).Count() <= 2) {
 	int perpendicular = 0;
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < cone_planes->Count(); i++) {
 	    ON_Plane p = (*cone_planes)[i];
 	    if (p.Normal().IsParallelTo(cone.Axis(), VUNITIZE_TOL) != 0) perpendicular++;
 	}
@@ -226,6 +226,15 @@ cone_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *
     double tmax = 0.0;
     if (!axis_parameter_range(l, axis_pts_2nd, tmin, tmax))
 	return -1;
+    tmax = std::min(tmax, apex_t);
+    if (tmax <= tmin)
+	return -1;
+
+    const auto base = cone.CircleAt(cone.height * (apex_t - tmin));
+    const auto nose = cone.CircleAt(cone.height * (apex_t - tmax));
+    const auto height = nose.Center() - base.Center();
+    if (base.Radius() <= ON_ZERO_TOLERANCE || height.Length() <= ON_ZERO_TOLERANCE)
+	return -1;
 
     // Populate the CSG implicit primitive data
     data->params->csg_type = CONE;
@@ -234,49 +243,29 @@ cone_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *
     data->params->negative = negative_cone(brep, shoal_nonplanar_face, BREP_CONIC_TOL);
     data->params->bool_op = (data->params->negative == -1) ? '-' : 'u';
 
-    fastf_t hdelta = 0;
-    if (l.PointAt(tmin).DistanceTo(cone.ApexPoint()) > BREP_CONIC_TOL) {
-	hdelta = cone.BasePoint().DistanceTo(l.PointAt(tmin));
-	hdelta = (cone.height < 0) ? -1*hdelta : hdelta;
-	data->params->radius = cone.CircleAt(cone.height - hdelta).Radius();
-	BN_VMOVE(data->params->origin, l.PointAt(tmin));
-    }
-
-    if (l.PointAt(tmax).DistanceTo(cone.ApexPoint()) > BREP_CONIC_TOL) {
-	fastf_t hdelta2 = cone.BasePoint().DistanceTo(l.PointAt(tmax));
-	hdelta2 = (cone.height < 0) ? -1*hdelta2 : hdelta2;
-	data->params->r2 = cone.CircleAt(cone.height - hdelta2).Radius();
-    } else {
-	data->params->r2 = 0.000001;
-    }
-
-    ON_3dVector hvect(l.PointAt(tmax) - l.PointAt(tmin));
-    BN_VMOVE(data->params->hv, hvect);
-    data->params->height = hvect.Length();
+    BN_VMOVE(data->params->origin, base.Center());
+    BN_VMOVE(data->params->hv, height);
+    data->params->radius = base.Radius();
+    data->params->r2 = nose.Radius();
+    data->params->height = height.Length();
 
     // constructed oriented bounding box planes
     if (need_arbn) {
-	ON_3dVector v1 = cone.CircleAt(cone.height - hdelta).Plane().xaxis;
-	ON_3dVector v2 = cone.CircleAt(cone.height - hdelta).Plane().yaxis;
-	v1.Unitize();
-	v2.Unitize();
-	v1 = v1 * cone.CircleAt(cone.height - hdelta).Radius();
-	v2 = v2 * cone.CircleAt(cone.height - hdelta).Radius();
-	ON_3dPoint arbmid = (l.PointAt(tmax) + l.PointAt(tmin)) * 0.5;
-	ON_3dVector cone_axis_unit = l.PointAt(tmax) - l.PointAt(tmin);
-	double axis_len = cone_axis_unit.Length();
-	cone_axis_unit.Unitize();
+	const auto &plane = base.Plane();
+	const auto across = base.Radius() * plane.xaxis;
+	const auto lateral = base.Radius() * plane.yaxis;
+	const auto midpoint = base.Center() + 0.5 * height;
+	const auto axis = height.UnitVector();
 	// Bump the top and bottom planes out slightly to avoid problems when the capping plane normals
 	// are almost but not quite parallel to the cone axis
-	ON_3dPoint arbmax = l.PointAt(tmax) + 0.01 * axis_len * cone_axis_unit;
-	ON_3dPoint arbmin = l.PointAt(tmin) - 0.01 * axis_len * cone_axis_unit;
-
-	(*cone_planes).Append(ON_Plane(arbmin, -1 * cone_axis_unit));
-	(*cone_planes).Append(ON_Plane(arbmax, cone_axis_unit));
-	(*cone_planes).Append(ON_Plane(arbmid + v1, cone.CircleAt(cone.height - hdelta).Plane().xaxis));
-	(*cone_planes).Append(ON_Plane(arbmid - v1, -1 *cone.CircleAt(cone.height - hdelta).Plane().xaxis));
-	(*cone_planes).Append(ON_Plane(arbmid + v2, cone.CircleAt(cone.height - hdelta).Plane().yaxis));
-	(*cone_planes).Append(ON_Plane(arbmid - v2, -1 * cone.CircleAt(cone.height - hdelta).Plane().yaxis));
+	constexpr double clipping_margin_fraction = 0.01;
+	const auto margin = clipping_margin_fraction * height;
+	cone_planes->Append(ON_Plane(base.Center() - margin, -axis));
+	cone_planes->Append(ON_Plane(nose.Center() + margin, axis));
+	cone_planes->Append(ON_Plane(midpoint + across, plane.xaxis));
+	cone_planes->Append(ON_Plane(midpoint - across, -plane.xaxis));
+	cone_planes->Append(ON_Plane(midpoint + lateral, plane.yaxis));
+	cone_planes->Append(ON_Plane(midpoint - lateral, -plane.yaxis));
     }
 
 

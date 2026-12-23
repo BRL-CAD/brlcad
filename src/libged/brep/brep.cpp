@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -45,6 +46,7 @@
 #include "bu/cmd.h"
 #include "bu/color.h"
 #include "bu/opt.h"
+#include "brep/csg.h"
 #include "raytrace.h"
 #include "rt/geom.h"
 #include "wdb.h"
@@ -519,7 +521,7 @@ _brep_cmd_brep(void *bs, int argc, const char **argv)
 extern "C" int
 _brep_cmd_csg(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "brep [options] <objname> csg";
+    const char *usage_string = "brep [options] <objname> csg [--audit] [--max-deviation distance]";
     const char *purpose_string = "generate a CSG representation of the specified BRep object";
     if (_brep_cmd_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -527,6 +529,35 @@ _brep_cmd_csg(void *bs, int argc, const char **argv)
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
     struct ged *gedp = gb->gedp;
+
+    const bool audit = argc >= 2 && BU_STR_EQUAL(argv[1], "--audit");
+    const int option = audit ? 2 : 1;
+    double max_deviation_mm = 0.0;
+    if (argc == option + 2 && BU_STR_EQUAL(argv[option], "--max-deviation")) {
+	fastf_t deviation;
+	if (bu_opt_fastf_t(gedp->ged_result_str, 1, &argv[option + 1], &deviation) != 1)
+	    return BRLCAD_ERROR;
+	max_deviation_mm = deviation * gedp->dbip->dbi_local2base;
+	if (!std::isfinite(max_deviation_mm) || !(max_deviation_mm > 0.0)) {
+	    bu_vls_printf(gedp->ged_result_str, "--max-deviation requires a finite positive distance in database units\n");
+	    return BRLCAD_ERROR;
+	}
+    } else if (argc != option) {
+	bu_vls_printf(gedp->ged_result_str, "%s\n", usage_string);
+	return BRLCAD_ERROR;
+    }
+    if ((audit || max_deviation_mm > 0.0) && gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
+	bu_vls_printf(gedp->ged_result_str, "%s requires a BRep primitive: %s\n",
+	    audit ? "CSG audit" : "Approximate CSG conversion", gb->dp->d_namep);
+	return BRLCAD_ERROR;
+    }
+    if (audit) {
+	const struct rt_brep_internal *bip = (const struct rt_brep_internal *)gb->intern.idb_ptr;
+	brep_csg_audit(gedp->ged_result_str, bip->brep, gb->dp->d_namep, max_deviation_mm);
+	return BRLCAD_OK;
+    }
+    if (max_deviation_mm > 0.0)
+	return _ged_brep_to_csg(gedp, gb->dp->d_namep, gb->verbosity, max_deviation_mm);
 
     struct bu_vls bname_csg;
     bu_vls_init(&bname_csg);
@@ -538,7 +569,7 @@ _brep_cmd_csg(void *bs, int argc, const char **argv)
     }
     bu_vls_free(&bname_csg);
 
-    return _ged_brep_to_csg(gedp, gb->dp->d_namep, gb->verbosity);
+    return _ged_brep_to_csg(gedp, gb->dp->d_namep, gb->verbosity, max_deviation_mm);
 }
 
 extern "C" int

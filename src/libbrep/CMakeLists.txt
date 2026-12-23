@@ -32,16 +32,20 @@ set(
   opennurbs_ext.cpp
   px_event.cpp
   shape_recognition/shape_recognition.cpp
+  shape_recognition/blend_band.cpp
   shape_recognition/cone.cpp
   shape_recognition/cylinder.cpp
   shape_recognition/extrusion.cpp
+  shape_recognition/offset_floor.cpp
   shape_recognition/pipeline.cpp
   shape_recognition/planar.cpp
   shape_recognition/residual.cpp
+  shape_recognition/rounded_shoulder.cpp
     shape_recognition/revolution.cpp
   shape_recognition/sphere.cpp
   shape_recognition/sr_util.cpp
   shape_recognition/torus.cpp
+  shape_recognition/trim_reference.cpp
   ssx_event.cpp
   tools/tools_util.cpp
 )
@@ -96,6 +100,8 @@ cmakefiles(
   cdt/test_api.h
   debug_plot.h
   quality.cpp
+  shape_recognition/recipe_support.h
+  shape_recognition/recognition_private.h
   shape_recognition/shape_recognition.h
   tools/tools.h
 )

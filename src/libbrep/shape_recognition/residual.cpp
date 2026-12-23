@@ -20,26 +20,34 @@
 
 #include "common.h"
 
-#include <cfloat>
-#include <map>
-#include <memory>
+#include <limits>
 #include <queue>
-#include <set>
 
+#include "bu/log.h"
 #include "bu/malloc.h"
 #include "brep/assembly.h"
 #include "brep/boolean.h"
-#include "brep/defines.h"
 #include "brep/intersect.h"
 #include "brep/pullback.h"
 #include "brep/util.h"
 
-#include "shape_recognition.h"
+#include "recognition_private.h"
+
+using brep_csg::make_partition_solid;
+using brep_csg::projected_edge_bounds;
 
 typedef std::vector<std::pair<int, bool>> boundary_cycle;
 
 static bool
-naked_boundary_cycles(ON_Brep &brep, std::vector<boundary_cycle> &cycles)
+cap_edge_reversed(const ON_BrepEdge &edge, bool oriented)
+{
+    const ON_BrepTrim &trim = *edge.Trim(0);
+    return trim.m_bRev3d == (oriented && trim.Face()->m_bRev);
+}
+
+static bool
+naked_boundary_cycles(ON_Brep &brep, std::vector<boundary_cycle> &cycles,
+    bool oriented = false)
 {
     std::set<int> remaining;
     std::map<int, int> edge_from_vertex;
@@ -47,7 +55,7 @@ naked_boundary_cycles(ON_Brep &brep, std::vector<boundary_cycle> &cycles)
 	const ON_BrepEdge &edge = brep.m_E[edge_index];
 	if (edge.TrimCount() != 1)
 	    continue;
-	const bool reverse = !edge.Trim(0)->m_bRev3d;
+	const bool reverse = cap_edge_reversed(edge, oriented);
 	const int start_vertex = edge.m_vi[reverse ? 1 : 0];
 	if (start_vertex < 0 || edge_from_vertex.find(start_vertex) !=
 		edge_from_vertex.end())
@@ -64,7 +72,7 @@ naked_boundary_cycles(ON_Brep &brep, std::vector<boundary_cycle> &cycles)
 	bool closed = false;
 	while (remaining.erase(edge_index)) {
 	    const ON_BrepEdge &edge = brep.m_E[edge_index];
-	    const bool reverse = !edge.Trim(0)->m_bRev3d;
+	    const bool reverse = cap_edge_reversed(edge, oriented);
 	    const int start_vertex = edge.m_vi[reverse ? 1 : 0];
 	    const int end_vertex = edge.m_vi[reverse ? 0 : 1];
 	    if (cycle.empty())
@@ -132,10 +140,13 @@ boundary_plane(ON_Plane &plane, const ON_Brep &brep,
 
 
 static int
-append_planar_boundary_cap(ON_Brep &brep, const boundary_cycle &cycle)
+append_planar_boundary_cap(ON_Brep &brep, const boundary_cycle &cycle,
+    const ON_Plane *cut_plane = nullptr, ON_BoundingBox *cap_bounds = nullptr)
 {
     ON_Plane plane;
-    if (boundary_plane(plane, brep, cycle) == false)
+    if (cut_plane)
+	plane = *cut_plane;
+    else if (!boundary_plane(plane, brep, cycle))
 	return 1;
 
     ON_Xform to_plane = ON_Xform::IdentityTransformation;
@@ -189,6 +200,8 @@ append_planar_boundary_cap(ON_Brep &brep, const boundary_cycle &cycle)
 	trim.m_tolerance[1] = BREP_PLANAR_TOL;
     }
     brep.SetTrimIsoFlags(loop);
+    if (cap_bounds)
+	*cap_bounds = bounds;
     return 0;
 }
 
@@ -202,29 +215,25 @@ trim_point_at(const ON_BrepTrim &trim, double fraction)
 }
 
 
+template <typename Evaluate>
 static bool
-trim_plane_crossing(const ON_BrepTrim &trim, bool from_start,
-    const ON_Plane &plane, double &fraction, ON_3dPoint &point)
+curve_plane_crossing(const Evaluate &evaluate, bool from_start,
+    const ON_Plane &plane, double &fraction)
 {
     const int crossing_samples = 64;
     const int bisection_iterations = 64;
-    if (!trim.Edge())
-	return false;
 
     double previous_fraction = from_start ? 0.0 : 1.0;
-    double previous_distance = plane.DistanceTo(trim_point_at(trim,
-	previous_fraction));
+    double previous_distance = plane.DistanceTo(evaluate(previous_fraction));
     for (int sample = 1; sample <= crossing_samples; ++sample) {
 	const double step = (double)sample / crossing_samples;
 	const double current_fraction = from_start ? step : 1.0 - step;
-	const double current_distance = plane.DistanceTo(trim_point_at(trim,
-	    current_fraction));
-	if (NEAR_ZERO(previous_distance, BREP_PLANAR_TOL)) {
+	const double current_distance = plane.DistanceTo(evaluate(current_fraction));
+	if (NEAR_ZERO(previous_distance, ON_ZERO_TOLERANCE)) {
 	    fraction = previous_fraction;
-	    point = trim_point_at(trim, fraction);
 	    return true;
 	}
-	if (NEAR_ZERO(current_distance, BREP_PLANAR_TOL) ||
+	if (NEAR_ZERO(current_distance, ON_ZERO_TOLERANCE) ||
 		previous_distance * current_distance < 0.0) {
 	    double first = previous_fraction;
 	    double second = current_fraction;
@@ -232,9 +241,8 @@ trim_plane_crossing(const ON_BrepTrim &trim, bool from_start,
 	    for (int iteration = 0; iteration < bisection_iterations;
 		    ++iteration) {
 		const double middle = 0.5 * (first + second);
-		const double middle_distance = plane.DistanceTo(
-		    trim_point_at(trim, middle));
-		if (NEAR_ZERO(middle_distance, BREP_PLANAR_TOL)) {
+		const double middle_distance = plane.DistanceTo(evaluate(middle));
+		if (NEAR_ZERO(middle_distance, ON_ZERO_TOLERANCE)) {
 		    first = middle;
 		    second = middle;
 		    break;
@@ -247,13 +255,44 @@ trim_plane_crossing(const ON_BrepTrim &trim, bool from_start,
 		}
 	    }
 	    fraction = 0.5 * (first + second);
-	    point = trim_point_at(trim, fraction);
 	    return true;
 	}
 	previous_fraction = current_fraction;
 	previous_distance = current_distance;
     }
     return false;
+}
+
+
+struct collar_crossing {
+    double edge_fraction;
+    double trim_fraction;
+    ON_3dPoint point;
+    ON_2dPoint uv;
+};
+
+
+static bool
+trim_plane_crossing(const ON_BrepTrim &trim, bool from_start,
+    const ON_Plane &plane, struct collar_crossing &crossing)
+{
+    const ON_Surface *surface = trim.Face()->SurfaceOf();
+    if (!trim.Edge() || !surface)
+	return false;
+    const auto edge_point = [&trim](double fraction) {
+	return trim_point_at(trim, fraction);
+    };
+    const auto trim_point = [&trim, surface](double fraction) {
+	const ON_3dPoint uv = trim.PointAt(trim.Domain().ParameterAt(fraction));
+	return surface->PointAt(uv.x, uv.y);
+    };
+    if (!curve_plane_crossing(edge_point, from_start, plane, crossing.edge_fraction) ||
+	    !curve_plane_crossing(trim_point, from_start, plane, crossing.trim_fraction))
+	return false;
+    crossing.point = edge_point(crossing.edge_fraction);
+    const ON_3dPoint uv = trim.PointAt(trim.Domain().ParameterAt(crossing.trim_fraction));
+    crossing.uv.Set(uv.x, uv.y);
+    return crossing.point.DistanceTo(surface->PointAt(uv.x, uv.y)) <= brep_support_tol;
 }
 
 
@@ -288,7 +327,7 @@ trim_edge_segment(const ON_BrepTrim &trim, double first_fraction,
 	1.0 - first_fraction : first_fraction;
     const double second_edge_fraction = trim.m_bRev3d ?
 	1.0 - second_fraction : second_fraction;
-    return trim_curve_segment(*edge->EdgeCurveOf(), first_edge_fraction,
+    return trim_curve_segment(*edge, first_edge_fraction,
 	second_edge_fraction);
 }
 
@@ -475,7 +514,7 @@ support_plane_curve(ON_Curve **curve3d, ON_Curve **curve2d,
 static bool
 append_face_edge(ON_Brep &brep, ON_BrepLoop &loop, ON_BrepVertex &start,
     ON_BrepVertex &end, ON_Curve *curve3d, ON_Curve *curve2d,
-    const ON_Surface &surface)
+    const ON_Surface &surface, double tolerance = BREP_PLANAR_TOL)
 {
     if (!curve3d || !curve2d) {
 	delete curve3d;
@@ -483,14 +522,557 @@ append_face_edge(ON_Brep &brep, ON_BrepLoop &loop, ON_BrepVertex &start,
 	return false;
     }
     ON_BrepEdge &edge = brep.NewEdge(start, end, brep.AddEdgeCurve(curve3d),
-	NULL, BREP_PLANAR_TOL);
+	NULL, tolerance);
     ON_BrepTrim &trim = brep.NewTrim(edge, false, loop,
 	brep.AddTrimCurve(curve2d));
     trim.m_type = ON_BrepTrim::boundary;
     trim.m_iso = surface.IsIsoparametric(*trim.TrimCurveOf());
-    trim.m_tolerance[0] = BREP_PLANAR_TOL;
-    trim.m_tolerance[1] = BREP_PLANAR_TOL;
+    trim.m_tolerance[0] = tolerance;
+    trim.m_tolerance[1] = tolerance;
     return true;
+}
+
+
+using partition_segment = std::pair<std::unique_ptr<ON_Curve>, std::unique_ptr<ON_Curve>>;
+
+struct partition_piece {
+    int discarded_by;
+    partition_segment curves;
+    ON_2dPoint start;
+    ON_2dPoint end;
+};
+
+
+template <typename Evaluate>
+static std::vector<double>
+partition_crossings(const Evaluate &evaluate, const ON_Plane &plane)
+{
+    constexpr int samples = 64;
+    std::vector<double> hits;
+    double lower = 0.0;
+    double lower_distance = plane.DistanceTo(evaluate(lower));
+    for (int sample = 1; sample <= samples; ++sample) {
+	const double upper = double(sample) / samples;
+	const double upper_distance = plane.DistanceTo(evaluate(upper));
+	if (lower_distance * upper_distance < 0.0) {
+	    double hit;
+	    const auto interval = [&](double fraction) {
+		return evaluate(lower + fraction * (upper - lower));
+	    };
+	    if (curve_plane_crossing(interval, true, plane, hit))
+		hits.push_back(lower + hit * (upper - lower));
+	} else if (sample < samples && fabs(upper_distance) <= ON_ZERO_TOLERANCE) {
+	    hits.push_back(upper);
+	}
+	lower = upper;
+	lower_distance = upper_distance;
+    }
+    return hits;
+}
+
+
+static bool
+partition_trim(std::vector<struct partition_piece> &pieces,
+    const ON_BrepTrim &trim, const ON_Surface &surface, const std::vector<ON_Plane> &cuts)
+{
+    if (!trim.Edge())
+	return false;
+    const auto uv = [&trim](double fraction) {
+	const ON_3dPoint point = trim.PointAt(trim.Domain().ParameterAt(fraction));
+	return ON_2dPoint(point.x, point.y);
+    };
+    const auto model_trim = [&](double fraction) {
+	const ON_2dPoint point = uv(fraction);
+	return surface.PointAt(point.x, point.y);
+    };
+    const auto edge = [&trim](double fraction) { return trim_point_at(trim, fraction); };
+    std::vector<std::pair<double, double>> breaks = {{0.0, 0.0}, {1.0, 1.0}};
+    for (const auto &plane : cuts) {
+	const auto trim_hits = partition_crossings(model_trim, plane);
+	const auto edge_hits = partition_crossings(edge, plane);
+	if (trim_hits.size() != edge_hits.size())
+	    return false;
+	for (size_t hit = 0; hit < trim_hits.size(); ++hit) {
+	    if (model_trim(trim_hits[hit]).DistanceTo(edge(edge_hits[hit])) > brep_support_tol)
+		return false;
+	    breaks.emplace_back(trim_hits[hit], edge_hits[hit]);
+	}
+    }
+    std::sort(breaks.begin(), breaks.end());
+    for (size_t index = 1; index < breaks.size(); ++index) {
+	const auto &start = breaks[index - 1];
+	const auto &end = breaks[index];
+	if (end.first <= start.first || end.second <= start.second)
+	    return false;
+	const ON_3dPoint midpoint = model_trim(0.5 * (start.first + end.first));
+	int discarded = -1;
+	for (size_t cut = 0; cut < cuts.size(); ++cut) {
+	    if (cuts[cut].DistanceTo(midpoint) >= 0.0)
+		continue;
+	    if (discarded >= 0)
+		return false;
+	    discarded = static_cast<int>(cut);
+	}
+	partition_piece piece{discarded, {}, uv(start.first), uv(end.first)};
+	if (discarded < 0) {
+	    piece.curves.first.reset(trim_edge_segment(trim, start.second, end.second));
+	    piece.curves.second.reset(trim_curve_segment(trim, start.first, end.first));
+	    if (!piece.curves.first || !piece.curves.second)
+		return false;
+	}
+	pieces.push_back(std::move(piece));
+    }
+    return true;
+}
+
+
+bool
+csg_isoparametric_plane_section(ON_Curve **curve3d, ON_Curve **curve2d,
+    const ON_Surface &surface, const ON_Plane &plane, const ON_2dPoint &start,
+    const ON_2dPoint &end)
+{
+    *curve3d = nullptr;
+    *curve2d = nullptr;
+    constexpr double section_tol = brep_support_tol / 10.0;
+    for (int varying = 0; varying < 2; ++varying) {
+	const int fixed = 1 - varying;
+	const ON_Interval domain = surface.Domain(fixed);
+	if (!domain.IsIncreasing() ||
+	    fabs(start[fixed] - end[fixed]) > ON_SQRT_EPSILON * domain.Length())
+	    continue;
+	const ON_Interval span(std::min(start[varying], end[varying]),
+	    std::max(start[varying], end[varying]));
+	if (!span.IsIncreasing())
+	    continue;
+	const double parameter = 0.5 * (start[fixed] + end[fixed]);
+	std::unique_ptr<ON_Curve> section(surface.IsoCurve(varying, parameter));
+	ON_NurbsCurve nurbs;
+	if (!section || !section->Domain().Includes(span) || !section->Trim(span) ||
+	    !section->GetNurbForm(nurbs))
+	    continue;
+	bool planar = true;
+	for (int cv = 0; cv < nurbs.CVCount(); ++cv) {
+	    ON_3dPoint point;
+	    if (!(nurbs.Weight(cv) > 0.0) || !nurbs.GetCV(cv, point) ||
+		fabs(plane.DistanceTo(point)) > section_tol) {
+		planar = false;
+		break;
+	    }
+	}
+	if (!planar || (end[varying] < start[varying] && !section->Reverse()) ||
+	    section->PointAtStart().DistanceTo(surface.PointAt(start.x, start.y)) > section_tol ||
+	    section->PointAtEnd().DistanceTo(surface.PointAt(end.x, end.y)) > section_tol)
+	    continue;
+	ON_2dPoint trim_start = start;
+	ON_2dPoint trim_end = end;
+	trim_start[fixed] = trim_end[fixed] = parameter;
+	*curve2d = new ON_LineCurve(trim_start, trim_end);
+	*curve3d = section.release();
+	return true;
+    }
+    return false;
+}
+
+
+static bool
+partition_section(partition_segment &segment, const ON_Surface &surface,
+    const ON_Plane &plane, const ON_2dPoint &start, const ON_2dPoint &end)
+{
+    ON_Curve *model = nullptr;
+    ON_Curve *trim = nullptr;
+    if (csg_cylinder_plane_section(&model, &trim, surface, plane, start, end) ||
+	csg_isoparametric_plane_section(&model, &trim, surface, plane, start, end)) {
+	segment.first.reset(model);
+	segment.second.reset(trim);
+	return true;
+    }
+    constexpr double section_tol = brep_support_tol / 10.0;
+    if (!surface.IsPlanar(nullptr, section_tol))
+	return false;
+    const ON_3dPoint first = surface.PointAt(start.x, start.y);
+    const ON_3dPoint last = surface.PointAt(end.x, end.y);
+    for (double fraction : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+	const ON_2dPoint uv = start + fraction * (end - start);
+	const ON_3dPoint expected = first + fraction * (last - first);
+	if (fabs(plane.DistanceTo(expected)) > section_tol ||
+	    surface.PointAt(uv.x, uv.y).DistanceTo(expected) > section_tol)
+	    return false;
+    }
+    segment.first = std::make_unique<ON_LineCurve>(first, last);
+    segment.second = std::make_unique<ON_LineCurve>(start, end);
+    return true;
+}
+
+
+static bool
+append_partition_loop(ON_Brep &part, const ON_BrepFace &source,
+    std::vector<partition_segment> &segments)
+{
+    const ON_Surface &surface = *source.SurfaceOf();
+    ON_Surface *support = surface.Duplicate();
+    if (!support)
+	return false;
+    ON_BrepFace &face = part.NewFace(part.AddSurface(support));
+    face.m_bRev = source.m_bRev;
+    ON_BrepLoop &loop = part.NewLoop(ON_BrepLoop::outer, face);
+    std::vector<int> vertices;
+    for (const auto &segment : segments)
+	vertices.push_back(part.NewVertex(segment.first->PointAtStart(), brep_support_tol).m_vertex_index);
+    for (size_t index = 0; index < segments.size(); ++index) {
+	auto &segment = segments[index];
+	ON_BrepVertex &end = part.m_V[vertices[(index + 1) % vertices.size()]];
+	if (segment.first->PointAtEnd().DistanceTo(end.Point()) > brep_support_tol ||
+	    !append_face_edge(part, loop, part.m_V[vertices[index]], end,
+		segment.first.release(), segment.second.release(), surface, brep_support_tol))
+	    return false;
+    }
+    part.SetTrimIsoFlags(loop);
+    return true;
+}
+
+
+static bool
+append_partition_face(ON_Brep &part, const ON_BrepFace &source, const std::vector<ON_Plane> &cuts)
+{
+    const ON_Surface &surface = *source.SurfaceOf();
+    const ON_BrepLoop &outline = *source.OuterLoop();
+    std::vector<struct partition_piece> pieces;
+    for (int index = 0; index < outline.TrimCount(); ++index) {
+	if (!partition_trim(pieces, *outline.Trim(index), surface, cuts))
+	    return false;
+    }
+    const size_t count = pieces.size();
+    struct crossing {
+	size_t piece;
+	bool entering;
+	double station = 0.0;
+    };
+    std::vector<std::vector<crossing>> crossings(cuts.size());
+    std::vector<size_t> next(count, count);
+    std::vector<partition_segment> sections(count);
+    for (size_t index = 0; index < count; ++index) {
+	const size_t following = (index + 1) % count;
+	const int before = pieces[index].discarded_by;
+	const int after = pieces[following].discarded_by;
+	if (before < 0 && after < 0)
+	    next[index] = following;
+	else if (before < 0)
+	    crossings[after].push_back({index, false});
+	else if (after < 0)
+	    crossings[before].push_back({following, true});
+	else if (before != after)
+	    return false;
+    }
+
+    for (size_t cut = 0; cut < cuts.size(); ++cut) {
+	auto &boundary = crossings[cut];
+	if (boundary.size() % 2)
+	    return false;
+	if (boundary.size() > 2) {
+	    ON_Plane face_plane;
+	    if (!surface.IsPlanar(&face_plane, brep_support_tol / 10.0))
+		return false;
+	    ON_3dVector line = ON_CrossProduct(face_plane.Normal(), cuts[cut].Normal());
+	    if (!line.Unitize())
+		return false;
+	    for (auto &point : boundary) {
+		const auto &piece = pieces[point.piece];
+		const auto &uv = point.entering ? piece.start : piece.end;
+		point.station = surface.PointAt(uv.x, uv.y) * line;
+	    }
+	    std::sort(boundary.begin(), boundary.end(), [](const auto &left, const auto &right) {
+		return left.station < right.station;
+	    });
+	    for (size_t index = 1; index < boundary.size(); ++index) {
+		if (boundary[index].station - boundary[index - 1].station <= brep_support_tol)
+		    return false;
+	    }
+	}
+	for (size_t index = 0; index < boundary.size(); index += 2) {
+	    const auto &first = boundary[index];
+	    const auto &second = boundary[index + 1];
+	    if (first.entering == second.entering)
+		return false;
+	    const size_t entry = first.entering ? first.piece : second.piece;
+	    const size_t exit = first.entering ? second.piece : first.piece;
+	    next[exit] = entry;
+	    if (!partition_section(sections[exit], surface, cuts[cut], pieces[exit].end,
+		    pieces[entry].start))
+		return false;
+	}
+    }
+
+    bool appended = false;
+    for (size_t start = 0; start < count; ++start) {
+	if (!pieces[start].curves.first)
+	    continue;
+	std::vector<partition_segment> segments;
+	size_t index = start;
+	do {
+	    if (index == count || !pieces[index].curves.first)
+		return false;
+	    segments.push_back(std::move(pieces[index].curves));
+	    if (sections[index].first)
+		segments.push_back(std::move(sections[index]));
+	    index = next[index];
+	} while (index != start);
+	if (!append_partition_loop(part, source, segments))
+	    return false;
+	appended = true;
+    }
+    return appended;
+}
+
+
+std::unique_ptr<ON_Brep>
+brep_csg::make_partition_solid(const ON_Brep &source, const std::set<int> &whole,
+    const std::set<int> &clipped, const std::vector<ON_Plane> &cuts,
+    struct bu_vls *diagnostics, const char *piece)
+{
+    const auto reject = [&](const char *reason) -> std::unique_ptr<ON_Brep> {
+	if (diagnostics)
+	    bu_vls_printf(diagnostics, "Planar partition %s rejected: %s\n", piece, reason);
+	return nullptr;
+    };
+    const std::vector<int> whole_faces(whole.begin(), whole.end());
+    std::unique_ptr<ON_Brep> part(whole.empty() ? ON_Brep::New() :
+	source.SubBrep(static_cast<int>(whole_faces.size()), whole_faces.data()));
+    if (!part)
+	return reject("could not copy uncut faces");
+    for (int index = part->m_L.Count() - 1; index >= 0; --index) {
+	ON_BrepLoop &loop = part->m_L[index];
+	if (loop.Face()->OuterLoop() != &loop)
+	    part->DeleteLoop(loop, true);
+    }
+    part->Compact();
+    for (int face : clipped) {
+	if (!append_partition_face(*part, source.m_F[face], cuts)) {
+	    if (diagnostics)
+		bu_vls_printf(diagnostics, "Planar partition %s rejected: could not clip source face %d\n",
+		    piece, face);
+	    return nullptr;
+	}
+    }
+    brep_assembly_result assembly;
+    if (!brep_assemble(*part, brep_support_tol, &assembly)) {
+	if (diagnostics)
+	    bu_vls_printf(diagnostics, "Planar partition %s rejected: assembly error %d (%d naked edges, %d nonmanifold edges)\n%s",
+		piece, static_cast<int>(assembly.error), assembly.remaining_naked_edges,
+		assembly.nonmanifold_edges, assembly.validation_log.c_str());
+	return nullptr;
+    }
+    std::vector<boundary_cycle> cycles;
+    if (!naked_boundary_cycles(*part, cycles, true))
+	return reject("naked edges do not form closed cycles");
+    if (cycles.size() < cuts.size()) {
+	if (diagnostics)
+	    bu_vls_printf(diagnostics, "Planar partition %s rejected: found %zu cap cycles for %zu cuts\n",
+		piece, cycles.size(), cuts.size());
+	return nullptr;
+    }
+    std::vector<std::vector<ON_BoundingBox>> matched(cuts.size());
+    for (const auto &cycle : cycles) {
+	size_t cap = cuts.size();
+	for (size_t index = 0; index < cuts.size(); ++index) {
+	    const bool planar = std::all_of(cycle.begin(), cycle.end(), [&](const auto &step) {
+		return part->m_E[step.first].IsInPlane(cuts[index], brep_support_tol);
+	    });
+	    if (planar) {
+		if (cap != cuts.size())
+		    return reject("cap cycle matches more than one cutting plane");
+		cap = index;
+	    }
+	}
+	if (cap == cuts.size())
+	    return reject("cap cycle does not lie on a cutting plane");
+	ON_Plane cap_plane = cuts[cap];
+	cap_plane.Flip();
+	ON_BoundingBox bounds;
+	if (append_planar_boundary_cap(*part, cycle, &cap_plane, &bounds))
+	    return reject("could not construct planar cap");
+	for (const auto &other : matched[cap]) {
+	    if (!bounds.IsDisjoint(other))
+		return reject("cap cycles on a cutting plane are not separated");
+	}
+	matched[cap].push_back(bounds);
+    }
+    if (std::any_of(matched.begin(), matched.end(), [](const auto &caps) { return caps.empty(); }))
+	return reject("a cutting plane has no cap cycles");
+    part->SetTrimTypeFlags();
+    if (!part->IsValid() || !part->IsSolid())
+	return reject("capped piece is not a valid solid");
+    return part;
+}
+
+
+bool
+csg_partition_outer_faces(std::unique_ptr<ON_Brep> &core,
+    std::vector<std::unique_ptr<ON_Brep>> &residuals, const ON_Brep &source,
+    const std::set<int> &faces, const std::vector<struct csg_face_partition> &partitions,
+    struct bu_vls *diagnostics)
+{
+    if (faces.empty() || partitions.empty())
+	return false;
+    for (int face : faces) {
+	if (face < 0 || face >= source.m_F.Count() || !source.m_F[face].OuterLoop())
+	    return false;
+    }
+    std::set<int> core_faces(faces);
+    std::set<int> clipped;
+    std::vector<ON_Plane> cuts;
+    for (const auto &spec : partitions) {
+	if (!spec.plane.IsValid() || spec.cut_faces.empty() || spec.outside_faces.empty())
+	    return false;
+	for (int face : spec.outside_faces) {
+	    if (!core_faces.erase(face))
+		return false;
+	}
+	clipped.insert(spec.cut_faces.begin(), spec.cut_faces.end());
+	cuts.push_back(spec.plane);
+    }
+    for (int face : clipped) {
+	if (!core_faces.erase(face))
+	    return false;
+    }
+    std::unique_ptr<ON_Brep> candidate = make_partition_solid(source, core_faces, clipped, cuts,
+	diagnostics, "core");
+    if (!candidate)
+	return false;
+    std::vector<std::unique_ptr<ON_Brep>> corners;
+    for (const auto &spec : partitions) {
+	ON_Plane opposite = spec.plane;
+	opposite.Flip();
+	auto corner = make_partition_solid(source, spec.outside_faces, spec.cut_faces, {opposite},
+	    diagnostics, "residual");
+	if (!corner)
+	    return false;
+	corners.push_back(std::move(corner));
+    }
+    core = std::move(candidate);
+    residuals.swap(corners);
+    return true;
+}
+
+
+static bool
+outside_window_projection(const ON_BoundingBox &bounds, const ON_BoundingBox &window)
+{
+    for (int axis = 0; axis < 2; ++axis) {
+	if (bounds.Max()[axis] + brep_support_tol < window.Min()[axis] ||
+	    bounds.Min()[axis] - brep_support_tol > window.Max()[axis])
+	    return true;
+    }
+    return false;
+}
+
+
+bool
+brep_csg::projected_edge_bounds(ON_BoundingBox &bounds, const ON_BrepEdge &edge, const ON_Xform &to_frame)
+{
+    ON_NurbsCurve curve;
+    if (!edge.GetNurbForm(curve) || !curve.Transform(to_frame))
+	return false;
+    for (int cv = 0; cv < curve.CVCount(); ++cv) {
+	if (!(curve.Weight(cv) > 0.0))
+	    return false;
+    }
+    return curve.GetBoundingBox(bounds) && bounds.IsValid();
+}
+
+
+std::unique_ptr<ON_Brep>
+csg_projected_face_shell(const ON_Brep &source, int seed, const ON_Plane &frame,
+    const ON_BoundingBox &window, struct bu_vls *diagnostics)
+{
+    const auto reject = [&](const char *reason) -> std::unique_ptr<ON_Brep> {
+	if (diagnostics)
+	    bu_vls_printf(diagnostics, "Projected shell from face %d rejected: %s\n", seed, reason);
+	return nullptr;
+    };
+    ON_Xform to_frame;
+    if (seed < 0 || seed >= source.m_F.Count() || !source.IsSolid() ||
+	!frame.IsValid() || !window.IsValid() || !to_frame.ChangeBasis(ON_xy_plane, frame))
+	return reject("invalid source, seed or window");
+
+    std::set<int> faces{seed};
+    std::set<int> visited_edges;
+    std::vector<int> pending{seed};
+    while (!pending.empty()) {
+	const int face = pending.back();
+	pending.pop_back();
+	for (int loop_index = 0; loop_index < source.m_F[face].LoopCount(); ++loop_index) {
+	    const auto &loop = *source.m_F[face].Loop(loop_index);
+	    for (int trim_index = 0; trim_index < loop.TrimCount(); ++trim_index) {
+		const auto &trim = *loop.Trim(trim_index);
+		if (trim.m_type == ON_BrepTrim::singular)
+		    continue;
+		const auto *edge = trim.Edge();
+		if (!edge || edge->TrimCount() != 2)
+		    return reject("source has an unmated edge");
+		if (!visited_edges.insert(edge->m_edge_index).second)
+		    continue;
+		ON_BoundingBox bounds;
+		if (!projected_edge_bounds(bounds, *edge, to_frame))
+		    return reject("could not bound a source edge");
+		if (outside_window_projection(bounds, window))
+		    continue;
+		for (int side = 0; side < edge->TrimCount(); ++side) {
+		    const int neighbor = edge->Trim(side)->Face()->m_face_index;
+		    if (faces.insert(neighbor).second)
+			pending.push_back(neighbor);
+		}
+	    }
+	}
+    }
+
+    const std::vector<int> selected(faces.begin(), faces.end());
+    std::unique_ptr<ON_Brep> part(source.SubBrep(static_cast<int>(selected.size()), selected.data()));
+    std::vector<boundary_cycle> cycles;
+    if (!part || !naked_boundary_cycles(*part, cycles, true) || cycles.size() != 1)
+	return reject("selected faces do not have one oriented boundary cycle");
+
+    double station = window.Max().z;
+    for (const auto &step : cycles.front()) {
+	ON_BoundingBox bounds;
+	if (!projected_edge_bounds(bounds, part->m_E[step.first], to_frame) ||
+	    !outside_window_projection(bounds, window))
+	    return reject("closure wall may meet the window");
+	station = std::max(station, bounds.Max().z);
+    }
+    const ON_Plane cap(frame.origin + (station + 2.0 * brep_support_tol) * frame.zaxis,
+	frame.xaxis, frame.yaxis);
+    ON_Xform projection;
+    projection.PlanarProjection(cap);
+    for (const auto &step : cycles.front()) {
+	std::unique_ptr<ON_Curve> edge(part->m_E[step.first].DuplicateCurve());
+	ON_NurbsCurve original;
+	if (!edge || !edge->GetNurbForm(original) || (step.second && !original.Reverse()))
+	    return reject("could not copy an oriented boundary curve");
+	ON_NurbsCurve projected(original);
+	ON_NurbsSurface wall;
+	if (!projected.Transform(projection) || !projected.IsValid() ||
+	    !wall.CreateRuledSurface(original, projected) || !part->NewFace(wall))
+	    return reject("could not build a ruled closure wall");
+    }
+
+    part->SetTolerancesBoxesAndFlags(false);
+    cycles.clear();
+    brep_assembly_result assembly;
+    if (!brep_assemble(*part, brep_support_tol, &assembly) || !naked_boundary_cycles(*part, cycles, true) ||
+	cycles.size() != 1)
+	return reject("walls do not leave one open cap boundary");
+    for (const auto &step : cycles.front()) {
+	if (!part->m_E[step.first].IsInPlane(cap, brep_support_tol))
+	    return reject("a wall edge failed to mate");
+    }
+    if (append_planar_boundary_cap(*part, cycles.front(), &cap))
+	return reject("could not cap the closure walls");
+    part->SetTrimTypeFlags();
+    if (!part->IsValid() || !part->IsSolid())
+	return reject("closed patch is not a valid solid");
+    if (part->SolidOrientation() < 0)
+	part->Flip();
+    return part;
 }
 
 
@@ -519,80 +1101,62 @@ adjacent_loop_trims(const ON_BrepTrim **previous, const ON_BrepTrim **next,
 
 static bool
 append_analytic_collar_face(ON_Brep &brep, const ON_BrepFace &source_face,
-    const ON_BrepTrim &boundary_trim, const ON_Plane &backing_plane)
+    const std::vector<const ON_BrepTrim *> &boundary, const ON_Plane &backing_plane)
 {
     const ON_BrepTrim *previous_trim = NULL;
     const ON_BrepTrim *next_trim = NULL;
-    if (!adjacent_loop_trims(&previous_trim, &next_trim, boundary_trim))
+    const ON_BrepTrim *unused = NULL;
+    if (!adjacent_loop_trims(&previous_trim, &unused, *boundary.front()) ||
+	    !adjacent_loop_trims(&unused, &next_trim, *boundary.back()))
 	return false;
     const ON_BrepTrim &previous = *previous_trim;
     const ON_BrepTrim &next = *next_trim;
-    double previous_fraction = 0.0;
-    double next_fraction = 0.0;
-    ON_3dPoint previous_point;
-    ON_3dPoint next_point;
-    if (!trim_plane_crossing(previous, false, backing_plane,
-	    previous_fraction, previous_point) ||
-	    !trim_plane_crossing(next, true, backing_plane, next_fraction,
-	    next_point))
+    struct collar_crossing previous_cut, next_cut;
+    if (!trim_plane_crossing(previous, false, backing_plane, previous_cut) ||
+	    !trim_plane_crossing(next, true, backing_plane, next_cut))
 	return false;
 
-    ON_Curve *curves3d[4] = {
-	trim_edge_segment(previous, previous_fraction, 1.0),
-	trim_edge_segment(boundary_trim, 0.0, 1.0),
-	trim_edge_segment(next, 0.0, next_fraction),
-	NULL
+    using collar_edge = std::pair<std::unique_ptr<ON_Curve>, std::unique_ptr<ON_Curve>>;
+    std::vector<collar_edge> curves;
+    const auto append_trim = [&curves](const ON_BrepTrim &trim,
+	    double edge_start, double edge_end, double trim_start, double trim_end) {
+	curves.emplace_back(trim_edge_segment(trim, edge_start, edge_end),
+	    trim_curve_segment(trim, trim_start, trim_end));
+	return curves.back().first && curves.back().second;
     };
-    ON_Curve *curves2d[4] = {
-	trim_curve_segment(*previous.TrimCurveOf(), previous_fraction, 1.0),
-	trim_curve_segment(*boundary_trim.TrimCurveOf(), 0.0, 1.0),
-	trim_curve_segment(*next.TrimCurveOf(), 0.0, next_fraction),
-	NULL
-    };
-    if (!support_plane_curve(&curves3d[3], &curves2d[3], source_face,
-	    backing_plane, next_point, previous_point)) {
-	for (int curve_index = 0; curve_index < 4; ++curve_index) {
-	    delete curves3d[curve_index];
-	    delete curves2d[curve_index];
-	}
+    if (!append_trim(previous, previous_cut.edge_fraction, 1.0,
+	    previous_cut.trim_fraction, 1.0))
 	return false;
-    }
-    for (int curve_index = 0; curve_index < 4; ++curve_index) {
-	if (curves3d[curve_index] && curves2d[curve_index])
-	    continue;
-	for (int cleanup_index = 0; cleanup_index < 4; ++cleanup_index) {
-	    delete curves3d[cleanup_index];
-	    delete curves2d[cleanup_index];
-	}
+    for (const ON_BrepTrim *trim : boundary)
+	if (!append_trim(*trim, 0.0, 1.0, 0.0, 1.0))
+	    return false;
+    if (!append_trim(next, 0.0, next_cut.edge_fraction, 0.0,
+	    next_cut.trim_fraction))
 	return false;
-    }
+    ON_Curve *cap_curve = NULL;
+    ON_Curve *cap_trim = NULL;
+    if (!csg_cylinder_plane_section(&cap_curve, &cap_trim, *source_face.SurfaceOf(),
+	    backing_plane, next_cut.uv, previous_cut.uv) &&
+	    !support_plane_curve(&cap_curve, &cap_trim, source_face,
+	    backing_plane, next_cut.point, previous_cut.point))
+	return false;
+    curves.emplace_back(cap_curve, cap_trim);
 
     ON_Surface *surface = source_face.SurfaceOf()->Duplicate();
-    if (!surface) {
-	for (int curve_index = 0; curve_index < 4; ++curve_index) {
-	    delete curves3d[curve_index];
-	    delete curves2d[curve_index];
-	}
+    if (!surface)
 	return false;
-    }
     ON_BrepFace &face = brep.NewFace(brep.AddSurface(surface));
     if (source_face.m_bRev)
 	brep.FlipFace(face);
     ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer, face);
-    const ON_3dPoint points[4] = {
-	previous_point,
-	boundary_trim.PointAtStart(),
-	boundary_trim.PointAtEnd(),
-	next_point
-    };
-    int vertices[4];
-    for (int vertex_index = 0; vertex_index < 4; ++vertex_index)
-	vertices[vertex_index] = brep.NewVertex(points[vertex_index],
-	    BREP_PLANAR_TOL).m_vertex_index;
-    for (int curve_index = 0; curve_index < 4; ++curve_index) {
+    std::vector<int> vertices;
+    for (const collar_edge &curve : curves)
+	vertices.push_back(brep.NewVertex(curve.first->PointAtStart(),
+	    BREP_PLANAR_TOL).m_vertex_index);
+    for (size_t curve_index = 0; curve_index < curves.size(); ++curve_index) {
 	if (!append_face_edge(brep, loop, brep.m_V[vertices[curve_index]],
-		brep.m_V[vertices[(curve_index + 1) % 4]], curves3d[curve_index],
-		curves2d[curve_index], *surface))
+		brep.m_V[vertices[(curve_index + 1) % curves.size()]], curves[curve_index].first.release(),
+		curves[curve_index].second.release(), *surface))
 	    return false;
     }
     brep.SetTrimIsoFlags(loop);
@@ -607,6 +1171,7 @@ brep_csg_analytic_backing_plane(ON_Plane &plane, const ON_Brep *source,
     const int normal_samples = 5;
     const int edge_samples = 8;
     const double backing_depth_fraction = 0.1;
+    const double orientation_probe_fraction = 0.02;
     if (!source || face_index < 0 || face_index >= source->m_F.Count())
 	return false;
     const ON_BrepFace &face = source->m_F[face_index];
@@ -632,8 +1197,9 @@ brep_csg_analytic_backing_plane(ON_Plane &plane, const ON_Brep *source,
     if (!outward.Unitize())
 	return false;
 
-    const double orientation_offset = std::max(32.0 * BREP_PLANAR_TOL,
-	source->BoundingBox().Diagonal().Length() * 1.0e-6);
+    const double minimum_depth = 2.0 * brep_support_tol;
+    const double orientation_offset = std::max(minimum_depth,
+	orientation_probe_fraction * face.BoundingBox().Diagonal().Length());
     ON_2dPoint orientation_parameters[2] = {
 	ON_2dPoint(surface->Domain(0).Mid(), surface->Domain(1).Mid()),
 	ON_2dPoint::Origin
@@ -671,6 +1237,7 @@ brep_csg_analytic_backing_plane(ON_Plane &plane, const ON_Brep *source,
 
     double boundary_floor = DBL_MAX;
     double continuation_floor = -DBL_MAX;
+    std::set<int> boundary_edges;
     std::set<int> continuation_edges;
     for (int trim_offset = 0; trim_offset < boundary->m_ti.Count();
 	    ++trim_offset) {
@@ -679,6 +1246,7 @@ brep_csg_analytic_backing_plane(ON_Plane &plane, const ON_Brep *source,
 	const ON_BrepTrim *mate = NULL;
 	if (!edge)
 	    return false;
+	boundary_edges.insert(edge->m_edge_index);
 	for (int edge_trim_offset = 0; edge_trim_offset < edge->TrimCount();
 		++edge_trim_offset) {
 	    const ON_BrepTrim *candidate = edge->Trim(edge_trim_offset);
@@ -704,6 +1272,10 @@ brep_csg_analytic_backing_plane(ON_Plane &plane, const ON_Brep *source,
 	    boundary_floor = std::min(boundary_floor, point * outward);
 	}
     }
+    for (int edge_index : boundary_edges)
+	continuation_edges.erase(edge_index);
+    if (continuation_edges.empty())
+	return false;
     for (int edge_index : continuation_edges) {
 	const ON_BrepEdge &edge = source->m_E[edge_index];
 	const ON_Interval domain = edge.Domain();
@@ -716,11 +1288,10 @@ brep_csg_analytic_backing_plane(ON_Plane &plane, const ON_Brep *source,
 	continuation_floor = std::max(continuation_floor, edge_floor);
     }
     const double available_depth = boundary_floor - continuation_floor;
-    const double backing_depth = available_depth > 8.0 * BREP_PLANAR_TOL ?
-	std::max(4.0 * BREP_PLANAR_TOL,
-	    backing_depth_fraction * available_depth) :
-	std::max(orientation_offset,
-	    0.02 * face.BoundingBox().Diagonal().Length());
+    if (available_depth <= minimum_depth)
+	return false;
+    const double backing_depth = std::max(minimum_depth,
+	backing_depth_fraction * available_depth);
     return plane.CreateFromNormal((boundary_floor - backing_depth) * outward,
 	outward);
 }
@@ -789,8 +1360,8 @@ analytic_face_solid(const ON_Brep *source, int face_index,
 	return NULL;
     }
 
-    /* Each collar side is bounded by one source boundary edge, portions of
-     * its two neighboring source edges, and the exact support/plane
+    /* Each collar side is bounded by a run of source boundary edges, portions
+     * of the two neighboring source edges, and the support/plane
      * intersection.  Consequently the side never extends beyond the source
      * face patch.  Stitching those sides to the unchanged free-form face and
      * closing their common planar boundary produces no positive material
@@ -801,6 +1372,7 @@ analytic_face_solid(const ON_Brep *source, int face_index,
     if (!solid)
 	return NULL;
     const ON_BrepLoop &boundary = *source_face.OuterLoop();
+    std::map<int, std::set<int>> mate_loops;
     for (int trim_offset = 0; trim_offset < boundary.m_ti.Count();
 	    ++trim_offset) {
 	const ON_BrepTrim &trim = *boundary.Trim(trim_offset);
@@ -833,11 +1405,29 @@ analytic_face_solid(const ON_Brep *source, int face_index,
 		*status = ANALYTIC_COLLAR_NONANALYTIC_MATE;
 	    return NULL;
 	}
-	if (!append_analytic_collar_face(*solid, *mate->Face(), *mate,
-		backing_plane)) {
+	mate_loops[mate->m_li].insert(mate->m_trim_index);
+    }
+    for (const auto &entry : mate_loops) {
+	const ON_BrepLoop &mate_loop = source->m_L[entry.first];
+	const int trim_count = mate_loop.m_ti.Count();
+	if (entry.second.size() == static_cast<size_t>(trim_count)) {
 	    if (status)
 		*status = ANALYTIC_COLLAR_SIDE_CONSTRUCTION;
 	    return NULL;
+	}
+	for (int offset = 0; offset < trim_count; ++offset) {
+	    if (!entry.second.count(mate_loop.m_ti[offset]) ||
+		    entry.second.count(mate_loop.m_ti[(offset + trim_count - 1) % trim_count]))
+		continue;
+	    std::vector<const ON_BrepTrim *> run;
+	    for (int current = offset; entry.second.count(mate_loop.m_ti[current]);
+		    current = (current + 1) % trim_count)
+		run.push_back(mate_loop.Trim(current));
+	    if (!append_analytic_collar_face(*solid, *mate_loop.Face(), run, backing_plane)) {
+		if (status)
+		    *status = ANALYTIC_COLLAR_SIDE_CONSTRUCTION;
+		return NULL;
+	    }
 	}
     }
 

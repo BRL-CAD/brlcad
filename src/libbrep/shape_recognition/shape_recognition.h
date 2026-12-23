@@ -27,10 +27,12 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
 #include "bu/ptbl.h"
+#include "bn/tol.h"
 #include "brep/defines.h"
 #include "brep/csg.h"
 
@@ -45,6 +47,8 @@
 #define BREP_SPHERICAL_TOL 0.05
 #define BREP_ELLIPSOIDAL_TOL 0.05
 #define BREP_TOROIDAL_TOL 0.05
+
+constexpr double brep_support_tol = BN_TOL_DIST;
 
 #define pout(p) p.x << " " << p.y << " " << p.z
 
@@ -93,9 +97,22 @@ typedef enum {
     TORUS,         /* TOR */
     EXTRUSION,     /* EXTRUDE */
     REVOLUTION,    /* REVOLVE */
+    ELLIPTICAL_CYLINDER, /* REC */
     //Insert any new types here
     BREP /* A brep is a complex solid that cannot be represented by CSG */
 } volume_t;
+
+struct csg_recipe_node {
+    csg_recipe_node() { params.csg_type = COMB; }
+    struct csg_object_params params = {};
+    std::unique_ptr<plane_t[]> planes;
+    std::unique_ptr<point_t[]> vertices;
+    std::unique_ptr<int[]> triangles;
+    std::unique_ptr<ON_NurbsCurve[]> profile;
+    std::unique_ptr<ON_NurbsCurve *[]> profile_refs;
+    std::unique_ptr<ON_Brep> brep;
+    std::vector<std::unique_ptr<csg_recipe_node>> children;
+};
 
 struct extrusion_loop_group {
     ON_3dVector translation;
@@ -136,8 +153,44 @@ struct extrusion_group_diagnostics {
 };
 
 extern BREP_EXPORT surface_t GetSurfaceType(const ON_Surface *surface);
+surface_t GetSurfaceType(const ON_Surface *surface, double tolerance_limit);
 extern BREP_EXPORT bool exact_translational_surface(const ON_Surface *surface,
     int *path_direction, ON_3dVector *translation);
+extern BREP_EXPORT double fit_translational_surface(int &path_direction,
+    ON_3dVector &translation, const ON_NurbsSurface &surface);
+struct trimmed_face_sample {
+    ON_3dPoint position;
+    ON_3dVector normal;
+    bool on_trim = false;
+};
+bool sample_trimmed_face(std::vector<trimmed_face_sample> &samples, const ON_BrepFace &face, int grid);
+struct torus_face_fit {
+    ON_3dPoint center;
+    ON_3dVector axis;
+    double ring_radius;
+    double tube_radius;
+    double rms;
+    double peak;
+    size_t sample_count;
+};
+struct torus_seam_fit {
+    torus_face_fit fit;
+    int edges[2];
+};
+bool fit_torus_face(torus_face_fit *fit, torus_seam_fit &seamed, const ON_BrepFace &face);
+
+struct torus_corner_fit {
+    ON_3dPoint cone_base;
+    ON_3dVector cone_height;
+    double base_radius;
+    double top_radius;
+    double wall_peak;
+    double seam_peak;
+    size_t sample_count;
+};
+bool fit_torus_corner(torus_corner_fit &fit, const ON_BrepFace &wall,
+    const ON_BrepEdge &bottom_seam, const torus_face_fit &bottom,
+    const ON_BrepEdge &top_seam, const torus_face_fit &top);
 /**
  * Find connected translational surface groups that exactly bound finite
  * extrusion side walls.  A group is returned only when both profile
@@ -151,12 +204,39 @@ extern BREP_EXPORT int exact_extrusion_loop_groups(
 int island_extrusion(struct subbrep_island_data *island, int boolean_sign);
 extern BREP_EXPORT bool exact_revolution_surface(ON_Line *axis,
     double *sweep, ON_NurbsCurve **profile, const ON_Surface *surface);
+extern BREP_EXPORT bool csg_cylinder_plane_section(ON_Curve **curve3d,
+    ON_Curve **curve2d, const ON_Surface &surface, const ON_Plane &plane,
+    const ON_2dPoint &start, const ON_2dPoint &end);
+extern BREP_EXPORT bool csg_isoparametric_plane_section(ON_Curve **curve3d,
+    ON_Curve **curve2d, const ON_Surface &surface, const ON_Plane &plane,
+    const ON_2dPoint &start, const ON_2dPoint &end);
+extern BREP_EXPORT std::unique_ptr<ON_Brep> csg_cylindrical_trim_reference(
+    const ON_Brep &source, double deviation, size_t &repair_count);
+struct csg_face_partition {
+    ON_Plane plane;
+    std::set<int> outside_faces;
+    std::set<int> cut_faces;
+};
+extern BREP_EXPORT bool csg_partition_outer_faces(std::unique_ptr<ON_Brep> &core,
+    std::vector<std::unique_ptr<ON_Brep>> &residuals, const ON_Brep &source,
+    const std::set<int> &faces, const std::vector<struct csg_face_partition> &partitions,
+    struct bu_vls *diagnostics = nullptr);
+/** Copy the faces reached from seed across edges projecting into the window.
+ * Window coordinates are measured in frame. Close the patch with ruled walls
+ * outside the window projection and a cap above the window. The caller must
+ * clip to the window and establish occupancy against the source solid. */
+extern BREP_EXPORT std::unique_ptr<ON_Brep> csg_projected_face_shell(
+    const ON_Brep &source, int seed, const ON_Plane &frame,
+    const ON_BoundingBox &window, struct bu_vls *diagnostics = nullptr);
 extern BREP_EXPORT ON_Brep *brep_csg_analytic_face_solid(
     const ON_Brep *source, int face_index, const ON_Plane &backing_plane,
     int *cap_face_index = NULL);
 extern BREP_EXPORT bool brep_csg_analytic_backing_plane(
     ON_Plane &plane, const ON_Brep *source, int face_index);
 int island_revolution(struct subbrep_island_data *island, int boolean_sign);
+int island_rounded_draft(struct subbrep_island_data *island, int boolean_sign);
+int closed_brep_revolution(struct subbrep_island_data *island,
+    const surface_t *face_types, int torus_face);
 int island_extrusion_shoals(struct subbrep_island_data *island,
     std::set<int> *active_loops);
 int island_general_shoals(struct bu_vls *msgs,
@@ -234,9 +314,14 @@ int cone_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plan
 int sph_validate_face(const ON_BrepFace *forig, const ON_BrepFace *fcand);
 int negative_sphere(const ON_Brep *brep, int face_index, double cyl_tol);
 int sph_clipping_planes(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *planes);
-int sph_implicit_plane(const ON_Brep *brep, int ec, int *edges, ON_SimpleArray<ON_Plane> *sph_planes);
-int sph_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *sph_planes, int shoal_nonplanar_face);
-int tor_implicit_params(struct subbrep_shoal_data *data, int face_index);
+int sph_corner_plane(const struct subbrep_shoal_data *data,
+    const std::set<int> &boundary_edges, const ON_3dPointArray &interior,
+    ON_SimpleArray<ON_Plane> *planes);
+int sph_implicit_params(struct subbrep_shoal_data *data,
+    ON_SimpleArray<ON_Plane> *sph_planes, int shoal_nonplanar_face,
+    bool add_bounds);
+int tor_implicit_params(struct subbrep_shoal_data *data, int face_index,
+    const std::set<int> &boundary_edges);
 
 
 

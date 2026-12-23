@@ -434,6 +434,8 @@ shoal_polygon_tri(struct bu_vls *UNUSED(msgs), struct subbrep_shoal_data *data, 
 	faces.insert(loop->Face()->m_face_index);
 	for (int ti = 0; ti < loop->m_ti.Count(); ti++) {
 	    const ON_BrepTrim *trim = &(brep->m_T[loop->m_ti[ti]]);
+	    if (trim->m_ei < 0)
+		continue;
 	    const ON_BrepEdge *edge = &(brep->m_E[trim->m_ei]);
 	    if (ignored_edges.find(edge->m_edge_index) == ignored_edges.end()) {
 		shoal_edges.insert(edge->m_edge_index);
@@ -725,6 +727,57 @@ arbn_nucleus_degeneracy(struct subbrep_island_data *data, std::set<int> *planar_
 }
 
 
+static std::pair<int, int>
+triangle_edge(const int *vertices, size_t index)
+{
+    const int first = vertices[index];
+    const int second = vertices[(index + 1) % 3];
+    return {std::min(first, second), std::max(first, second)};
+}
+
+static void
+report_nucleus_open_edges(struct bu_vls *msgs, const std::vector<int> &faces,
+    const ON_Brep &brep)
+{
+    std::map<std::pair<int, int>, std::vector<size_t>> edge_faces;
+    for (size_t triangle = 0; triangle < faces.size() / 3; ++triangle) {
+	for (size_t edge = 0; edge < 3; ++edge)
+	    edge_faces[triangle_edge(&faces[triangle * 3], edge)].push_back(triangle);
+    }
+    constexpr size_t diagnostic_limit = 16;
+    size_t count = 0;
+    for (const auto &entry : edge_faces) {
+	if (entry.second.size() == 2 || ++count > diagnostic_limit)
+	    continue;
+	bu_vls_printf(msgs, "  nucleus edge V%d-V%d: %zu uses",
+	    entry.first.first, entry.first.second, entry.second.size());
+	for (size_t index = 0; index < std::min(entry.second.size(), diagnostic_limit); ++index) {
+	    const int *triangle = &faces[entry.second[index] * 3];
+	    bu_vls_printf(msgs, " (%d,%d,%d)", triangle[0], triangle[1], triangle[2]);
+	}
+	const int first = entry.first.first;
+	const int second = entry.first.second;
+	bool found = false;
+	if (first >= 0 && first < brep.m_V.Count()) {
+	    const auto &vertex = brep.m_V[first];
+	    for (int index = 0; index < vertex.EdgeCount(); ++index) {
+		const auto *edge = brep.Edge(vertex.m_ei[index]);
+		if (!edge || (edge->m_vi[0] != second && edge->m_vi[1] != second))
+		    continue;
+		found = true;
+		bu_vls_printf(msgs, "; source edge E%d faces", edge->m_edge_index);
+		for (int trim = 0; trim < edge->TrimCount(); ++trim)
+		    bu_vls_printf(msgs, " %d", edge->Trim(trim)->Face()->m_face_index);
+	    }
+	}
+	if (!found)
+	    bu_vls_printf(msgs, "; no direct source edge");
+	bu_vls_printf(msgs, "\n");
+    }
+    if (count > diagnostic_limit)
+	bu_vls_printf(msgs, "  %zu additional nonmanifold nucleus edges\n", count - diagnostic_limit);
+}
+
 bool
 brep_csg_closed_triangle_mesh(const int *faces, size_t face_count,
     const ON_Brep *brep)
@@ -757,13 +810,8 @@ brep_csg_closed_triangle_mesh(const int *faces, size_t face_count,
 		    ON_ZERO_TOLERANCE))
 		return false;
 	}
-	for (size_t edge_index = 0; edge_index < 3; ++edge_index) {
-	    const int first = vertices[edge_index];
-	    const int second = vertices[(edge_index + 1) % 3];
-	    const std::pair<int, int> edge(std::min(first, second),
-		std::max(first, second));
-	    edge_uses[edge]++;
-	}
+	for (size_t edge_index = 0; edge_index < 3; ++edge_index)
+	    edge_uses[triangle_edge(vertices, edge_index)]++;
     }
 
     for (const auto &edge_use : edge_uses) {
@@ -918,7 +966,7 @@ brep_csg_normalize_triangle_mesh(std::vector<int> *faces,
 int
 island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 {
-    int negative_nucleus = 0;
+    bool negative_nucleus = false;
     int convex_polyhedron = 1;
     int parallel_planes = 0;
     int curr_vert = 0;
@@ -962,56 +1010,37 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 
     // First, deal with planar faces
     for (p_it = planar_faces.begin(); p_it != planar_faces.end(); p_it++) {
-	int f_lcnt;
-	int loop_rev = 0; // Check if loop flips when ignored verts are removed
-	int *f_loops = NULL;
-	std::set<int> active_loops;
+	std::vector<int> active_loops;
 	const ON_BrepFace *face = &(brep->m_F[(int)*p_it]);
-	ON_Plane p;
-	face->SurfaceOf()->IsPlanar(&p, BREP_PLANAR_TOL);
-	//bu_log("face(%d): %f, %f, %f %f, %f, %f\n", face->m_face_index,  p.origin.x, p.origin.y, p.origin.z, p.Normal().x, p.Normal().y, p.Normal().z);
-
-	// Determine if we have 1 or a set of loops.
-	for (int i = 0; i < face->LoopCount(); i++) {
-	    if (island_loops.find(face->m_li[i]) != island_loops.end()) active_loops.insert(face->m_li[i]);
-	}
-	set_to_array(&f_loops, &f_lcnt, &active_loops);
-	int *faces;
-	int face_cnt = subbrep_polygon_tri(msgs, data, f_loops, f_lcnt, &loop_rev, &faces);
-	if (f_loops)
-	    bu_free(f_loops, "active planar face loops");
-	if (loop_rev) negative_nucleus++;
-	// If the face is flipped, flip the triangles and the plane so their normals are correct
-	if ((face->m_bRev && !loop_rev) || (!face->m_bRev && loop_rev)) {
-	    //bu_log("face %d is reversed - flip the plane.\n", face->m_face_index);
-	    for (int i = 0; i < face_cnt; i++) {
-		int tmp = faces[i*3+1];
-		faces[i*3+1] = faces[i*3+2];
-		faces[i*3+2] = tmp;
-	    }
-	    p.Flip();
-	}
-
-	// One more possible flip - if this face comes to the island via a
-	// fil connection, flip it.  Don't flip a face with multiple loops
-	// active, since that face is not a mating face.
-	std::set<int> fil;
-	array_to_set(&fil, data->fil, data->fil_cnt);
-	if (active_loops.size() == 1 && fil.find(face->m_face_index) != fil.end()) {
-	    //bu_log("face %d came to us via inner loop - flip the plane.\n", face->m_face_index);
-	    for (int i = 0; i < face_cnt; i++) {
-		int tmp = faces[i*3+1];
-		faces[i*3+1] = faces[i*3+2];
-		faces[i*3+2] = tmp;
-	    }
-	    p.Flip();
-	}
-
-	// If the face is not degenerate in the nucleus, record it.
-	if (face_cnt > 0) {
-	    face_cnts.push_back(face_cnt);
+	ON_Plane face_plane;
+	face->SurfaceOf()->IsPlanar(&face_plane, BREP_PLANAR_TOL);
+	for (int loop_offset = 0; loop_offset < face->LoopCount(); ++loop_offset)
+	    if (island_loops.count(face->m_li[loop_offset]))
+		active_loops.push_back(face->m_li[loop_offset]);
+	const bool cap = !island_loops.count(face->OuterLoop()->m_loop_index);
+	const size_t group_count = cap ? active_loops.size() : 1;
+	const int loop_count = cap ? 1 : static_cast<int>(active_loops.size());
+	bool have_plane = false;
+	for (size_t group = 0; group < group_count; ++group) {
+	    int *faces = NULL;
+	    int loop_rev = 0;
+	    const int face_count = subbrep_polygon_tri(msgs, data,
+		active_loops.data() + group, loop_count, &loop_rev, &faces);
+	    negative_nucleus |= loop_rev != 0;
+	    if (face_count <= 0)
+		continue;
+	    const bool reverse = face->m_bRev ^ (loop_rev != 0) ^ cap;
+	    if (reverse)
+		for (int index = 0; index < face_count; ++index)
+		    std::swap(faces[index * 3 + 1], faces[index * 3 + 2]);
+	    face_cnts.push_back(face_count);
 	    face_arrays.push_back(faces);
-	    planes.Append(p);
+	    if (!have_plane) {
+		if (reverse)
+		    face_plane.Flip();
+		planes.Append(face_plane);
+		have_plane = true;
+	    }
 	}
     }
     // Second, deal with non-planar shoals.
@@ -1057,6 +1086,7 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	if (msgs) {
 	    bu_vls_printf(msgs, "Planar nucleus is not a closed two-manifold; "
 		"retaining exact island BRep\n");
+	    report_nucleus_open_edges(msgs, all_faces, *brep);
 	    for (size_t child_index = 0;
 		    child_index < BU_PTBL_LEN(data->island_children);
 		    ++child_index) {
@@ -1201,7 +1231,7 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
     // There is one final wrinkle.  It is possible for a polyhedron nucleus to
     // be volumetrically inside a shoal (shape + arbn).  In this situation, the
     // nucleus is subtracted from the shoal shape.
-    if (negative_nucleus > 0) {
+    if (negative_nucleus) {
 	//bu_log("flip nucleus and child\n");
 	if (BU_PTBL_LEN(data->island_children) != 1) {
 	    bu_log("huh? flipped loops and child count != 1?\n");

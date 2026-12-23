@@ -182,6 +182,9 @@ subbrep_obj_name(int type, int id, const char *root, struct bu_vls *name)
 	case CYLINDER:
 	    bu_vls_printf(name, "%s-rcc_%d.s", root, id);
 	    return;
+	case ELLIPTICAL_CYLINDER:
+	    bu_vls_printf(name, "%s-rec_%d.s", root, id);
+	    return;
 	case CONE:
 	    bu_vls_printf(name, "%s-trc_%d.s", root, id);
 	    return;
@@ -368,13 +371,15 @@ profile_sketch(struct bu_vls *msgs, struct rt_sketch_internal *sketch,
 	sizeof(int), "brep csg profile sketch orientations");
 
     size_t vertex = 0;
+    std::vector<int> profile_endpoints;
+    std::vector<int> control_vertices;
     for (size_t curve_index = 0; curve_index < data->profile_curve_cnt;
 	    ++curve_index) {
 	const ON_NurbsCurve &curve = *data->profile_curves[curve_index];
-	const int start = (int)vertex;
 	const bool rational = curve.IsRational();
+	control_vertices.clear();
 	for (int control_index = 0; control_index < curve.CVCount();
-		++control_index, ++vertex) {
+		++control_index) {
 	    ON_3dVector offset;
 	    if (rational) {
 		ON_4dPoint control;
@@ -389,15 +394,32 @@ profile_sketch(struct bu_vls *msgs, struct rt_sketch_internal *sketch,
 		    return 0;
 		offset = control - ON_3dPoint(data->origin);
 	    }
-	    sketch->verts[vertex][0] = offset * ON_3dVector(horizontal);
-	    sketch->verts[vertex][1] = offset * ON_3dVector(vertical);
+	    const point2d_t point = {offset * ON_3dVector(horizontal),
+		offset * ON_3dVector(vertical)};
+	    const bool share_endpoint = data->csg_type == REVOLUTION &&
+		(control_index == 0 || control_index + 1 == curve.CVCount()) &&
+		(!rational || NEAR_EQUAL(curve.Weight(control_index), 1.0,
+		    ON_ZERO_TOLERANCE));
+	    if (share_endpoint) {
+		const auto match = std::find_if(profile_endpoints.begin(),
+		    profile_endpoints.end(), [&point, sketch](int endpoint) {
+			return V2NEAR_EQUAL(point, sketch->verts[endpoint], RT_LEN_TOL);
+		    });
+		if (match != profile_endpoints.end()) {
+		    control_vertices.push_back(*match);
+		    continue;
+		}
+		profile_endpoints.push_back((int)vertex);
+	    }
+	    V2MOVE(sketch->verts[vertex], point);
+	    control_vertices.push_back((int)vertex++);
 	}
 	if (curve.Order() == 2 && curve.CVCount() == 2) {
 	    struct line_seg *segment;
 	    BU_ALLOC(segment, struct line_seg);
 	    segment->magic = CURVE_LSEG_MAGIC;
-	    segment->start = start;
-	    segment->end = start + 1;
+	    segment->start = control_vertices.front();
+	    segment->end = control_vertices.back();
 	    sketch->curve.segment[sketch->curve.count++] = segment;
 	    continue;
 	}
@@ -415,7 +437,7 @@ profile_sketch(struct bu_vls *msgs, struct rt_sketch_internal *sketch,
 		sizeof(fastf_t), "brep csg profile weights");
 	for (int control_index = 0; control_index < segment->c_size;
 		++control_index) {
-	    segment->ctl_points[control_index] = start + control_index;
+	    segment->ctl_points[control_index] = control_vertices[control_index];
 	    if (segment->weights)
 		segment->weights[control_index] = curve.Weight(control_index);
 	}
@@ -429,6 +451,7 @@ profile_sketch(struct bu_vls *msgs, struct rt_sketch_internal *sketch,
 	    curve.Knot(curve.KnotCount() - 1);
 	sketch->curve.segment[sketch->curve.count++] = segment;
     }
+    sketch->vert_count = vertex;
     if (!rt_check_curve(&sketch->curve, sketch, 0))
 	return 1;
     bu_vls_printf(msgs, "invalid %s profile\n", description);
@@ -566,6 +589,15 @@ csg_obj_process(struct bu_vls *msgs, struct csg_object_params *data, struct rt_w
 	case CYLINDER:
 	    subbrep_to_csg_cylinder(msgs, data, wdbp, pname);
 	    break;
+	case ELLIPTICAL_CYLINDER: {
+	    struct bu_vls name = BU_VLS_INIT_ZERO;
+	    subbrep_obj_name(data->csg_type, data->csg_id, pname, &name);
+	    if (mk_tgc(wdbp, bu_vls_addr(&name), data->origin, data->hv, data->u_vec, data->v_vec,
+		    data->u_vec, data->v_vec) && msgs)
+		bu_vls_printf(msgs, "Could not write elliptical cylinder %s\n", bu_vls_addr(&name));
+	    bu_vls_free(&name);
+	    break;
+	}
 	case CONE:
 	    subbrep_to_csg_cone(msgs, data, wdbp, pname);
 	    break;
@@ -593,6 +625,39 @@ csg_obj_process(struct bu_vls *msgs, struct csg_object_params *data, struct rt_w
 
 #define BOOL_RESOLVE(_a, _b) (_b == '+') ? isect : ((_a == '-' && _b == '-') || (_a == 'u' && _b == 'u')) ? un : sub
 
+static void
+make_recipe_node(struct bu_vls *msgs, struct csg_recipe_node &node,
+    struct rt_wdb *wdbp, const char *root)
+{
+    if (node.brep) {
+	struct bu_vls name = BU_VLS_INIT_ZERO;
+	subbrep_obj_name(BREP, node.params.csg_id, root, &name);
+	if (mk_brep(wdbp, bu_vls_addr(&name), node.brep.get()) && msgs)
+	    bu_vls_printf(msgs, "mk_brep failed for %s\n", bu_vls_addr(&name));
+	bu_vls_free(&name);
+	return;
+    }
+    if (node.children.empty()) {
+	csg_obj_process(msgs, &node.params, wdbp, root);
+	return;
+    }
+    struct wmember members;
+    BU_LIST_INIT(&members.l);
+    struct bu_vls name = BU_VLS_INIT_ZERO;
+    for (const auto &child : node.children) {
+	make_recipe_node(msgs, *child, wdbp, root);
+	bu_vls_trunc(&name, 0);
+	subbrep_obj_name(child->params.csg_type, child->params.csg_id, root, &name);
+	const char operation[] = {child->params.bool_op, '\0'};
+	(void)mk_addmember(bu_vls_addr(&name), &members.l, NULL, db_str2op(operation));
+    }
+    bu_vls_trunc(&name, 0);
+    subbrep_obj_name(COMB, node.params.csg_id, root, &name);
+    if (mk_lcomb(wdbp, bu_vls_addr(&name), &members, 0, NULL, NULL, NULL, 0) && msgs)
+	bu_vls_printf(msgs, "mk_lcomb failed for %s\n", bu_vls_addr(&name));
+    bu_vls_free(&name);
+}
+
 static int
 make_shoal(struct bu_vls *msgs, struct subbrep_shoal_data *data, struct rt_wdb *wdbp, const char *rname)
 {
@@ -606,6 +671,13 @@ make_shoal(struct bu_vls *msgs, struct subbrep_shoal_data *data, struct rt_wdb *
     if (!data || !data->params) {
 	if (msgs) bu_vls_printf(msgs, "Error! invalid shoal.\n");
 	return 0;
+    }
+    if (data->recipe) {
+	make_recipe_node(msgs, *data->recipe, wdbp, rname);
+	subbrep_obj_name(data->shoal_type, data->shoal_id, rname, &comb_name);
+	set_attr_key(wdbp, bu_vls_addr(&comb_name), "loops", data->shoal_loops_cnt, data->shoal_loops);
+	bu_vls_free(&comb_name);
+	return 1;
     }
 
     //struct bu_vls key = BU_VLS_INIT_ZERO;
@@ -787,8 +859,9 @@ make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
      * where splitting failed and the complete island is retained as a BRep. */
     const bool fallback_brep = data->island_type == BREP &&
 	data->local_brep_bool_op != '\0';
+    const bool partitioned = data->partition_cores != nullptr;
     char *n_bool_op;
-    if (fallback_brep) {
+    if (fallback_brep || partitioned) {
 	n_bool_op = &(data->local_brep_bool_op);
     } else {
 	n_bool_op = &(data->nucleus->params->bool_op);
@@ -798,7 +871,7 @@ make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
 	    "%zu subtraction islands\n", data->island_id, data->island_type,
 	    *n_bool_op, BU_PTBL_LEN(data->island_children),
 	    BU_PTBL_LEN(data->subtractions));
-	if (!fallback_brep)
+	if (!fallback_brep && !partitioned)
 	    bu_vls_printf(msgs, "  nucleus %d type %d op %c\n",
 		data->nucleus->shoal_id, data->nucleus->shoal_type,
 		data->nucleus->params->bool_op);
@@ -846,22 +919,28 @@ make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
     BU_LIST_INIT(&scomb.l);
     bu_vls_sprintf(&sub_name, "%s-subtractions", bu_vls_addr(&island_name));
 
-    bu_vls_trunc(&shoal_name, 0);
-    if (fallback_brep) {
-	subbrep_obj_name(data->island_type, data->island_id, rname, &shoal_name);
-	mk_brep(wdbp, bu_vls_addr(&shoal_name), (void *)(data->local_brep));
-	n_bool_op = &(data->local_brep_bool_op);
-    } else {
+    int union_shoal_cnt = 0;
+    if ((fallback_brep || partitioned) && data->local_brep) {
+	subbrep_obj_name(BREP, data->island_id, rname, &shoal_name);
+	mk_brep(wdbp, bu_vls_addr(&shoal_name), data->local_brep);
+    } else if (!partitioned && !fallback_brep) {
 	subbrep_obj_name(data->nucleus->shoal_type, data->nucleus->shoal_id, rname, &shoal_name);
 	make_shoal(msgs, data->nucleus, wdbp, rname);
     }
 
-    // In a comb, the first element is always unioned.  The nucleus bool op is applied
-    // to the overall shoal in the pcomb assembly.
-    (void)mk_addmember(bu_vls_addr(&shoal_name), &(ucomb.l), NULL, WMOP_UNION);
+    if (bu_vls_strlen(&shoal_name)) {
+	(void)mk_addmember(bu_vls_addr(&shoal_name), &(ucomb.l), NULL, WMOP_UNION);
+	union_shoal_cnt++;
+    }
     const char *bool_op;
-    int union_shoal_cnt = 1;
     int subtraction_shoal_cnt = 0;
+    if (partitioned) {
+	for (size_t index = 0; index < BU_PTBL_LEN(data->partition_cores); ++index) {
+	    auto *core = (struct subbrep_island_data *)BU_PTBL_GET(data->partition_cores, index);
+	    make_island(msgs, core, wdbp, rname, &ucomb, diagnostics);
+	    union_shoal_cnt++;
+	}
+    }
 
     // Find and handle union shoals first.
     for (unsigned int i = 0; i < BU_PTBL_LEN(data->island_children); i++) {
@@ -895,7 +974,7 @@ make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
 	union_shoal_cnt++;
     }
 
-    if (union_shoal_cnt == 1) {
+    if (!partitioned && union_shoal_cnt == 1) {
 	bu_vls_sprintf(&union_name, "%s", bu_vls_addr(&shoal_name));
 	//bu_log("single union name: %s\n", bu_vls_addr(&union_name));
     }
@@ -930,7 +1009,7 @@ make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
 	subtraction_shoal_cnt++;
     }
 
-    if (union_shoal_cnt > 1) {
+    if (partitioned || union_shoal_cnt > 1) {
 	mk_lcomb(wdbp, bu_vls_addr(&union_name), &ucomb, 0, NULL, NULL, NULL, 0);
     }
     (void)mk_addmember(bu_vls_addr(&union_name), &(icomb.l), NULL, WMOP_UNION);
@@ -1017,8 +1096,47 @@ report_raydiff_diagnostics(struct bu_vls *log,
     }
 }
 
+static bool
+verify_cylindrical_trim_reference(struct db_i *dbip, struct bu_vls *log, const ON_Brep &source,
+    const char *candidate, struct bn_tol &tol, double deviation)
+{
+    size_t repairs;
+    auto reference = csg_cylindrical_trim_reference(source, deviation, repairs);
+    if (!reference)
+	return false;
+
+    const std::string prefix = std::string(candidate) + ".verification";
+    std::string name = prefix;
+    for (size_t suffix = 1; db_lookup(dbip, name.c_str(), LOOKUP_QUIET) != RT_DIR_NULL; ++suffix)
+	name = prefix + std::to_string(suffix);
+    auto *wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM_APPEND_ONLY);
+    if (!wdbp)
+	return false;
+    const int written = mk_brep(wdbp, name.c_str(), reference.get());
+    auto *entry = db_lookup(dbip, name.c_str(), LOOKUP_QUIET);
+    if (!entry)
+	return false;
+
+    int differs = -1;
+    if (!written) {
+	struct analyze_raydiff_results *results = nullptr;
+	differs = analyze_raydiff(&results, dbip, name.c_str(), candidate, &tol, 1);
+	analyze_raydiff_results_free(results);
+    }
+    if (db_dirdelete(dbip, entry)) {
+	bu_vls_printf(log, "Could not remove in-memory verification reference %s\n", name.c_str());
+	return false;
+    }
+    if (differs)
+	return false;
+
+    bu_vls_printf(log, "Passed ray-difference check after reconstructing %zu cylindrical cap trims in a verification copy\n", repairs);
+    return true;
+}
+
 int
-_obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value_set *UNUSED(ito), struct directory *dp, int verify, struct bu_vls *retname)
+_obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value_set *UNUSED(ito), struct directory *dp,
+    int verify, struct bu_vls *retname, double max_deviation_mm = 0.0)
 {
     /* Unpack B-Rep */
     struct rt_db_internal intern;
@@ -1047,8 +1165,10 @@ _obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value
     struct bu_vls comb_name = BU_VLS_INIT_ZERO;
     struct bu_vls root_name = BU_VLS_INIT_ZERO;
     bu_path_component(&core_name, dp->d_namep, BU_PATH_BASENAME_EXTLESS);
-    bu_vls_sprintf(&root_name, "%s-csg", bu_vls_addr(&core_name));
-    bu_vls_sprintf(&comb_name, "csg_%s.c", bu_vls_addr(&core_name));
+    const bool approximate = max_deviation_mm > 0.0;
+    const char *prefix = approximate ? "acsg" : "csg";
+    bu_vls_sprintf(&root_name, "%s-%s", bu_vls_addr(&core_name), prefix);
+    bu_vls_sprintf(&comb_name, "%s_%s.c", prefix, bu_vls_addr(&core_name));
     if (retname) bu_vls_sprintf(retname, "%s", bu_vls_addr(&comb_name));
 
     // Only do this if we haven't already done it - tree walking may
@@ -1060,7 +1180,7 @@ _obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value
 
 	BU_LIST_INIT(&pcomb.l);
 
-	struct bu_ptbl *subbreps = brep_to_csg(log, brep);
+	struct bu_ptbl *subbreps = approximate ? brep_to_csg_approximate(log, brep, max_deviation_mm) : brep_to_csg(log, brep);
 
 	if (subbreps) {
 	    int have_non_breps = 0;
@@ -1108,7 +1228,7 @@ _obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value
 	    }
 
 	    // Verify that the resulting csg tree and the original B-Rep pass a difference test.
-	    if (verify) {
+	    if (verify || approximate) {
 		ON_BoundingBox bbox;
 		struct bn_tol tol = BN_TOL_INIT_TOL;
 		brep->GetBoundingBox(bbox);
@@ -1117,7 +1237,8 @@ _obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value
 		struct analyze_raydiff_results *diff_results = NULL;
 		const int differs = analyze_raydiff(&diff_results, gedp->dbip,
 		    dp->d_namep, bu_vls_addr(&comb_name), &tol, 1);
-		if (differs) {
+		if (differs && !(differs == 1 && approximate && verify_cylindrical_trim_reference(gedp->dbip,
+			log, *brep, bu_vls_addr(&comb_name), tol, max_deviation_mm))) {
 		    report_raydiff_diagnostics(log, diff_results);
 		    analyze_raydiff_results_free(diff_results);
 		    /* remove generated tree if debugging flag isn't passed - not valid */
@@ -1134,6 +1255,11 @@ _obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value
 	    return 2;
 	}
     } else {
+	if (approximate) {
+	    bu_vls_printf(log, "Approximate output %s already exists; convert a differently named copy of the source to compare tolerances.\n",
+		bu_vls_addr(&comb_name));
+	    return 2;
+	}
 	bu_vls_printf(log, "Conversion object %s for %s already exists, skipping.\n", bu_vls_addr(&comb_name), dp->d_namep);
     }
     return 0;
@@ -1285,7 +1411,7 @@ comb_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value_set 
 }
 
 extern "C"
-int _ged_brep_to_csg(struct ged *gedp, const char *dp_name, int verify)
+int _ged_brep_to_csg(struct ged *gedp, const char *dp_name, int verify, double max_deviation_mm)
 {
     struct bu_attribute_value_set ito = BU_AVS_INIT_ZERO; /* islands to objects */
     int ret = 0;
@@ -1296,7 +1422,7 @@ int _ged_brep_to_csg(struct ged *gedp, const char *dp_name, int verify)
     if (dp->d_flags & RT_DIR_COMB) {
 	ret = comb_to_csg(gedp, &log, &ito, dp, verify) ? BRLCAD_ERROR : BRLCAD_OK;
     } else {
-	ret = _obj_brep_to_csg(gedp, &log, &ito, dp, verify, NULL) ? BRLCAD_ERROR : BRLCAD_OK;
+	ret = _obj_brep_to_csg(gedp, &log, &ito, dp, verify, NULL, max_deviation_mm) ? BRLCAD_ERROR : BRLCAD_OK;
     }
 
     bu_vls_sprintf(gedp->ged_result_str, "%s", bu_vls_addr(&log));

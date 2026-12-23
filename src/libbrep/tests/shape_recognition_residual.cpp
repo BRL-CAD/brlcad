@@ -27,6 +27,16 @@
 #include "shape_recognition/shape_recognition.h"
 
 
+static void
+set_test_brep_tolerances(ON_Brep &brep)
+{
+    brep.SetTolerancesBoxesAndFlags(false);
+    for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index)
+	if (brep.m_E[edge_index].m_tolerance < 0.0)
+	    brep.m_E[edge_index].m_tolerance = ON_ZERO_TOLERANCE;
+}
+
+
 static std::unique_ptr<ON_Brep>
 warped_cap_brep()
 {
@@ -47,10 +57,7 @@ warped_cap_brep()
     std::unique_ptr<ON_Brep> brep(ON_BrepBox(corners));
     if (!brep)
 	return brep;
-    brep->SetTolerancesBoxesAndFlags(false);
-    for (int edge_index = 0; edge_index < brep->m_E.Count(); ++edge_index)
-	if (brep->m_E[edge_index].m_tolerance < 0.0)
-	    brep->m_E[edge_index].m_tolerance = ON_ZERO_TOLERANCE;
+    set_test_brep_tolerances(*brep);
     return brep;
 }
 
@@ -137,10 +144,7 @@ cylindrical_mating_brep()
     if (brep->LoopDirection(freeform_loop) < 0)
 	brep->FlipLoop(freeform_loop);
     freeform_loop.m_type = ON_BrepLoop::outer;
-    brep->SetTolerancesBoxesAndFlags(false);
-    for (int edge_index = 0; edge_index < brep->m_E.Count(); ++edge_index)
-	if (brep->m_E[edge_index].m_tolerance < 0.0)
-	    brep->m_E[edge_index].m_tolerance = ON_ZERO_TOLERANCE;
+    set_test_brep_tolerances(*brep);
     return brep;
 }
 
@@ -167,7 +171,53 @@ residual_shoal(const struct subbrep_island_data *island)
 
 
 static bool
-analytic_collar_test()
+split_straight_edge(ON_Brep &brep, int edge_index)
+{
+    const ON_BrepEdge &edge = brep.m_E[edge_index];
+    if (edge.TrimCount() != 2 || !edge.IsLinear(ON_ZERO_TOLERANCE))
+	return false;
+    const ON_3dPoint start = edge.PointAtStart();
+    const ON_3dPoint end = edge.PointAtEnd();
+    const ON_3dPoint middle = edge.PointAt(edge.Domain().Mid());
+    const int first_vertex = edge.m_vi[0];
+    const int last_vertex = edge.m_vi[1];
+    const int trim_indices[] = {edge.m_ti[0], edge.m_ti[1]};
+    const int middle_vertex = brep.NewVertex(middle, ON_ZERO_TOLERANCE).m_vertex_index;
+    const int first_edge = brep.NewEdge(brep.m_V[first_vertex], brep.m_V[middle_vertex],
+	brep.AddEdgeCurve(new ON_LineCurve(start, middle)), nullptr, ON_ZERO_TOLERANCE).m_edge_index;
+    const int second_edge = brep.NewEdge(brep.m_V[middle_vertex], brep.m_V[last_vertex],
+	brep.AddEdgeCurve(new ON_LineCurve(middle, end)), nullptr, ON_ZERO_TOLERANCE).m_edge_index;
+    for (int trim_index : trim_indices) {
+	const ON_BrepTrim &trim = brep.m_T[trim_index];
+	if (!trim.IsLinear(ON_ZERO_TOLERANCE))
+	    return false;
+	ON_BrepLoop &loop = brep.m_L[trim.m_li];
+	const bool reverse = trim.m_bRev3d;
+	const ON_2dPoint start_uv(trim.PointAtStart());
+	const ON_2dPoint middle_uv(trim.PointAt(trim.Domain().Mid()));
+	const ON_2dPoint end_uv(trim.PointAtEnd());
+	const int offset = loop.m_ti.Search(trim_index);
+	if (offset < 0)
+	    return false;
+	const int first_trim = brep.NewTrim(brep.m_E[reverse ? second_edge : first_edge],
+	    reverse, loop, brep.AddTrimCurve(new ON_LineCurve(start_uv, middle_uv))).m_trim_index;
+	const int second_trim = brep.NewTrim(brep.m_E[reverse ? first_edge : second_edge],
+	    reverse, loop, brep.AddTrimCurve(new ON_LineCurve(middle_uv, end_uv))).m_trim_index;
+	loop.m_ti.SetCount(loop.m_ti.Count() - 2);
+	loop.m_ti.Insert(offset + 1, first_trim);
+	loop.m_ti.Insert(offset + 2, second_trim);
+	brep.DeleteTrim(brep.m_T[trim_index], false);
+    }
+    brep.DeleteEdge(brep.m_E[edge_index], false);
+    brep.Compact();
+    set_test_brep_tolerances(brep);
+    ON_TextLog validation_log;
+    return brep.IsValid(&validation_log) && brep.IsSolid();
+}
+
+
+static bool
+analytic_collar_test(bool split_boundary)
 {
     std::unique_ptr<ON_Brep> source = warped_cap_brep();
     if (!source)
@@ -183,16 +233,25 @@ analytic_collar_test()
     }
     if (general_face < 0)
 	return false;
+    if (split_boundary && !split_straight_edge(*source,
+	    source->m_F[general_face].OuterLoop()->Trim(0)->m_ei)) {
+	bu_log("analytic collar: could not construct split-edge source\n");
+	return false;
+	}
 
     ON_Plane backing;
     if (!brep_csg_analytic_backing_plane(backing, source.get(),
-	    general_face))
+	    general_face)) {
+	bu_log("analytic collar: could not select backing plane (split=%d)\n", split_boundary);
 	return false;
+	}
     int cap_face = -1;
     std::unique_ptr<ON_Brep> residual(brep_csg_analytic_face_solid(
 	source.get(), general_face, backing, &cap_face));
-    if (!residual)
+    if (!residual) {
+	bu_log("analytic collar: could not close residual (split=%d)\n", split_boundary);
 	return false;
+	}
 
     int general_faces = 0;
     for (int face_index = 0; face_index < residual->m_F.Count();
@@ -282,16 +341,344 @@ analytic_mating_face_test()
 }
 
 
+static bool
+cylinder_section_test(bool transpose, bool reverse)
+{
+    const ON_3dPoint origin(3.0, -2.0, 0.5);
+    const double radius = 2.0;
+    const double height = 4.0;
+    const ON_3dVector axis = ON_3dVector::ZAxis;
+    const ON_3dPoint base = origin + radius * ON_3dVector::XAxis;
+    ON_RevSurface surface;
+    surface.m_axis = ON_Line(origin, origin + axis);
+    surface.m_curve = new ON_LineCurve(base, base + height * axis);
+    surface.m_angle.Set(0.25, 1.75);
+    surface.m_t.Set(2.0, 5.0);
+    surface.m_bTransposed = transpose;
+    if (!surface.IsValid())
+	return false;
+
+    const ON_Plane plane(origin + 2.0 * axis, ON_3dVector(0.3, -0.15, 1.0));
+    const int angular = transpose ? 1 : 0;
+    const int axial = 1 - angular;
+    const ON_Interval domain = surface.Domain(axial);
+    const auto endpoint = [&](double parameter) {
+	ON_2dPoint uv;
+	uv[angular] = parameter;
+	uv[axial] = domain.Min();
+	const double lower = plane.DistanceTo(surface.PointAt(uv.x, uv.y));
+	uv[axial] = domain.Max();
+	const double upper = plane.DistanceTo(surface.PointAt(uv.x, uv.y));
+	uv[axial] = domain.ParameterAt(lower / (lower - upper));
+	return uv;
+    };
+    ON_2dPoint start = endpoint(reverse ? 4.75 : 2.25);
+    ON_2dPoint end = endpoint(reverse ? 2.25 : 4.75);
+    constexpr double endpoint_roundoff = 8.0 * ON_ZERO_TOLERANCE;
+    start[axial] += endpoint_roundoff;
+    end[axial] -= endpoint_roundoff;
+    ON_Curve *model = nullptr;
+    ON_Curve *parametric = nullptr;
+    if (!csg_cylinder_plane_section(&model, &parametric, surface, plane, start, end))
+	return false;
+    const std::unique_ptr<ON_Curve> edge(model), trim(parametric);
+    constexpr int sample_intervals = 128;
+    constexpr double model_tol = 1.0e-10;
+    if (edge->PointAtStart().DistanceTo(surface.PointAt(start.x, start.y)) > endpoint_roundoff + model_tol ||
+	edge->PointAtEnd().DistanceTo(surface.PointAt(end.x, end.y)) > endpoint_roundoff + model_tol ||
+	trim->PointAtStart().DistanceTo(ON_3dPoint(start.x, start.y, 0.0)) > model_tol ||
+	trim->PointAtEnd().DistanceTo(ON_3dPoint(end.x, end.y, 0.0)) > model_tol)
+	return false;
+    for (int sample = 0; sample <= sample_intervals; ++sample) {
+	const double fraction = double(sample) / sample_intervals;
+	const ON_3dPoint point = edge->PointAt(edge->Domain().ParameterAt(fraction));
+	const ON_3dPoint uv = trim->PointAt(trim->Domain().ParameterAt(fraction));
+	if (fabs(plane.DistanceTo(point)) > model_tol ||
+	    fabs(surface.m_axis.DistanceTo(point) - radius) > model_tol ||
+	    fabs(plane.DistanceTo(surface.PointAt(uv.x, uv.y))) > brep_support_tol / 10.0)
+	    return false;
+    }
+    const ON_Plane parallel(origin, ON_3dVector::XAxis);
+    model = parametric = nullptr;
+    const bool rejected = !csg_cylinder_plane_section(&model, &parametric,
+	surface, parallel, start, end);
+    delete model;
+    delete parametric;
+    return rejected;
+}
+
+
+static bool
+conical_isoparametric_section_test(bool transpose, bool reverse)
+{
+    const ON_3dPoint origin(3.0, -2.0, 0.5);
+    const ON_3dVector axis = ON_3dVector::ZAxis;
+    const ON_3dVector radial = ON_3dVector::XAxis;
+    const double radius = 2.0;
+    const double height = 4.0;
+    ON_RevSurface surface;
+    surface.m_axis = ON_Line(origin, origin + axis);
+    surface.m_curve = new ON_LineCurve(origin + radius * radial,
+	origin + height * axis + (radius / 2.0) * radial);
+    surface.m_angle.Set(0.25, 1.75);
+    surface.m_t.Set(2.0, 5.0);
+    surface.m_bTransposed = transpose;
+    if (!surface.IsValid())
+	return false;
+
+    const int angular = transpose ? 1 : 0;
+    const int axial = 1 - angular;
+    ON_2dPoint start, end;
+    start[angular] = surface.Domain(angular).ParameterAt(0.25);
+    end[angular] = surface.Domain(angular).ParameterAt(0.75);
+    start[axial] = end[axial] = surface.Domain(axial).Mid();
+    if (reverse)
+	std::swap(start, end);
+    const ON_3dPoint first = surface.PointAt(start.x, start.y);
+    const ON_3dPoint last = surface.PointAt(end.x, end.y);
+    const ON_Plane plane(first, axis);
+    ON_Curve *section = nullptr;
+    ON_Curve *trim = nullptr;
+    if (!csg_isoparametric_plane_section(&section, &trim, surface, plane, start, end))
+	return false;
+    const std::unique_ptr<ON_Curve> model(section);
+    const std::unique_ptr<ON_Curve> parametric(trim);
+    if (!model->IsArc(&plane, nullptr, brep_support_tol / 10.0))
+	return false;
+    for (double fraction : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+	const ON_3dPoint point = model->PointAt(model->Domain().ParameterAt(fraction));
+	const ON_3dPoint uv = parametric->PointAt(parametric->Domain().ParameterAt(fraction));
+	if (point.DistanceTo(surface.PointAt(uv.x, uv.y)) > brep_support_tol / 10.0)
+	    return false;
+    }
+    const ON_Plane chord_plane(first, last, first + axis);
+    const bool rejected = !csg_isoparametric_plane_section(&section, &trim, surface,
+	chord_plane, start, end);
+    delete section;
+    delete trim;
+    return rejected;
+}
+
+
+static bool
+complementary_partition_test()
+{
+    const double width = 4.0;
+    const double cut = 1.5;
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(0.0, 0.0, 0.0), ON_3dPoint(width, 0.0, 0.0),
+	ON_3dPoint(width, width, 0.0), ON_3dPoint(0.0, width, 0.0),
+	ON_3dPoint(0.0, 0.0, width), ON_3dPoint(width, 0.0, width),
+	ON_3dPoint(width, width, width), ON_3dPoint(0.0, width, width)
+    };
+    std::unique_ptr<ON_Brep> source(ON_BrepBox(corners));
+    if (!source)
+	return false;
+    set_test_brep_tolerances(*source);
+    std::set<int> faces;
+    struct csg_face_partition spec;
+    spec.plane = ON_Plane(ON_3dPoint(cut, 0.0, 0.0), -ON_3dVector::XAxis);
+    for (int index = 0; index < source->m_F.Count(); ++index) {
+	faces.insert(index);
+	const ON_Surface &surface = *source->m_F[index].SurfaceOf();
+	const ON_3dPoint first = surface.PointAt(surface.Domain(0).Min(), surface.Domain(1).Min());
+	const ON_3dPoint last = surface.PointAt(surface.Domain(0).Max(), surface.Domain(1).Max());
+	if (!EQUAL(first.x, last.x))
+	    spec.cut_faces.insert(index);
+	else if (EQUAL(first.x, width))
+	    spec.outside_faces.insert(index);
+    }
+    std::unique_ptr<ON_Brep> core;
+    std::vector<std::unique_ptr<ON_Brep>> residuals;
+    if (!csg_partition_outer_faces(core, residuals, *source, faces, {spec}) ||
+	!core || residuals.size() != 1 || !residuals.front())
+	return false;
+    for (const ON_Brep *part : {core.get(), residuals.front().get()}) {
+	if (!part->IsSolid() || part->m_F.Count() != source->m_F.Count())
+	    return false;
+	const auto *cap = part->m_F.Last()->OuterLoop();
+	if (!cap || cap->TrimCount() != 4)
+	    return false;
+	for (int trim = 0; trim < cap->TrimCount(); ++trim) {
+	    if (!cap->Trim(trim)->Edge()->IsInPlane(spec.plane, brep_support_tol))
+		return false;
+	}
+    }
+    spec.cut_faces.erase(spec.cut_faces.begin());
+    const ON_Brep *previous_core = core.get();
+    const ON_Brep *previous_residual = residuals.front().get();
+    struct bu_vls diagnostics = BU_VLS_INIT_ZERO;
+    const bool rejected = !csg_partition_outer_faces(core, residuals, *source, faces, {spec}, &diagnostics);
+    const bool reported = bu_vls_strlen(&diagnostics) > 0;
+    bu_vls_free(&diagnostics);
+    return rejected && reported &&
+	core.get() == previous_core && residuals.size() == 1 &&
+	residuals.front().get() == previous_residual;
+}
+
+
+static bool
+concave_planar_partition_test()
+{
+    const double notch = 1.0;
+    const double width = 3.0;
+    const double notch_end = width - notch;
+    const double cut = (notch + width) / 2.0;
+    const ON_3dPoint profile[] = {
+	ON_3dPoint::Origin, ON_3dPoint(width, 0.0, 0.0), ON_3dPoint(width, notch, 0.0),
+	ON_3dPoint(notch, notch, 0.0), ON_3dPoint(notch, notch_end, 0.0),
+	ON_3dPoint(width, notch_end, 0.0), ON_3dPoint(width, width, 0.0), ON_3dPoint(0.0, width, 0.0)
+    };
+    std::unique_ptr<ON_Brep> source(ON_Brep::New());
+    auto *surface = new ON_PlaneSurface(ON_xy_plane);
+    for (int axis = 0; axis < 2; ++axis) {
+	surface->SetDomain(axis, 0.0, width);
+	surface->SetExtents(axis, surface->Domain(axis));
+    }
+    const int base = source->NewFace(source->AddSurface(surface)).m_face_index;
+    constexpr size_t sides = sizeof(profile) / sizeof(profile[0]);
+    ON_LineCurve segments[sides];
+    ON_SimpleArray<ON_Curve *> curves;
+    for (size_t index = 0; index < sides; ++index) {
+	segments[index] = ON_LineCurve(profile[index], profile[(index + 1) % sides]);
+	curves.Append(&segments[index]);
+    }
+    const ON_LineCurve path(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, notch));
+    if (!source->NewPlanarFaceLoop(base, ON_BrepLoop::outer, curves, true) ||
+	ON_BrepExtrudeFace(*source, base, path, true) != 2)
+	return false;
+    set_test_brep_tolerances(*source);
+    if (!source->IsValid() || !source->IsSolid())
+	return false;
+
+    std::set<int> faces;
+    struct csg_face_partition spec;
+    spec.plane = ON_Plane(ON_3dPoint(cut, 0.0, 0.0), -ON_3dVector::XAxis);
+    for (int face = 0; face < source->m_F.Count(); ++face) {
+	faces.insert(face);
+	const auto &loop = *source->m_F[face].OuterLoop();
+	bool inside = false;
+	bool outside = false;
+	for (int index = 0; index < loop.TrimCount(); ++index) {
+	    const auto &edge = *loop.Trim(index)->Edge();
+	    const double start = edge.PointAtStart().x;
+	    const double end = edge.PointAtEnd().x;
+	    inside |= std::min(start, end) < cut;
+	    outside |= std::max(start, end) > cut;
+	}
+	if (inside && outside)
+	    spec.cut_faces.insert(face);
+	else if (outside)
+	    spec.outside_faces.insert(face);
+    }
+    std::unique_ptr<ON_Brep> core;
+    std::vector<std::unique_ptr<ON_Brep>> residuals;
+    if (!csg_partition_outer_faces(core, residuals, *source, faces, {spec}) || residuals.size() != 1)
+	return false;
+    for (const ON_Brep *part : {core.get(), residuals.front().get()}) {
+	if (!part->IsValid() || !part->IsSolid())
+	    return false;
+	int caps = 0;
+	for (int face = 0; face < part->m_F.Count(); ++face) {
+	    const auto &loop = *part->m_F[face].OuterLoop();
+	    int on_plane = 0;
+	    for (int index = 0; index < loop.TrimCount(); ++index)
+		on_plane += loop.Trim(index)->Edge()->IsInPlane(spec.plane, brep_support_tol);
+	    caps += on_plane == loop.TrimCount();
+	}
+	if (caps != 2)
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+projected_shell_test(bool transformed)
+{
+    auto source = warped_cap_brep();
+    if (!source)
+	return false;
+    const double width = source->BoundingBox().Max().x;
+    const double margin = width / 4.0;
+    const ON_BoundingBox window(ON_3dPoint(margin, margin, -width),
+	ON_3dPoint(width - margin, width - margin, width));
+    ON_Plane frame(ON_3dPoint::Origin, -ON_3dVector::ZAxis);
+    if (!frame.CreateFromFrame(ON_3dPoint(0.0, width, 0.0),
+	    ON_3dVector::XAxis, -ON_3dVector::YAxis))
+	return false;
+    if (transformed) {
+	ON_Xform rotation;
+	rotation.Rotation(ON_PI / 5.0, ON_3dVector(1.0, 2.0, 3.0), ON_3dPoint::Origin);
+	const ON_Xform displacement = ON_Xform::TranslationTransformation(width, -width, width);
+	const ON_Xform transform = displacement * rotation;
+	if (!source->Transform(transform) || !frame.Transform(transform))
+	    return false;
+    }
+
+    int seed = -1;
+    for (int face = 0; face < source->m_F.Count(); ++face) {
+	if (!source->m_F[face].SurfaceOf()->IsPlanar(nullptr, brep_support_tol)) {
+	    seed = face;
+	    break;
+	}
+    }
+    struct bu_vls diagnostics = BU_VLS_INIT_ZERO;
+    auto shell = csg_projected_face_shell(*source, seed, frame, window, &diagnostics);
+    if (!shell)
+	bu_log("%s", bu_vls_addr(&diagnostics));
+    bu_vls_free(&diagnostics);
+    if (!shell || !has_expected_source_faces(*shell))
+	return false;
+
+    const auto &original = source->m_F[seed];
+    const auto &copied = shell->m_F[0];
+    for (double u : {original.Domain(0).Min(), original.Domain(0).Mid(), original.Domain(0).Max()}) {
+	for (double v : {original.Domain(1).Min(), original.Domain(1).Mid(), original.Domain(1).Max()}) {
+	    if (original.PointAt(u, v).DistanceTo(copied.PointAt(u, v)) > ON_ZERO_TOLERANCE)
+		return false;
+	}
+    }
+    const ON_BoundingBox full_window(ON_3dPoint(-margin, -margin, -width),
+	ON_3dPoint(width + margin, width + margin, width));
+    return !csg_projected_face_shell(*source, seed, frame, full_window);
+}
+
+
 int
 main(int argc, char **argv)
 {
     bu_setprogname(argv[0]);
     if (argc != 1)
 	return 1;
-    if (!analytic_collar_test())
+    if (!analytic_collar_test(false) || !analytic_collar_test(true))
 	return 2;
     if (!analytic_mating_face_test())
 	return 3;
+    if (!complementary_partition_test()) {
+	bu_log("complementary planar partition failed\n");
+	return 7;
+    }
+    if (!concave_planar_partition_test()) {
+	bu_log("concave planar partition failed\n");
+	return 8;
+    }
+    if (!projected_shell_test(false) || !projected_shell_test(true)) {
+	bu_log("projected shell construction failed\n");
+	return 9;
+    }
+    for (bool transpose : {false, true}) {
+	for (bool reverse : {false, true}) {
+	    if (!cylinder_section_test(transpose, reverse)) {
+		bu_log("cylindrical cap section failed: transpose=%d reverse=%d\n", transpose, reverse);
+		return 6;
+	    }
+	    if (!conical_isoparametric_section_test(transpose, reverse)) {
+		bu_log("conical cap section failed: transpose=%d reverse=%d\n", transpose, reverse);
+		return 10;
+	    }
+	}
+    }
 
     std::unique_ptr<ON_Brep> source = warped_cap_brep();
     ON_wString validation_messages;

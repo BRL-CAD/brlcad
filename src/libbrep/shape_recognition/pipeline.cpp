@@ -32,6 +32,7 @@
 #include "bu/log.h"
 #include "bu/str.h"
 #include "bu/malloc.h"
+#include "bn/tol.h"
 #include "shape_recognition.h"
 
 #define L3_OFFSET 6
@@ -59,7 +60,7 @@ record_degenerate_edges(struct subbrep_shoal_data *data,
 
 static int
 append_arbn_clip(struct subbrep_shoal_data *data,
-    ON_SimpleArray<ON_Plane> &planes, char bool_op)
+    ON_SimpleArray<ON_Plane> &planes, char bool_op, bool require_all = false)
 {
     ON_SimpleArray<ON_Plane> unique_planes;
     for (int plane_index = planes.Count() - 1; plane_index >= 0;
@@ -87,7 +88,8 @@ append_arbn_clip(struct subbrep_shoal_data *data,
 	    arbn_planes.Append(unique_planes[plane_index]);
     }
     bu_free(planes_used, "ARBN plane usage");
-    if (arbn_planes.Count() <= 3)
+    if (arbn_planes.Count() <= 3 ||
+	    (require_all && arbn_planes.Count() != planes.Count()))
 	return 0;
 
     struct csg_object_params *clip;
@@ -109,6 +111,209 @@ append_arbn_clip(struct subbrep_shoal_data *data,
     }
     bu_ptbl_ins(data->shoal_children, (long *)clip);
     return 1;
+}
+
+struct stepped_cylinder_section {
+    double station = 0.0;
+    double sweep = 0.0;
+    std::set<int> edges;
+    std::map<int, int> degree;
+    std::vector<ON_Arc> arcs;
+};
+
+static bool
+stepped_cylinder(struct subbrep_shoal_data *data,
+    const std::set<int> &faces, const std::set<int> &boundary,
+    const std::set<int> &seams, const std::set<int> &generators)
+{
+    if (generators.size() != 2)
+	return false;
+
+    const ON_Brep &brep = *data->i->brep;
+    const double tol = BN_TOL_DIST;
+    const int face_index = *faces.begin();
+    ON_Cylinder cylinder;
+    if (!brep.m_F[face_index].SurfaceOf()->IsCylinder(&cylinder, tol) ||
+	negative_cylinder(&brep, face_index, tol) != 1)
+	return false;
+    const ON_3dPoint center = cylinder.Center();
+    const ON_3dVector axis = cylinder.Axis();
+    const double radius = cylinder.circle.Radius();
+    const ON_Line centerline(center, center + axis);
+    for (int candidate : faces) {
+	if (candidate == face_index)
+	    continue;
+	ON_Cylinder other;
+	if (!brep.m_F[candidate].SurfaceOf()->IsCylinder(&other, tol) ||
+	    !other.Axis().IsParallelTo(axis, VUNITIZE_TOL) ||
+	    centerline.DistanceTo(other.Center()) > tol ||
+	    !NEAR_EQUAL(other.circle.Radius(), radius, tol) ||
+	    negative_cylinder(&brep, candidate, tol) != 1)
+	    return false;
+    }
+
+    std::set<int> generator_ends;
+    ON_3dPointArray chord_points;
+    for (int edge_index : generators) {
+	const ON_BrepEdge &edge = brep.m_E[edge_index];
+	const ON_3dPoint start = edge.Vertex(0)->Point();
+	const ON_3dPoint end = edge.Vertex(1)->Point();
+	if (!(end - start).IsParallelTo(axis, VUNITIZE_TOL) ||
+	    !NEAR_EQUAL(centerline.DistanceTo(start), radius, tol) ||
+	    !NEAR_EQUAL(centerline.DistanceTo(end), radius, tol))
+	    return false;
+	generator_ends.insert(edge.m_vi[0]);
+	generator_ends.insert(edge.m_vi[1]);
+	chord_points.Append(start);
+    }
+    if (generator_ends.size() != 4)
+	return false;
+    ON_3dVector radial = ON_CrossProduct(axis, chord_points[1] - chord_points[0]);
+    if (!radial.Unitize())
+	return false;
+
+    std::map<int, stepped_cylinder_section> sections;
+    for (int edge_index : boundary) {
+	if (generators.count(edge_index))
+	    continue;
+	const ON_BrepEdge &edge = brep.m_E[edge_index];
+	ON_Arc arc;
+	if (edge.TrimCount() != 2 || !edge.IsArc(nullptr, &arc, tol) ||
+	    !arc.plane.Normal().IsParallelTo(axis, VUNITIZE_TOL) ||
+	    centerline.DistanceTo(arc.Center()) > tol || !NEAR_EQUAL(arc.Radius(), radius, tol))
+	    return false;
+	const ON_BrepTrim *mate = edge.Trim(faces.count(edge.Trim(0)->Face()->m_face_index) ? 1 : 0);
+	ON_Plane cap;
+	if (mate->m_type != ON_BrepTrim::mated || !mate->Face()->SurfaceOf()->IsPlanar(&cap, tol) ||
+	    !cap.Normal().IsParallelTo(axis, VUNITIZE_TOL) || fabs(cap.DistanceTo(arc.Center())) > tol)
+	    return false;
+	auto &section = sections[mate->m_li];
+	section.station = (cap.Origin() - center) * axis;
+	section.sweep += arc.AngleRadians();
+	section.edges.insert(edge_index);
+	section.degree[edge.m_vi[0]]++;
+	section.degree[edge.m_vi[1]]++;
+	section.arcs.push_back(arc);
+    }
+    if (sections.size() != 3)
+	return false;
+
+    std::set<int> remaining_ends = generator_ends;
+    std::vector<const stepped_cylinder_section *> ordered;
+    int full_loop = -1;
+    for (const auto &entry : sections) {
+	const auto &section = entry.second;
+	const bool full = NEAR_EQUAL(section.sweep * radius, M_2PI * radius, tol);
+	int ends = 0;
+	for (const auto &vertex : section.degree) {
+	    if (vertex.second == 1 && remaining_ends.erase(vertex.first))
+		ends++;
+	    else if (vertex.second != 2 || generator_ends.count(vertex.first))
+		return false;
+	}
+	if (ends != (full ? 0 : 2))
+	    return false;
+	if (full)
+	    full_loop = entry.first;
+	ordered.push_back(&section);
+    }
+    if (!remaining_ends.empty() || full_loop < 0)
+	return false;
+    const auto &full = sections.at(full_loop);
+    std::sort(ordered.begin(), ordered.end(), [](const auto *first, const auto *second) {
+	return first->station < second->station;
+    });
+    if (ordered.front() == &full)
+	std::reverse(ordered.begin(), ordered.end());
+    if (ordered.back() != &full)
+	return false;
+
+    const ON_BrepLoop &terminal = brep.m_L[full_loop];
+    if (terminal.m_type != ON_BrepLoop::outer || size_t(terminal.TrimCount()) != full.edges.size())
+	return false;
+    std::set<int> island_loops;
+    array_to_set(&island_loops, data->i->island_loops, data->i->island_loops_cnt);
+    for (int index = 0; index < terminal.Face()->LoopCount(); ++index) {
+	const int loop_index = terminal.Face()->m_li[index];
+	if (loop_index != full_loop && island_loops.count(loop_index))
+	    return false;
+    }
+
+    const auto *partial = ordered.front();
+    const auto *step = ordered[1];
+    if (fabs(step->station - partial->station) <= tol || fabs(full.station - step->station) <= tol)
+	return false;
+    const ON_3dPoint chord_origin = chord_points[0];
+    if ((partial->arcs.front().MidPoint() - chord_origin) * radial < 0.0)
+	radial.Reverse();
+    const double offset = (chord_origin - center) * radial;
+    if (fabs(offset) >= radius - tol)
+	return false;
+    const double partial_sweep = 2.0 * acos(offset / radius);
+    if (!NEAR_EQUAL(partial->sweep * radius, partial_sweep * radius, tol) ||
+	!NEAR_EQUAL(step->sweep * radius, (M_2PI - partial_sweep) * radius, tol))
+	return false;
+    for (const auto *section : {partial, step}) {
+	const ON_3dVector inward = section == partial ? radial : -radial;
+	for (const ON_Arc &arc : section->arcs) {
+	    const ON_3dPoint extreme = arc.ClosestPointTo(arc.Center() - radius * inward);
+	    if ((extreme - chord_origin) * inward < -tol)
+		return false;
+	}
+    }
+
+    std::set<int> ignored = seams;
+    ignored.insert(full.edges.begin(), full.edges.end());
+    std::set<int> ignored_vertices;
+    for (int edge_index : ignored) {
+	const ON_BrepEdge &edge = brep.m_E[edge_index];
+	for (int vertex_index : edge.m_vi) {
+	    const ON_BrepVertex &vertex = brep.m_V[vertex_index];
+	    if (generator_ends.count(vertex_index))
+		return false;
+	    for (int index = 0; index < vertex.EdgeCount(); ++index) {
+		const int incident = vertex.m_ei[index];
+		if (!boundary.count(incident) && !ignored.count(incident))
+		    return false;
+	    }
+	    ignored_vertices.insert(vertex_index);
+	}
+    }
+    for (const auto &entry : sections) {
+	for (const auto &vertex : entry.second.degree) {
+	    if (vertex.second == 2 && !ignored_vertices.count(vertex.first))
+		return false;
+	}
+    }
+
+    const ON_3dPoint start = center + partial->station * axis;
+    const ON_3dPoint end = center + full.station * axis;
+    const ON_3dVector height = end - start;
+    const ON_3dVector travel = height.UnitVector();
+    const ON_3dPoint split = center + step->station * axis;
+    const ON_3dVector side = ON_CrossProduct(travel, radial);
+    const double bound = 2.0 * radius;
+    ON_SimpleArray<ON_Plane> notch;
+    notch.Append(ON_Plane(start - radius * travel, -travel));
+    notch.Append(ON_Plane(split, travel));
+    notch.Append(ON_Plane(chord_origin, radial));
+    notch.Append(ON_Plane(center - bound * radial, -radial));
+    notch.Append(ON_Plane(center + bound * side, side));
+    notch.Append(ON_Plane(center - bound * side, -side));
+    if (!append_arbn_clip(data, notch, CSG_BOOL_SUBTRACT, true))
+	return false;
+
+    data->params->csg_type = CYLINDER;
+    data->params->negative = 1;
+    data->params->bool_op = CSG_BOOL_UNION;
+    data->params->radius = radius;
+    BN_VMOVE(data->params->origin, start);
+    BN_VMOVE(data->params->hv, height);
+    data->params->have_implicit_plane = 1;
+    BN_VMOVE(data->params->implicit_plane_origin, chord_origin);
+    BN_VMOVE(data->params->implicit_plane_normal, radial);
+    record_degenerate_edges(data, ignored);
+    return true;
 }
 
 int
@@ -186,7 +391,6 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
     // any.)
     ON_SimpleArray<ON_Plane> non_linear_edge_planes;
     std::set<int> linear_edges;
-    std::set<int> nonlinear_edges;
     for (c_it = nondegen_edges.begin(); c_it != nondegen_edges.end(); c_it++) {
 	const ON_BrepEdge *edge = &(brep->m_E[*c_it]);
 	ON_Curve *ecv = edge->EdgeCurveOf()->Duplicate();
@@ -231,12 +435,15 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
 		delete ecv2;
 	    }
 	    non_linear_edge_planes.Append(eplane);
-	    nonlinear_edges.insert(*c_it);
 	} else {
 	    linear_edges.insert(*c_it);
 	}
 	delete ecv;
     }
+
+    if (surface_type == SURFACE_CYLINDER &&
+	stepped_cylinder(data, nonplanar_surfaces, nondegen_edges, degen_edges, linear_edges))
+	return 1;
 
     // Now, build a list of unique planes
     ON_SimpleArray<ON_Plane> shoal_planes;
@@ -266,11 +473,10 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
     }
 
     // Find the implicit plane, if there is one
-    int lc, nc;
+    int lc;
     int *le = NULL;
-    int *ne = NULL;
+    bool sphere_corner = false;
     set_to_array(&le, &lc, &linear_edges);
-    set_to_array(&ne, &nc, &nonlinear_edges);
     switch (surface_type) {
 	case SURFACE_CYLINDRICAL_SECTION:
 	case SURFACE_CYLINDER:
@@ -281,6 +487,9 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
 	    break;
 	case SURFACE_SPHERICAL_SECTION:
 	case SURFACE_SPHERE:
+	    implicit_plane_ind = sph_corner_plane(data, nondegen_edges,
+		interior_samples, &shoal_planes);
+	    sphere_corner = implicit_plane_ind >= 0;
 	    break;
 	case SURFACE_TORUS:
 	    break;
@@ -288,7 +497,6 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
 	    break;
     }
     if (le) bu_free(le, "linear edges");
-    if (ne) bu_free(ne, "nonlinear edges");
     // -1 means no implicit plane, -2 means an error
     if (implicit_plane_ind == -2) {
 	if (msgs) bu_vls_printf(msgs, "Shoal rejected: implicit plane construction failed\n");
@@ -301,15 +509,17 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
     // concave situation and we're done.
     std::vector<std::vector<int>> convex_cells;
     bool partitioned_planes = false;
-    for (int i = 0; i < shoal_planes.Count(); i++) {
+    for (int i = 0; !sphere_corner && i < shoal_planes.Count(); i++) {
 	ON_Plane p = shoal_planes[i];
+	const double orientation_tol = (i == implicit_plane_ind || surface_type == SURFACE_CONE) ?
+	    brep_support_tol : BREP_PLANAR_TOL;
 	//bu_log("in rcc_%d.s rcc %f, %f, %f %f, %f, %f 0.1\n", i, p.origin.x, p.origin.y, p.origin.z, p.Normal().x, p.Normal().y, p.Normal().z);
 	int flipped = 0;
 	for (int j = 0; j < edge_midpnts.Count(); j++) {
 	    ON_3dVector v = edge_midpnts[j] - p.origin;
 	    double dotp = ON_DotProduct(v, p.Normal());
 	    //bu_log("dotp: %f\n", dotp);
-	    if (dotp > 0 && !NEAR_ZERO(dotp, BREP_PLANAR_TOL)) {
+	    if (dotp > orientation_tol) {
 		if (!flipped) {
 		    j = -1; // Check all points again
 		    p.Flip();
@@ -432,11 +642,12 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
 	    break;
 	case SURFACE_SPHERICAL_SECTION:
 	case SURFACE_SPHERE:
-	    need_arbn = sph_implicit_params(data, &shoal_planes, *nonplanar_surfaces.begin());
+	    need_arbn = sph_implicit_params(data, &shoal_planes,
+		*nonplanar_surfaces.begin(), !sphere_corner);
 	    break;
 	case SURFACE_TORUS:
 	    need_arbn = tor_implicit_params(data,
-		*nonplanar_surfaces.begin()) == 0 ? 1 : -1;
+		*nonplanar_surfaces.begin(), nondegen_edges);
 	    break;
 	default:
 	    break;
@@ -444,6 +655,16 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type,
     if (need_arbn == -1) {
 	if (msgs) bu_vls_printf(msgs, "Shoal rejected: implicit primitive parameters failed\n");
 	return 0;
+    }
+
+    if (sphere_corner) {
+	if (!append_arbn_clip(data, shoal_planes, CSG_BOOL_INTERSECT, true)) {
+	    if (msgs)
+		bu_vls_printf(msgs, "Shoal rejected: spherical corner clip construction failed\n");
+	    return 0;
+	}
+	record_degenerate_edges(data, degen_edges);
+	return 1;
     }
 
     if (partitioned_planes) {

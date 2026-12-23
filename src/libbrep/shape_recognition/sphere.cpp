@@ -99,40 +99,36 @@ append_unique_plane(ON_SimpleArray<ON_Plane> *planes, const ON_Plane &plane)
 int
 sph_clipping_planes(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *planes)
 {
-    std::set<int> shoal_faces;
-    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index)
-	shoal_faces.insert(data->i->brep->m_L[data->shoal_loops[loop_index]].Face()->m_face_index);
+    const std::set<int> shoal_loops(data->shoal_loops,
+	data->shoal_loops + data->shoal_loops_cnt);
 
-    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index) {
-	const ON_BrepLoop *loop = &(data->i->brep->m_L[data->shoal_loops[loop_index]]);
+    for (int loop_index : shoal_loops) {
+	const ON_BrepLoop *loop = &data->i->brep->m_L[loop_index];
 	for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
-	    const ON_BrepEdge *edge = loop->Trim(trim_index)->Edge();
-	    if (!edge)
+	    const ON_BrepTrim *trim = loop->Trim(trim_index);
+	    const ON_BrepEdge *edge = trim->Edge();
+	    if (trim->m_type == ON_BrepTrim::singular && !edge)
 		continue;
-	    int found_mating_face = 0;
-		ON_Plane edge_plane;
-		const bool planar_edge = edge->EdgeCurveOf()->IsPlanar(
-		    &edge_plane, BREP_PLANAR_TOL);
-	    for (int edge_trim_index = 0; edge_trim_index < edge->TrimCount(); ++edge_trim_index) {
-		const ON_BrepTrim *adjacent_trim = edge->Trim(edge_trim_index);
-		const ON_BrepFace *adjacent_face = adjacent_trim ? adjacent_trim->Face() : NULL;
-		if (!adjacent_face || shoal_faces.find(adjacent_face->m_face_index) != shoal_faces.end())
-		    continue;
-		found_mating_face = 1;
-		ON_Plane plane;
-		    if (!adjacent_face->SurfaceOf()->IsPlanar(&plane,
-			BREP_PLANAR_TOL)) {
-			/* Planar intersection curves are exact clipping boundaries even
-			 * when the mating face is another analytic surface.  Plane
-			 * orientation is resolved later from points inside the loop. */
-			if (!planar_edge)
-			    return 0;
-			plane = edge_plane;
-		    }
-		append_unique_plane(planes, plane);
-	    }
-	    if (edge->TrimCount() > 1 && !found_mating_face)
+	    if (!edge || edge->TrimCount() != 2)
 		return 0;
+	    const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	    const ON_BrepFace *mate_face = mate ? mate->Face() : nullptr;
+	    if (!mate_face || mate == trim || !mate->Loop())
+		return 0;
+	    if (shoal_loops.count(mate->Loop()->m_loop_index)) {
+		const bool reversed = trim->m_bRev3d != loop->Face()->m_bRev;
+		const bool mate_reversed = mate->m_bRev3d != mate_face->m_bRev;
+		if (reversed == mate_reversed)
+		    return 0;
+		continue;
+	    }
+
+	    ON_Plane plane;
+	    if (mate_face == loop->Face() ||
+		    (!mate_face->SurfaceOf()->IsPlanar(&plane, BREP_PLANAR_TOL) &&
+		    !edge->EdgeCurveOf()->IsPlanar(&plane, BREP_PLANAR_TOL)))
+		return 0;
+	    append_unique_plane(planes, plane);
 	}
     }
 
@@ -141,78 +137,107 @@ sph_clipping_planes(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *p
 
 
 int
-sph_implicit_plane(const ON_Brep *brep, int ec, int *edges, ON_SimpleArray<ON_Plane> *sph_planes)
+sph_corner_plane(const struct subbrep_shoal_data *data,
+    const std::set<int> &boundary_edges, const ON_3dPointArray &interior,
+    ON_SimpleArray<ON_Plane> *planes)
 {
-    // We need to find vertices that are connected to two edges that are not on
-    // the same circle.
+    if (data->shoal_loops_cnt != 1 || boundary_edges.size() != 3 ||
+	    !interior.Count())
+	return -1;
 
-    if ((*sph_planes).Count() != 3) return -1;
+    const ON_Brep *brep = data->i->brep;
+    const ON_BrepLoop &loop = brep->m_L[data->shoal_loops[0]];
+    const ON_BrepFace *face = loop.Face();
+    ON_Sphere sphere;
+    if (loop.m_type != ON_BrepLoop::outer || face->LoopCount() != 1 ||
+	    !face->SurfaceOf()->IsSphere(&sphere, BREP_SPHERICAL_TOL) ||
+	    !sphere.Center().IsValid() || sphere.Radius() <= ON_ZERO_TOLERANCE)
+	return -1;
 
+    const double angular_tol = ON_SQRT_EPSILON;
+    const double distance_tol = angular_tol * sphere.Radius();
+    if (!face->SurfaceOf()->IsSphere(&sphere, distance_tol))
+	return -1;
 
-    // Step 1 - build sets of vertices in the edges
-    std::set<int> verts;
-    std::set<int>::iterator v_it;
-    std::set<int> edge_set;
-    for (int i = 0; i < ec; i++) {
-	const ON_BrepEdge *edge = &(brep->m_E[edges[i]]);
-	edge_set.insert(edges[i]);
-	verts.insert(edge->Vertex(0)->m_vertex_index);
-	verts.insert(edge->Vertex(1)->m_vertex_index);
+    std::map<int, int> vertex_uses;
+    std::map<int, ON_Plane> arc_planes;
+    for (int edge_index : boundary_edges) {
+	const ON_BrepEdge &edge = brep->m_E[edge_index];
+	ON_Arc arc;
+	if (edge.TrimCount() != 2 || edge.m_vi[0] == edge.m_vi[1] ||
+		!edge.IsArc(NULL, &arc, distance_tol) ||
+		arc.AngleRadians() >= ON_PI - angular_tol ||
+		arc.Center().DistanceTo(sphere.Center()) > distance_tol ||
+		!NEAR_EQUAL(arc.Radius(), sphere.Radius(), distance_tol))
+	    return -1;
+
+	const ON_BrepFace *mate = edge.Trim(0)->Face();
+	if (mate == face)
+	    mate = edge.Trim(1)->Face();
+	ON_Cylinder cylinder;
+	const ON_Plane plane = arc.Plane();
+	if (!mate || mate == face ||
+		!mate->SurfaceOf()->IsCylinder(&cylinder, distance_tol) ||
+		!NEAR_EQUAL(cylinder.circle.Radius(), sphere.Radius(), distance_tol) ||
+		ON_CrossProduct(plane.Normal(), cylinder.Axis()).Length() > angular_tol ||
+		ON_Line(cylinder.circle.Center(), cylinder.circle.Center() +
+		    cylinder.Axis()).DistanceTo(sphere.Center()) > distance_tol)
+	    return -1;
+
+	arc_planes.emplace(edge_index, plane);
+	++vertex_uses[edge.m_vi[0]];
+	++vertex_uses[edge.m_vi[1]];
+    }
+    if (vertex_uses.size() != 3)
+	return -1;
+
+    ON_3dPointArray corners;
+    for (const auto &entry : vertex_uses) {
+	if (entry.second != 2)
+	    return -1;
+	corners.Append(brep->m_V[entry.first].Point());
     }
 
-    // Step 2 - for all vertices, check the edges in the edge set to see
-    // if they are on different circles.  If so, vertex is a candidate for
-    // plane building
-    int pverts[3];
-    int pind = -1;
-    for (v_it = verts.begin(); v_it != verts.end(); v_it++) {
-	int ind = -1;
-	int e_ind[2] = {-1, -1};
-	const ON_BrepVertex *v = &(brep->m_V[*v_it]);
-	for (int ei = 0; ei < v->m_ei.Count(); ei++) {
-	    const ON_BrepEdge *e = &(brep->m_E[v->m_ei[ei]]);
-	    if (edge_set.find(e->m_edge_index) != edge_set.end()) {
-		ind++;
-		// vert should have only two non-degen edges in the sphere if
-		// we're actually looking for an implicit plane
-		if (ind > 1) break;
-		e_ind[ind] = e->m_edge_index;
-	    }
-	}
-	// Check the arcs
-	if (ind == 1) {
-	    const ON_BrepEdge *e1 = &(brep->m_E[e_ind[0]]);
-	    ON_Curve *c1 = e1->EdgeCurveOf()->Duplicate();
-	    const ON_BrepEdge *e2 = &(brep->m_E[e_ind[1]]);
-	    ON_Curve *c2 = e2->EdgeCurveOf()->Duplicate();
-	    ON_Arc a1, a2;
-	    if (c1->IsArc(NULL, &a1, BREP_SPHERICAL_TOL) && c2->IsArc(NULL, &a2, BREP_SPHERICAL_TOL)) {
-		ON_Circle circ1(a1.StartPoint(), a1.MidPoint(), a1.EndPoint());
-		ON_Circle circ2(a2.StartPoint(), a2.MidPoint(), a2.EndPoint());
-		if ((circ1.Center().DistanceTo(circ2.Center()) > VUNITIZE_TOL) || (!NEAR_ZERO(circ1.Radius() - circ2.Radius(), BREP_SPHERICAL_TOL))) {
-		    pind++;
-		    if (pind > 2) return -1;
-		    pverts[pind] = v->m_vertex_index;
-		}
-	    } else {
-		// If we don't have two arcs, bail.
+    ON_SimpleArray<ON_Plane> corner_planes;
+    for (const auto &entry : arc_planes) {
+	const ON_BrepEdge &edge = brep->m_E[entry.first];
+	ON_Plane plane = entry.second;
+	for (const auto &vertex : vertex_uses) {
+	    if (vertex.first == edge.m_vi[0] || vertex.first == edge.m_vi[1])
+		continue;
+	    const double distance = plane.DistanceTo(brep->m_V[vertex.first].Point());
+	    if (NEAR_ZERO(distance, distance_tol))
 		return -1;
-	    }
+	    if (distance > 0)
+		plane.Flip();
 	}
+	for (int sample = 0; sample < interior.Count(); ++sample)
+	    if (plane.DistanceTo(interior[sample]) > distance_tol)
+		return -1;
+	corner_planes.Append(plane);
     }
 
-    if (pind != 2) return -1;
-
-    // Step 3 - build a plane from three of the candidate points.
-    ON_Plane imp(brep->m_V[pverts[0]].Point(), brep->m_V[pverts[1]].Point(), brep->m_V[pverts[2]].Point());
-    (*sph_planes).Append(imp);
-
-    return (*sph_planes).Count() - 1;
+    /* The chord triangle closes the planar nucleus. The parallel outer
+     * plane bounds the clipping polyhedron without intersecting the sphere. */
+    ON_Plane chord(corners[0], corners[1], corners[2]);
+    if (!chord.IsValid())
+	return -1;
+    if (chord.DistanceTo(sphere.Center()) < 0)
+	chord.Flip();
+    *planes = corner_planes;
+    const int chord_index = planes->Count();
+    planes->Append(chord);
+    const ON_3dVector outward = -chord.Normal();
+    planes->Append(ON_Plane(sphere.Center() + 2 * sphere.Radius() * outward,
+	outward));
+    return chord_index;
 }
 
 
 int
-sph_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *sph_planes, int shoal_nonplanar_face)
+sph_implicit_params(struct subbrep_shoal_data *data,
+    ON_SimpleArray<ON_Plane> *sph_planes, int shoal_nonplanar_face,
+    bool add_bounds)
 {
     ON_Sphere sph;
     ON_Surface *cs = data->i->brep->m_L[data->shoal_loops[0]].Face()->SurfaceOf()->Duplicate();
@@ -232,7 +257,7 @@ sph_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *s
     BN_VMOVE(data->params->origin, origin);
     data->params->radius = sph.Radius();
 
-    if (need_arbn) {
+    if (need_arbn && add_bounds) {
 	ON_3dVector xplus = sph.PointAt(0, 0) - sph.Center();
 	ON_3dVector yplus = sph.PointAt(M_PI/2, 0) - sph.Center();
 	ON_3dVector zplus = sph.NorthPole() - sph.Center();

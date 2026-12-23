@@ -20,6 +20,7 @@
 #include <common.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include <bu/app.h>
@@ -135,6 +136,21 @@ main(int argc, char **argv)
 	std::vector<double>{0.0, 0.0});
     if (exact_translational_surface(&zero_length, &direction, &translation))
 	return 8;
+
+    const double loose_limit = 0.01;
+    const double tight_limit = 0.001;
+    const double tapered_bound = fit_translational_surface(direction, translation, tapered);
+    if (direction != 0 || !(tapered_bound > tight_limit && tapered_bound <= loose_limit))
+	return 9;
+
+    if (!tapered.Transpose())
+	return 10;
+    const double transposed_bound = fit_translational_surface(direction, translation, tapered);
+    if (direction != 1 || !NEAR_EQUAL(tapered_bound, transposed_bound, ON_ZERO_TOLERANCE))
+	return 11;
+
+    if (std::isfinite(fit_translational_surface(direction, translation, nonseparable)))
+	return 12;
 
     return 0;
 }
