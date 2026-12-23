@@ -614,10 +614,11 @@ revolve_sweep_angle(fastf_t *angle, const point_t local_hit,
 
     const fastf_t start = FMIN(0.0, sweep);
     const fastf_t end = FMAX(0.0, sweep);
-    candidate += ceil((start - candidate) / M_2PI) * M_2PI;
-    if (candidate < start - RT_DOT_TOL || candidate > end + RT_DOT_TOL)
+    const fastf_t angular_roundoff = sqrt(DBL_EPSILON);
+    candidate += ceil((start - candidate - angular_roundoff) / M_2PI) * M_2PI;
+    if (candidate < start - angular_roundoff || candidate > end + angular_roundoff)
 	return 0;
-    *angle = candidate;
+    *angle = FMAX(start, FMIN(end, candidate));
     return 1;
 }
 
@@ -1294,8 +1295,9 @@ revolve_cap_hit(struct hit *hits, size_t *hit_count,
     V2SET(profile_point,
 	local_hit[X] * radial[X] + local_hit[Y] * radial[Y],
 	local_hit[Z]);
+    const fastf_t boundary_tolerance = FMIN(distance_tolerance, RT_LEN_TOL);
     contains = revolve_profile_contains(revolve, profile_point,
-	distance_tolerance);
+	boundary_tolerance);
     if (contains <= 0)
 	return contains;
 
@@ -1303,13 +1305,13 @@ revolve_cap_hit(struct hit *hits, size_t *hit_count,
 	point2d_t alternate = {-profile_point[X], profile_point[Y]};
 	fastf_t alternate_angle;
 	contains = revolve_profile_contains(revolve, alternate,
-	    distance_tolerance);
+	    boundary_tolerance);
 	if (contains < 0)
 	    return -1;
 	if (contains &&
 	    revolve_sweep_angle(&alternate_angle, local_hit,
 		alternate[X], revolve->ang) &&
-	    fabs(alternate_angle - cap_angle) > RT_DOT_TOL)
+	    fabs(alternate_angle - cap_angle) > sqrt(DBL_EPSILON))
 	    return 0;
     }
 

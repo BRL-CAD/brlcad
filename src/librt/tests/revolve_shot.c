@@ -693,6 +693,47 @@ check_partial_sweeps(void)
 
 
 static int
+check_partial_sweep_near_seams(void)
+{
+    point2d_t vertices[] = {{2.0, 0.0}, {4.0, 0.0}, {4.0, 1.0}, {2.0, 1.0}};
+    struct line_seg lines[] = {
+	{CURVE_LSEG_MAGIC, 0, 1}, {CURVE_LSEG_MAGIC, 1, 2},
+	{CURVE_LSEG_MAGIC, 2, 3}, {CURVE_LSEG_MAGIC, 3, 0}
+    };
+    void *segments[] = {&lines[0], &lines[1], &lines[2], &lines[3]};
+    int reverse[4] = {0};
+    struct rt_sketch_internal sketch = {0};
+    const fastf_t cap_height_offset = 0.001;
+    const fastf_t below_profile_offset = 0.000339;
+    const fastf_t diagonal = sqrt(2.0);
+    point_t ray_origin = {-1.0, 3.0, 2.0 - cap_height_offset};
+    vect_t direction = {1.0 / diagonal, 0.0, -1.0 / diagonal};
+    const fastf_t cap_entry[][2] = {{diagonal, ray_origin[Z] * diagonal}};
+    const fastf_t profile_entry[][2] = {
+	{(1.0 + below_profile_offset) * diagonal, (2.0 + below_profile_offset) * diagonal}
+    };
+
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 4;
+    sketch.verts = vertices;
+    sketch.curve.count = 4;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, cap_entry, 1)) {
+	bu_log("partial sweep retained a profile hit outside the sweep\n");
+	return 1;
+    }
+    ray_origin[Z] = -1.0 - below_profile_offset;
+    direction[Z] = -direction[Z];
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, profile_entry, 1)) {
+	bu_log("partial sweep retained a cap hit outside the profile\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_nested_profiles(void)
 {
     point2d_t vertices[3] = {
@@ -985,6 +1026,7 @@ main(int argc, char **argv)
 	check_conic_equivalence() || check_arc_profile() ||
 	check_line_profile() ||
 	check_line_corner_tangencies() || check_partial_sweeps() ||
+	check_partial_sweep_near_seams() ||
 	check_nested_profiles() ||
 	check_open_profile() || check_nurb_profile() ||
 	check_bezier_profile() || check_numeric_limits();
