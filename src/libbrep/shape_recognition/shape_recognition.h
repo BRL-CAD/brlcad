@@ -113,6 +113,8 @@ circular_revolution(const struct csg_object_params &params)
 struct csg_recipe_node {
     csg_recipe_node() { params.csg_type = COMB; }
     struct csg_object_params params = {};
+    bool localize_cutters = false;
+    bool guard_union = false;
     std::unique_ptr<plane_t[]> planes;
     std::unique_ptr<point_t[]> vertices;
     std::unique_ptr<int[]> triangles;

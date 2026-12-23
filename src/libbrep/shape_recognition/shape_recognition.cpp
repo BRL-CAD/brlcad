@@ -4840,6 +4840,7 @@ drafted_cap_recipe(const ON_Brep &part, double deviation, double &peak, struct b
 	for (const auto &corner : corners)
 	    peak = std::max(peak, corner.reflex.peak);
 	if (check_drafted_shell(peak, *shell, part, deviation, witness, cap, lower, msgs, partition ? &plan : nullptr, mounted)) {
+	    shell->localize_cutters = mounted;
 	    if (partition)
 		*partition = plan.plane;
 	    else if (msgs)

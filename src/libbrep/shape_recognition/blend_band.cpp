@@ -596,7 +596,7 @@ struct oblique_cone_roll {
     }
 
     double rim_radius(const ON_Cone &support, const ON_3dPoint &point, double depth) const;
-    floor_node cone_stock(const ON_Cone &support) const;
+    floor_node cone_stock(const ON_Cone &support, const csg_recipe_node *window = nullptr) const;
     ON_3dPoint tangency(const ON_Cone &support, const ON_3dVector &radial) const;
     floor_node sector_roll(const ON_Circle &ring, const ON_3dPoint &tangent,
 	const floor_guards &guards, std::vector<ON_Plane> window, floor_node cutter = nullptr) const;
@@ -710,12 +710,12 @@ oblique_cone_roll::match(const floor_topology &topology)
 }
 
 floor_node
-oblique_cone_roll::cone_stock(const ON_Cone &support) const
+oblique_cone_roll::cone_stock(const ON_Cone &support, const csg_recipe_node *window) const
 {
     const auto &axis = support.Axis();
     const auto apex = support.ApexPoint();
     const double slope = tan(support.AngleInRadians());
-    const double start = (back.Origin() - apex) * axis - radius;
+    double start = (back.Origin() - apex) * axis - radius;
 
     const auto minimum_distance_rate = [&](const ON_3dVector &normal) {
 	return normal * axis - slope * ON_CrossProduct(normal, axis).Length();
@@ -726,6 +726,21 @@ oblique_cone_roll::cone_stock(const ON_Cone &support) const
     const double end = (brep_support_tol - cap.DistanceTo(apex)) / rate;
     if (end - start <= floor_recipe_tol)
 	return nullptr;
+    if (window) {
+	constexpr double stock_padding = 8.0 * brep_support_tol;
+	double clipped_start = start;
+	for (size_t index = 0; index < window->params.plane_cnt; ++index) {
+	    const auto &plane = window->planes[index];
+	    const ON_3dVector outward(plane[0], plane[1], plane[2]);
+	    const double minimum_rate = minimum_distance_rate(outward);
+	    if (minimum_rate >= -ON_SQRT_EPSILON)
+		continue;
+	    const double apex_distance = outward * (apex - ON_3dPoint::Origin) - plane[3];
+	    clipped_start = std::max(clipped_start, (stock_padding - apex_distance) / minimum_rate);
+	}
+	if (end - clipped_start > floor_recipe_tol)
+	    start = clipped_start;
+    }
     auto stock = floor_primitive(CONE, apex + start * axis, axis, start * slope, end * slope);
     stock->params.height = end - start;
     return stock;
@@ -1055,7 +1070,7 @@ make_drafted_roll_sector(const oblique_cone_roll &layout, const floor_guards &gu
     auto stock = layout.sector_roll(patch.rim, layout.tangency(patch.support, patch.middle_radial), guards, {}, std::move(cutter));
     auto sector = std::make_unique<csg_recipe_node>();
     auto window = guards.bounded(std::move(patch.window));
-    if (!stock || !window || !floor_add(*stock, layout.cone_stock(patch.support)) ||
+    if (!stock || !window || !floor_add(*stock, layout.cone_stock(patch.support, window.get())) ||
      !floor_add(*sector, std::move(window)) ||
 	!floor_add(*sector, std::move(stock), CSG_BOOL_INTERSECT))
 	return nullptr;
@@ -1223,9 +1238,40 @@ drafted_roll_recipe(const floor_topology &topology, struct bu_vls *msgs, double 
 		    break;
 		continue;
 	    }
+	    const size_t refined_count = sectors.size();
+	    for (size_t index = 0; index + 1 < sectors.size();) {
+		const ON_Interval merged(sectors[index].Min(), sectors[index + 1].Max());
+		drafted_roll_sector patch;
+		if (merged.Length() >= ON_PI || !fit_drafted_roll_sector(patch, layout, profile, cap, draft, merged)) {
+		    ++index;
+		    continue;
+		}
+		auto replacement = make_drafted_roll_sector(layout, guards, std::move(patch));
+		if (!replacement) {
+		    ++index;
+		    continue;
+		}
+		auto &children = root->children;
+		auto left = std::move(children[index]);
+		auto right = std::move(children[index + 1]);
+		replacement->params.bool_op = left->params.bool_op;
+		children[index] = std::move(replacement);
+		children.erase(children.begin() + index + 1);
+		if (layout.verify(topology, samples, *root, deviation, nullptr)) {
+		    sectors[index] = merged;
+		    sectors.erase(sectors.begin() + index + 1);
+		    continue;
+		}
+		children[index] = std::move(left);
+		children.insert(children.begin() + index + 1, std::move(right));
+		++index;
+	    }
+	    if (msgs && sectors.size() < refined_count)
+		bu_vls_printf(msgs, "Coalesced drafted roll sectors from %zu to %zu\n", refined_count, sectors.size());
 	    if (msgs)
 		bu_vls_printf(msgs, "Approximated a drafted profile roll with %zu bounded cone and torus sectors (sampled within %.9g mm)\n",
 		    sectors.size(), deviation);
+	    root->guard_union = true;
 	    return root;
 	}
     }

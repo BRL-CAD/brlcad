@@ -50,6 +50,10 @@ For a reflex roll between a cone and an oblique cap, the converter fits a rollin
 
 For a drafted housing with integral mounting pads, the converter can recognize the pads by their shared underside and drafted walls. It builds each pad from rounded planar stock, cuts the flat-bottom recesses, and joins the pads to the housing with bounded cylindrical and toroidal blends. The assembled boundary and seams must pass sampled checks before the housing BRep can be removed. At recessed floors, the checks use the shared 3D arc when it agrees with both the cylinder and the floor plane, rather than trusting the cylinder's trim beyond that plane.
 
+When many bounded cutters interact with a drafted housing, the converter can split its CSG tree into planar cells and omit cutters that cannot reach each cell. It favors partitions that reduce the estimated Boolean work on both sides. This reorganizes the generated CSG without refitting the surfaces.
+
+The converter can refit adjacent drafted profile roll sectors as one sector when the assembled roll still passes the sampled deviation check. A padded, conservative box at the start of the roll's CSG tree can then reject intervals outside the roll without changing its fitted surfaces.
+
 Approximate conversion has a higher object limit than exact conversion (3,000 versus 1,500) to allow for bounded sectors. Neither mode guarantees a smaller tree or a faster raytrace.
 
 For drafted walls with a noncircular rim, the converter can fit local cone sectors to the wall and torus sectors to its reflex roll. It retains the fitted sector planes and can limit each torus cutter with a partial `REVOLVE` whose sweep conservatively covers the part of the torus inside those planes. It subdivides only the sectors where sampled boundaries need a closer fit. If the recipe cannot meet the requested deviation within its sector limit, it falls back to retaining the BRep.

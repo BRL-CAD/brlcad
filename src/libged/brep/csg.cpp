@@ -27,6 +27,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -50,6 +51,7 @@
 
 /* TODO - this indicates something should be public API from libbrep... */
 #include "../libbrep/shape_recognition/shape_recognition.h"
+#include "../libbrep/shape_recognition/recipe_support.h"
 
 #define ptout(p)  p.x << " " << p.y << " " << p.z
 
@@ -857,6 +859,357 @@ make_negative_torus_backing(struct bu_vls *msgs,
 }
 
 
+namespace {
+
+struct bounded_csg;
+using bounded_node = std::shared_ptr<bounded_csg>;
+using named_csg = std::map<std::string, bounded_node>;
+
+struct bounded_csg {
+    std::string name;
+    int op = OP_DB_LEAF;
+    size_t tree_work = 1;
+    ON_BoundingBox bounds;
+    bounded_node left, right;
+    std::vector<ON_Plane> planes;
+};
+
+bounded_node read_bounded_csg(struct db_i *dbip, named_csg &objects, const char *name);
+
+bounded_node
+read_bounded_tree(struct db_i *dbip, named_csg &objects, const union tree *tree)
+{
+    if (!tree)
+	return {};
+    if (tree->tr_op == OP_DB_LEAF) {
+	if (tree->tr_l.tl_mat && !bn_mat_is_identity(tree->tr_l.tl_mat))
+	    return {};
+	return read_bounded_csg(dbip, objects, tree->tr_l.tl_name);
+    }
+    if (tree->tr_op != OP_UNION && tree->tr_op != OP_INTERSECT &&
+	tree->tr_op != OP_SUBTRACT && tree->tr_op != OP_XOR)
+	return {};
+    auto left = read_bounded_tree(dbip, objects, tree->tr_b.tb_left);
+    auto right = read_bounded_tree(dbip, objects, tree->tr_b.tb_right);
+    if (!left || !right)
+	return {};
+    auto node = std::make_shared<bounded_csg>();
+    node->op = tree->tr_op;
+    node->tree_work += left->tree_work + right->tree_work;
+    node->bounds = left->bounds;
+    if (node->op == OP_INTERSECT)
+	node->bounds.Intersection(left->bounds, right->bounds);
+    else if (node->op != OP_SUBTRACT)
+	node->bounds.Union(right->bounds);
+    node->left = std::move(left);
+    node->right = std::move(right);
+    return node;
+}
+
+bounded_node
+read_bounded_csg(struct db_i *dbip, named_csg &objects, const char *name)
+{
+    auto [entry, inserted] = objects.emplace(name, nullptr);
+    if (!inserted)
+	return entry->second;
+    auto *directory = db_lookup(dbip, name, LOOKUP_QUIET);
+    struct rt_db_internal internal = RT_DB_INTERNAL_INIT_ZERO;
+    if (!directory || rt_db_get_internal(&internal, directory, dbip, nullptr) < 0)
+	return {};
+    bounded_node node;
+    if (internal.idb_type == ID_COMBINATION) {
+	const auto *comb = static_cast<const struct rt_comb_internal *>(internal.idb_ptr);
+	if (!comb->region_flag) {
+	    auto tree = read_bounded_tree(dbip, objects, comb->tree);
+	    if (tree)
+		node = std::make_shared<bounded_csg>(*tree);
+	}
+    } else if (internal.idb_type != ID_BREP && internal.idb_meth->ft_bbox) {
+	point_t minimum, maximum;
+	const struct bn_tol tolerance = BN_TOL_INIT_TOL;
+	if (!internal.idb_meth->ft_bbox(&internal, &minimum, &maximum, &tolerance)) {
+	    ON_BoundingBox bounds{ON_3dPoint(minimum), ON_3dPoint(maximum)};
+	    if (bounds.IsValid()) {
+		node = std::make_shared<bounded_csg>();
+		node->bounds = bounds;
+		if (internal.idb_type == ID_ARBN) {
+		    const auto *arbn = static_cast<const struct rt_arbn_internal *>(internal.idb_ptr);
+		    for (size_t index = 0; index < arbn->neqn; ++index) {
+			const auto &plane = arbn->eqn[index];
+			const double equation[] = {plane[X], plane[Y], plane[Z], -plane[W]};
+			node->planes.emplace_back(equation);
+		    }
+		}
+	    }
+	}
+    }
+    rt_db_free_internal(&internal);
+    if (node)
+	node->name = name;
+    entry->second = node;
+    return node;
+}
+
+void
+collect_cutters(std::vector<ON_Interval> &cutters, const bounded_csg &node, int axis)
+{
+    if (node.op == OP_UNION) {
+	collect_cutters(cutters, *node.left, axis);
+	collect_cutters(cutters, *node.right, axis);
+    } else if (node.bounds.IsValid()) {
+	cutters.emplace_back(node.bounds.m_min[axis], node.bounds.m_max[axis]);
+    }
+}
+
+size_t
+interacting_cutters(const std::vector<ON_Interval> &cutters, const ON_Interval &slab, double margin)
+{
+    return std::count_if(cutters.begin(), cutters.end(), [&](const ON_Interval &cut) {
+	return cut.Max() + margin >= slab.Min() && cut.Min() - margin <= slab.Max();
+    });
+}
+
+bool
+overlaps_slab(const ON_BoundingBox &bounds, const ON_Interval &slab, int axis, double margin)
+{
+    return bounds.IsValid() && bounds.m_max[axis] + margin >= slab.Min() &&
+	bounds.m_min[axis] - margin <= slab.Max();
+}
+
+bool
+inside_slab(const ON_BoundingBox &bounds, const ON_Interval &slab, int axis, double margin)
+{
+    return bounds.m_min[axis] - margin >= slab.Min() && bounds.m_max[axis] + margin <= slab.Max();
+}
+
+size_t
+slab_work(const bounded_csg &node, const ON_Interval &slab, int axis, double margin)
+{
+    if (!overlaps_slab(node.bounds, slab, axis, margin))
+	return 0;
+    if (node.op == OP_DB_LEAF || inside_slab(node.bounds, slab, axis, margin))
+	return node.tree_work;
+    const size_t left = slab_work(*node.left, slab, axis, margin);
+    if (!left && (node.op == OP_INTERSECT || node.op == OP_SUBTRACT))
+	return 0;
+    const size_t right = slab_work(*node.right, slab, axis, margin);
+    if (!right && node.op == OP_INTERSECT)
+	return 0;
+    return left + right + (left && right);
+}
+
+std::vector<ON_Interval>
+cutter_slabs(const bounded_csg &root, int axis, double margin)
+{
+    constexpr size_t max_cells = 4;
+    constexpr size_t min_cutters = 8;
+    const ON_Interval span(root.bounds.m_min[axis], root.bounds.m_max[axis]);
+    std::vector<ON_Interval> cutters;
+    collect_cutters(cutters, *root.right, axis);
+    if (interacting_cutters(cutters, span, margin) < min_cutters)
+	return {};
+
+    std::vector<double> stations;
+    for (const auto &cut : cutters) {
+	stations.push_back(cut.Min() - margin);
+	stations.push_back(cut.Max() + margin);
+    }
+    std::sort(stations.begin(), stations.end());
+    const double min_width = span.Length() / (2 * max_cells);
+    std::vector<ON_Interval> slabs{span};
+    while (slabs.size() < max_cells) {
+	double best_gain = 0.0, best_station = 0.0;
+	size_t best_slab = 0;
+	for (size_t index = 0; index < slabs.size(); ++index) {
+	    const auto &slab = slabs[index];
+	    const size_t work = slab_work(root, slab, axis, margin);
+	    for (size_t station = 1; station < stations.size(); ++station) {
+		const double position = 0.5 * (stations[station - 1] + stations[station]);
+		if (position - slab.Min() < min_width || slab.Max() - position < min_width)
+		    continue;
+		const ON_Interval lower(slab.Min(), position), upper(position, slab.Max());
+		const auto lower_work = slab_work(root, lower, axis, margin);
+		const auto upper_work = slab_work(root, upper, axis, margin);
+		if (lower_work >= work || upper_work >= work)
+		    continue;
+		const double gain = lower.Length() * (work - lower_work) + upper.Length() * (work - upper_work);
+		if (gain > best_gain) {
+		    best_gain = gain;
+		    best_station = position;
+		    best_slab = index;
+		}
+	    }
+	}
+	if (best_gain <= 0.0)
+	    break;
+	const double end = slabs[best_slab].Max();
+	slabs[best_slab][1] = best_station;
+	slabs.insert(slabs.begin() + best_slab + 1, ON_Interval(best_station, end));
+    }
+    return slabs;
+}
+
+using local_tree = std::unique_ptr<union tree, decltype(&db_free_tree)>;
+
+local_tree
+local_leaf(const char *name)
+{
+    union tree *leaf;
+    BU_GET(leaf, union tree);
+    RT_TREE_INIT(leaf);
+    leaf->tr_op = OP_DB_LEAF;
+    leaf->tr_l.tl_name = bu_strdup(name);
+    return {leaf, db_free_tree};
+}
+
+local_tree
+local_branch(int op, local_tree left, local_tree right)
+{
+    if (!left)
+	return (op == OP_UNION || op == OP_XOR) ? std::move(right) : std::move(left);
+    if (!right)
+	return (op == OP_INTERSECT) ? std::move(right) : std::move(left);
+    union tree *branch;
+    BU_GET(branch, union tree);
+    RT_TREE_INIT(branch);
+    branch->tr_op = op;
+    branch->tr_b.tb_left = left.release();
+    branch->tr_b.tb_right = right.release();
+    return {branch, db_free_tree};
+}
+
+struct cutter_cell {
+    struct rt_wdb *wdbp;
+    std::string name;
+    ON_Interval span;
+    ON_3dVector axis;
+    int coordinate;
+    double margin;
+    std::map<const bounded_csg *, std::string> arbn_names;
+
+    local_tree clip(const bounded_csg &node)
+    {
+	if (!overlaps_slab(node.bounds, span, coordinate, margin))
+	    return {nullptr, db_free_tree};
+	const double lower = node.bounds.m_min[coordinate];
+	const double upper = node.bounds.m_max[coordinate];
+	if (node.op != OP_DB_LEAF) {
+	    if (!node.name.empty() && inside_slab(node.bounds, span, coordinate, margin))
+		return local_leaf(node.name.c_str());
+	    auto left = clip(*node.left);
+	    if (!left && (node.op == OP_SUBTRACT || node.op == OP_INTERSECT))
+		return left;
+	    return local_branch(node.op, std::move(left), clip(*node.right));
+	}
+	if (node.planes.empty() || upper - span.Min() <= margin || span.Max() - lower <= margin)
+	    return local_leaf(node.name.c_str());
+	auto prior = arbn_names.find(&node);
+	if (prior != arbn_names.end())
+	    return local_leaf(prior->second.c_str());
+	brep_csg::floor_guards constraints;
+	constraints.span = node.bounds.Diagonal().Length();
+	if (lower < span.Min() - margin)
+	    constraints.box.emplace_back(ON_3dPoint::Origin + span.Min() * axis, -axis);
+	if (upper > span.Max() + margin)
+	    constraints.box.emplace_back(ON_3dPoint::Origin + span.Max() * axis, axis);
+	if (constraints.box.empty())
+	    return local_leaf(node.name.c_str());
+	auto solid = constraints.bounded(node.planes);
+	if (!solid)
+	    return local_leaf(node.name.c_str());
+	const auto clipped = name + "-arbn_" + std::to_string(arbn_names.size()) + ".s";
+	if (mk_arbn(wdbp, clipped.c_str(), solid->params.plane_cnt, solid->params.planes))
+	    return local_leaf(node.name.c_str());
+	arbn_names.emplace(&node, clipped);
+	return local_leaf(clipped.c_str());
+    }
+};
+
+void
+localize_island_cutters(struct bu_vls *msgs, struct rt_wdb *wdbp, const char *name)
+{
+    named_csg objects;
+    auto root = read_bounded_csg(wdbp->dbip, objects, name);
+    if (!root || root->op != OP_SUBTRACT || !root->bounds.IsValid())
+	return;
+    const auto extent = root->bounds.Diagonal();
+    int coordinate = X;
+    for (int index : {Y, Z}) {
+	if (extent[index] > extent[coordinate])
+	    coordinate = index;
+    }
+    const auto axis = ON_3dVector::UnitVector(coordinate);
+    const double margin = wdbp->wdb_tol.dist;
+    auto slabs = cutter_slabs(*root, coordinate, margin);
+    if (slabs.size() < 2)
+	return;
+    slabs.front()[0] -= margin;
+    slabs.back()[1] += margin;
+
+    local_tree result(nullptr, db_free_tree);
+    for (size_t index = 0; index < slabs.size(); ++index) {
+	const auto cell_name = std::string(name) + "-cell_" + std::to_string(index);
+	cutter_cell cell{wdbp, cell_name, slabs[index], axis, coordinate, margin, {}};
+	auto branch = cell.clip(*root);
+	if (!branch)
+	    continue;
+	point_t minimum, maximum;
+	for (int dim : {X, Y, Z}) {
+	    minimum[dim] = root->bounds.m_min[dim] - margin;
+	    maximum[dim] = root->bounds.m_max[dim] + margin;
+	}
+	minimum[coordinate] = cell.span.Min();
+	maximum[coordinate] = cell.span.Max();
+	const auto guard_name = cell_name + "-guard.s";
+	if (mk_rpp(wdbp, guard_name.c_str(), minimum, maximum))
+	    return;
+	result = local_branch(OP_UNION, std::move(result),
+	    local_branch(OP_INTERSECT, local_leaf(guard_name.c_str()), std::move(branch)));
+    }
+    if (!result)
+	return;
+
+    auto *directory = db_lookup(wdbp->dbip, name, LOOKUP_QUIET);
+    struct rt_db_internal internal = RT_DB_INTERNAL_INIT_ZERO;
+    if (!directory || !(directory->d_flags & RT_DIR_COMB) ||
+	rt_db_get_internal(&internal, directory, wdbp->dbip, nullptr) < 0)
+	return;
+    auto *comb = static_cast<struct rt_comb_internal *>(internal.idb_ptr);
+    db_free_tree(comb->tree);
+    comb->tree = result.release();
+    if (rt_db_put_internal(directory, wdbp->dbip, &internal))
+	return;
+    bu_vls_printf(msgs, "Localized cutters of %s to %zu cells along %c at", name, slabs.size(), "XYZ"[coordinate]);
+    for (size_t index = 1; index < slabs.size(); ++index)
+	bu_vls_printf(msgs, " %.9g", slabs[index].Min());
+    bu_vls_printf(msgs, " mm\n");
+}
+
+bool
+guard_island_union(struct bu_vls *msgs, struct rt_wdb *wdbp, struct wmember &members,
+    const char *island, const char *stock)
+{
+    point_t minimum, maximum;
+    if (rt_obj_bounds(nullptr, wdbp->dbip, 1, &stock, 1, minimum, maximum) != BRLCAD_OK)
+	return false;
+    const double margin = std::max(static_cast<double>(RT_LEN_TOL), wdbp->wdb_tol.dist);
+    for (int axis : {X, Y, Z}) {
+	if (!std::isfinite(minimum[axis]) || !std::isfinite(maximum[axis]) ||
+	    minimum[axis] >= maximum[axis])
+	    return false;
+	minimum[axis] -= margin;
+	maximum[axis] += margin;
+    }
+    const auto guard = std::string(island) + "-roll-guard.s";
+    if (mk_rpp(wdbp, guard.c_str(), minimum, maximum))
+	return false;
+    (void)mk_addmember(guard.c_str(), &members.l, nullptr, WMOP_UNION);
+    bu_vls_printf(msgs, "Guarded drafted profile roll %s with conservative bounds\n", island);
+    return true;
+}
+
+}
+
 static int
 make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
     struct rt_wdb *wdbp, const char *rname, struct wmember *pcomb,
@@ -1028,7 +1381,11 @@ make_island(struct bu_vls *msgs, struct subbrep_island_data *data,
     if (partitioned || union_shoal_cnt > 1) {
 	mk_lcomb(wdbp, bu_vls_addr(&union_name), &ucomb, 0, NULL, NULL, NULL, 0);
     }
-    (void)mk_addmember(bu_vls_addr(&union_name), &(icomb.l), NULL, WMOP_UNION);
+    const bool guarded = data->nucleus && data->nucleus->recipe &&
+	data->nucleus->recipe->guard_union && guard_island_union(msgs, wdbp, icomb,
+	    bu_vls_addr(&island_name), bu_vls_addr(&union_name));
+    (void)mk_addmember(bu_vls_addr(&union_name), &(icomb.l), NULL,
+	guarded ? WMOP_INTERSECT : WMOP_UNION);
     if (subtraction_shoal_cnt) {
 	mk_lcomb(wdbp, bu_vls_addr(&sub_name), &scomb, 0, NULL, NULL, NULL, 0);
 	(void)mk_addmember(bu_vls_addr(&sub_name), &(icomb.l), NULL, WMOP_SUBTRACT);
@@ -1210,11 +1567,20 @@ _obj_brep_to_csg(struct ged *gedp, struct bu_vls *log, struct bu_attribute_value
 	    }
 
 	    struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
+	    std::vector<std::string> cutter_islands;
 	    for (unsigned int i = 0; i < BU_PTBL_LEN(subbreps); i++) {
 		struct subbrep_island_data *sb = (struct subbrep_island_data *)BU_PTBL_GET(subbreps, i);
 		make_island(log, sb, wdbp, bu_vls_addr(&root_name), &pcomb,
 		    verify != 0);
+		if (sb->nucleus && sb->nucleus->recipe && sb->nucleus->recipe->localize_cutters) {
+		    struct bu_vls island_name = BU_VLS_INIT_ZERO;
+		    subbrep_obj_name(-1, sb->island_id, bu_vls_addr(&root_name), &island_name);
+		    cutter_islands.emplace_back(bu_vls_addr(&island_name));
+		    bu_vls_free(&island_name);
+		}
 	    }
+	    for (const auto &island : cutter_islands)
+		localize_island_cutters(log, wdbp, island.c_str());
 	    brep_to_csg_free(subbreps);
 
 	    // Only do a combination if the comb structure has more than one entry in the list.
