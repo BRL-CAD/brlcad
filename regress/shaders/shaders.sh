@@ -249,6 +249,15 @@ run chmod 775 shaders.rt
 log 'rendering shaders...'
 rm -f shaders.rt.pix shaders.rt.log
 run ./shaders.rt -B -U 1 -P 1
+RT_STATUS=$?
+if [ $RT_STATUS -ne 0 ] ; then
+    cat shaders.rt.log >> "$LOGFILE" 2>&1
+    log "ERROR: rt exited with status $RT_STATUS"
+    log "-> shaders.sh FAILED, see $LOGFILE"
+    rm -f $EAGLECAD
+    cat "$LOGFILE"
+    exit 1
+fi
 
 # determine the behavior of tail
 case "x`echo 'tail' | tail -n 1 2>&1`" in

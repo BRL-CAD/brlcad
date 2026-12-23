@@ -555,6 +555,12 @@ light_free(void *cp)
 {
     register struct light_specific *lsp = (struct light_specific *)cp;
 
+    /* Invisible lights are not attached to their region, so mlib_free()
+     * has nothing to release here.  light_cleanup() frees them.
+     */
+    if (!lsp)
+	return;
+
     RT_CK_LIGHT(lsp);
     BU_LIST_DEQUEUE(&(lsp->l));
     if (lsp->lt_name) {

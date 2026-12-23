@@ -97,6 +97,13 @@ eye_pt 0.000000000000000e+00 0.000000000000000e+00 7.950000000000000e+01;
 start 0; clean;
 end;
 EOF
+RT_STATUS=$?
+if [ $RT_STATUS -ne 0 ] ; then
+    log "ERROR: rt exited with status $RT_STATUS"
+    log "-> lights.sh FAILED, see $LOGFILE"
+    cat "$LOGFILE"
+    exit 1
+fi
 
 log "... running $PIXDIFF lights.pix $PATH_TO_THIS/lights.ref.pix > lights.diff.pix"
 rm -f lights.diff.pix

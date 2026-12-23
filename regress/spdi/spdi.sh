@@ -121,6 +121,13 @@ start 0; clean;
 end;
 
 EOF
+RT_STATUS=$?
+if [ $RT_STATUS -ne 0 ] ; then
+    log "ERROR: rt exited with status $RT_STATUS"
+    log "-> spdi.sh FAILED, see $LOGFILE"
+    cat "$LOGFILE"
+    exit 1
+fi
 
 log "... running $PIXDIFF spdi.pix $PATH_TO_THIS/spdi.ref.pix > spdi.diff.pix"
 rm -f spdi.diff.pix
