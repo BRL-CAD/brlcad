@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -284,20 +285,54 @@ check_geometry_commands(struct ged *gedp)
 	"rt_gettrees() failed", "missing geometry fails during preparation");
 }
 
+static std::string
+quote_argument(const std::string &argument)
+{
+    struct bu_vls encoded = BU_VLS_INIT_ZERO;
+    bu_vls_encode(&encoded, argument.c_str());
+    const std::string quoted(bu_vls_cstr(&encoded));
+    bu_vls_free(&encoded);
+    return quoted;
+}
+
+static std::string
+quoted_path(const char *dir, const char *name)
+{
+    return quote_argument(std::string(dir) + "/" + name);
+}
+
+/* The copy's name always needs quoting, unlike the source directory's. */
+static void
+check_diff_load_quoted(struct ged *gedp, const char *data_dir)
+{
+    const std::string source = std::string(data_dir) + "/diff_synthetic_left.json";
+    const std::string copy = std::string(gedp->dbip->dbi_filename) + ".diff shots.json";
+    std::ifstream in(source, std::ios::binary);
+    std::ofstream out(copy, std::ios::binary);
+    out << in.rdbuf();
+    out.close();
+    check(in && out, "could not copy diff input");
+    in.close();
+
+    const std::string command = "diff load " + quote_argument(copy) + " " +
+	quoted_path(data_dir, "diff_synthetic_right.json");
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 8 shots from 2 files",
+	"diff load rejected a quoted file name");
+    check(bu_file_delete(copy.c_str()), "could not remove diff input copy");
+}
+
 static void
 check_diff_commands(struct ged *gedp, const char *data_dir)
 {
-    const std::string synthetic_left = std::string(data_dir) + "/diff_synthetic_left.json";
-    const std::string synthetic_right = std::string(data_dir) + "/diff_synthetic_right.json";
-    const std::string mixed_schema = std::string(data_dir) + "/diff_mixed_schema.json";
-    const std::string duplicate_ray = std::string(data_dir) + "/diff_duplicate_ray.json";
-    const std::string nonfinite = std::string(data_dir) + "/diff_nonfinite.json";
-    const std::string baseline = std::string(data_dir) + "/m35_hash_baseline.json";
-    const std::string current = std::string(data_dir) + "/m35_hash_current.json";
-    const std::string suspension_baseline = std::string(data_dir) +
-	"/m35_suspension_hash_baseline.json";
-    const std::string suspension_current = std::string(data_dir) +
-	"/m35_suspension_hash_current.json";
+    const std::string synthetic_left = quoted_path(data_dir, "diff_synthetic_left.json");
+    const std::string synthetic_right = quoted_path(data_dir, "diff_synthetic_right.json");
+    const std::string mixed_schema = quoted_path(data_dir, "diff_mixed_schema.json");
+    const std::string duplicate_ray = quoted_path(data_dir, "diff_duplicate_ray.json");
+    const std::string nonfinite = quoted_path(data_dir, "diff_nonfinite.json");
+    const std::string baseline = quoted_path(data_dir, "m35_hash_baseline.json");
+    const std::string current = quoted_path(data_dir, "m35_hash_current.json");
+    const std::string suspension_baseline = quoted_path(data_dir, "m35_suspension_hash_baseline.json");
+    const std::string suspension_current = quoted_path(data_dir, "m35_suspension_hash_current.json");
 
     check_contains(gedp, nirt_exec(gedp, "diff"),
 	"One input file compares recorded partitions with the active geometry",
@@ -647,6 +682,7 @@ main(int, char **argv)
     check(engine_init(gedp) == BRLCAD_OK, "M35 session initialization failed");
     check(nirt_configure() == BRLCAD_OK, "M35 session configuration failed");
     check(engine_attach() == BRLCAD_OK, "M35 database attachment failed");
+    check_diff_load_quoted(gedp, NIRT_DIFF_TEST_DATA_DIR);
     check_diff_commands(gedp, NIRT_DIFF_TEST_DATA_DIR);
     engine_destroy();
     ged_close(gedp);

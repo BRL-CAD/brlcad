@@ -915,7 +915,8 @@ diff_cmd_load(void *context, int argc, const char *argv[])
     std::vector<shot_source> sources(static_cast<size_t>(argc - 1));
     std::string error;
     for (int i = 1; i < argc; ++i) {
-	if (!index_source(sources[static_cast<size_t>(i - 1)], argv[i], error)) {
+	const std::string filename = _nirt_core_decode_filename(argv[i]);
+	if (!index_source(sources[static_cast<size_t>(i - 1)], filename.c_str(), error)) {
 	    nirt_core_err(state->nss, "diff load: %s\n", error.c_str());
 	    return -1;
 	}

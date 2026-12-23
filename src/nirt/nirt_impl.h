@@ -389,6 +389,7 @@ void nirt_core_debug_log(struct nirt_core_state *nss, int flag, const char *fmt,
 size_t _nirt_core_find_first_unescaped(std::string &s, const char *keys, size_t offset);
 size_t _nirt_core_find_first_unquoted(std::string &ts, const char *key, size_t offset);
 void _nirt_core_trim_whitespace(std::string &s);
+std::string _nirt_core_decode_filename(const char *arg);
 std::vector<std::string> _nirt_core_string_split(std::string s);
 
 /* Based on tolerance, how many digits should we print? */

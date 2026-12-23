@@ -220,6 +220,23 @@ _nirt_core_trim_whitespace(std::string &s)
 }
 
 
+/* Command arguments keep their quotes when a script is split.  Unquoted names
+ * are used verbatim because decoding would drop backslashes from them. */
+std::string
+_nirt_core_decode_filename(const char *arg)
+{
+    const size_t length = strlen(arg);
+    if (length < 2 || arg[0] != '"' || arg[length - 1] != '"')
+	return std::string(arg);
+
+    struct bu_vls decoded = BU_VLS_INIT_ZERO;
+    bu_vls_decode(&decoded, arg);
+    std::string filename(bu_vls_cstr(&decoded));
+    bu_vls_free(&decoded);
+    return filename;
+}
+
+
 std::vector<std::string>
 _nirt_core_string_split(std::string s)
 {
@@ -2242,14 +2259,8 @@ _nirt_core_cmd_plotfile(void *ns, int argc, const char **argv)
 	return -1;
     }
 
-    if (argc) {
-	bu_vls_trunc(&nss->plotfile, 0);
-	size_t length = strlen(argv[0]);
-	if (length >= 2 && argv[0][0] == '"' && argv[0][length - 1] == '"')
-	    bu_vls_decode(&nss->plotfile, argv[0]);
-	else
-	    bu_vls_strcpy(&nss->plotfile, argv[0]);
-    }
+    if (argc)
+	bu_vls_strcpy(&nss->plotfile, _nirt_core_decode_filename(argv[0]).c_str());
 
 
     nirt_core_out(nss, "%s\n", bu_vls_cstr(&nss->plotfile));
