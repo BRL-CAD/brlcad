@@ -1385,6 +1385,7 @@ bv_obj_reset(struct bv_scene_obj *s)
     s->point_scale = 0;
     s->s_arrow = 0;
     s->s_csize = 0;
+    s->s_displayobj = BV_DISP_NONE;
     s->s_flag = UP;
     s->s_force_draw = 0;
     s->s_i_data = NULL;
@@ -1659,12 +1660,14 @@ bv_scene_obj_bound(struct bv_scene_obj *sp, struct bview *v)
     int cmd;
     VSET(sp->bmin, INFINITY, INFINITY, INFINITY);
     VSET(sp->bmax, -INFINITY, -INFINITY, -INFINITY);
+    sp->s_displayobj = BV_DISP_NONE;
     int calc = 0;
     // If we have a view object, use that, otherwise it's
     // the top level object
     struct bv_scene_obj *s = bv_obj_for_view(sp, v);
     if (!s)
 	s = sp;
+    s->s_displayobj = BV_DISP_NONE;
     if (s->s_type_flags & BV_MESH_LOD) {
 	struct bv_mesh_lod *i = (struct bv_mesh_lod *)s->draw_data;
 	if (i) {
@@ -1698,6 +1701,8 @@ bv_scene_obj_bound(struct bv_scene_obj *sp, struct bview *v)
 		if (cmd) {
 		    bu_log("unknown vlist op %d\n", cmd);
 		}
+		lv->s_displayobj = dismode;
+		s->s_displayobj = dismode;
 		calc = 1;
 	    }
 	    if (calc) {
@@ -1721,6 +1726,7 @@ bv_scene_obj_bound(struct bv_scene_obj *sp, struct bview *v)
 	VMOVE(sp->bmin, s->bmin);
 	VMOVE(sp->bmax, s->bmax);
 	sp->s_size = s->s_size;
+	sp->s_displayobj = s->s_displayobj;
 
 	return 1;
     }
