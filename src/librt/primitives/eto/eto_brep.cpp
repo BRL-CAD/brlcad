@@ -1,4 +1,4 @@
-/*                    E L L _ B R E P . C P P
+/*                    E T O _ B R E P . C P P
  * BRL-CAD
  *
  * Copyright (c) 2008-2026 United States Government as represented by
@@ -17,17 +17,50 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file ell_brep.cpp
+/** @file eto_brep.cpp
  *
- * Convert a Generalized Ellipsoid to b-rep form
+ * Convert an elliptical torus to B-Rep form.
  *
  */
 
 #include "common.h"
 
+#include <cmath>
+
 #include "raytrace.h"
 #include "rt/geom.h"
 #include "brep.h"
+
+
+// If the ellipse crosses the axis, revolving its negative radii
+// creates an interior sheet absent from the solid and the tessellation.
+// Sweep just the positive arc, with its ends on the two axis poles.
+static bool
+eto_profile(const ON_Ellipse &ellipse, const ON_Line &axis, ON_NurbsCurve &curve)
+{
+    const ON_3dPoint center = ellipse.Center();
+    ON_3dVector radial = center - axis.ClosestPointTo(center);
+    const double radius = radial.Length();
+    if (!radial.Unitize())
+	return false;
+
+    // Signed radius at angle t is radius + a*cos(t) + b*sin(t).
+    const ON_Plane &plane = ellipse.Plane();
+    const ON_3dVector x = ellipse.Radius(0) * plane.xaxis;
+    const ON_3dVector y = ellipse.Radius(1) * plane.yaxis;
+    const double a = x * radial, b = y * radial;
+    const double reach = std::hypot(a, b);
+    if (radius >= reach)
+	return ellipse.GetNurbForm(curve) > 0;
+
+    const double mid = std::atan2(b, a);
+    const double half = std::acos(-radius / reach);
+    const ON_Arc arc(ON_Circle(ON_Plane::World_xy, 1.0), ON_Interval(mid - half, mid + half));
+    if (!arc.GetNurbForm(curve) || !curve.Transform(ON_Xform(center, x, y, plane.zaxis)))
+	return false;
+    return curve.SetStartPoint(axis.ClosestPointTo(curve.PointAtStart())) &&
+	curve.SetEndPoint(axis.ClosestPointTo(curve.PointAtEnd())) && curve.IsValid();
+}
 
 
 extern "C" void
@@ -99,19 +132,16 @@ rt_eto_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *)
     //  Generate an ON_Curve from the ellipse and revolve it
     //  around eto_N
 
-    ON_NurbsCurve *ellcurve = ON_NurbsCurve::New();
-    if (!ellipse.GetNurbForm(*ellcurve)) {
-	delete ellcurve;
-	return;
-    }
     point_t eto_endvertex;
     VADD2(eto_endvertex, eip->eto_V, eip->eto_N);
     ON_3dPoint eto_vertex_pt = ON_3dPoint(eip->eto_V);
     ON_3dPoint eto_endvertex_pt = ON_3dPoint(eto_endvertex);
-    ON_Line revaxis = ON_Line(eto_vertex_pt, eto_endvertex_pt);
     ON_RevSurface eto_surf;
-    eto_surf.m_curve = ellcurve;
-    eto_surf.m_axis = revaxis;
+    eto_surf.m_axis = ON_Line(eto_vertex_pt, eto_endvertex_pt);
+    ON_NurbsCurve *profile = ON_NurbsCurve::New();
+    eto_surf.m_curve = profile;
+    if (!eto_profile(ellipse, eto_surf.m_axis, *profile))
+	return;
     eto_surf.m_angle = ON_Interval(0.0, 2.0 * ON_PI);
     eto_surf.m_t = eto_surf.m_angle;
     eto_surf.m_bTransposed = false;
@@ -121,8 +151,6 @@ rt_eto_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *)
     ON_BrepFace *newface = (*b)->NewFace(eto_surf);
     if (newface)
 	(*b)->FlipFace(*newface);
-//    (*b)->Standardize();
- //   (*b)->Compact();
 }
 
 

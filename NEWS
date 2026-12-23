@@ -14,6 +14,10 @@ changes made.  See document footer for additional details.
 ----------------------------------------------------------------------
 
 * fixed B-Rep Boolean cuts at equal-radius cylinder joints - Cliff Yapp
+* fixed zero-thickness CLINE conversion to solid B-Reps - Cliff Yapp
+* rejected intersecting BoT faces in solid B-Rep conversion - Cliff Yapp
+* converted closed unoriented BoTs with mixed winding to B-Reps - Cliff Yapp
+* removed spurious inner sheets in ETO B-Rep conversion - Cliff Yapp
 * separated B-Rep cuts at shared sphere and taper rims - Cliff Yapp
 * improved B-Rep cuts on coaxial curved surfaces - Cliff Yapp
 * fixed B-Rep overlaps of circular edges with offset seams - Cliff Yapp

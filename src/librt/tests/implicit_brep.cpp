@@ -406,7 +406,8 @@ check_eto_case(struct db_i *dbip, struct rt_wdb *writer,
 	    }
 	}
     }
-    const bool exact_surface = max_residual <= 1.0e-10;
+    const bool exact_surface = sample_brep && sample_brep->m_S.Count() == 1 &&
+	max_residual <= 1.0e-10;
     if (!exact_surface)
 	std::fprintf(stderr, "%s B-Rep surface equation residual %.17g\n",
 	    source_name, max_residual);
@@ -444,6 +445,11 @@ check_eto(struct db_i *dbip, struct rt_wdb *writer)
     failures += check_eto_case(dbip, writer, "eto-rotated.s",
 	"eto-rotated.brep", rotated_vertex, rotated_normal, rotated_tilt,
 	12.0, 2.0);
+    // Neither projected axis reaches the revolution axis on its
+    // own, but their combined radial excursion exceeds the radius.
+    failures += check_eto_case(dbip, writer, "eto-crossing.s",
+	"eto-crossing.brep", rotated_vertex, rotated_normal, rotated_tilt,
+	4.25, 4.0);
     failures += check_eto_case(dbip, writer, "eto-axial.s",
 	"eto-axial.brep", rotated_vertex, rotated_normal, axial_major,
 	12.0, 2.0);

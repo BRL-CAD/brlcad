@@ -1906,6 +1906,8 @@ single_conversion(
 	intern->idb_meth->ft_label : "primitive";
     bool exact_arb_conversion = false;
     struct rt_arb_internal repaired_arb = {};
+    struct rt_bot_internal oriented_bot;
+    std::vector<int> oriented_faces;
     struct rt_db_internal repaired_internal;
     struct rt_db_internal *conversion_internal = intern;
 
@@ -1942,11 +1944,28 @@ single_conversion(
 	 * solid here. */
 	struct bg_trimesh_solid_errors errors =
 	    BG_TRIMESH_SOLID_ERRORS_INIT_NULL;
-	const int invalid_topology = bg_trimesh_solid2(
-	    static_cast<int>(bot->num_vertices),
-	    static_cast<int>(bot->num_faces),
-	    const_cast<fastf_t *>(bot->vertices), bot->faces, &errors);
-	if (invalid_topology != 0) {
+	const int vertices = static_cast<int>(bot->num_vertices);
+	const int faces = static_cast<int>(bot->num_faces);
+	int invalid = bg_trimesh_solid2(vertices, faces, bot->vertices, bot->faces, &errors);
+	// UNORIENTED solids make no promise about face winding. Propagate
+	// orientation across paired edges on a private copy. NMG still
+	// determines which side of each component faces outwards.
+	if (invalid && bot->orientation == RT_BOT_UNORIENTED &&
+	    errors.misoriented.count && !errors.degenerate.count &&
+	    !errors.unmatched.count && !errors.excess.count) {
+	    oriented_faces.resize(3 * bot->num_faces);
+	    if (bg_trimesh_sync(oriented_faces.data(), bot->faces, faces) >= 0) {
+		invalid = bg_trimesh_solid(vertices, faces, bot->vertices, oriented_faces.data(), nullptr);
+		if (!invalid) {
+		    oriented_bot = *bot;
+		    oriented_bot.faces = oriented_faces.data();
+		    repaired_internal = *intern;
+		    repaired_internal.idb_ptr = &oriented_bot;
+		    conversion_internal = &repaired_internal;
+		}
+	    }
+	}
+	if (invalid) {
 	    bu_log("BOT B-Rep conversion rejected invalid solid topology "
 		"(degenerate_faces=%d unmatched_edges=%d excess_edges=%d "
 		"misoriented_edges=%d).\n", errors.degenerate.count,
@@ -1957,6 +1976,19 @@ single_conversion(
 	    return BREP_BOOLEAN_INVALID_INPUT;
 	}
 	bg_free_trimesh_solid_errors(&errors);
+
+	// Edge incidence alone permits interpenetrating closed shells.
+	// Their overlap can have different material parity in the BoT
+	// and the converted B-Rep. Winding cannot resolve that conflict.
+	const auto *points = reinterpret_cast<const point_t *>(bot->vertices);
+	const int crossing = bg_trimesh_self_isect(bot->faces, bot->num_faces,
+		points, bot->num_vertices);
+	if (crossing) {
+	    bu_log("BOT B-Rep conversion rejected solid mesh: %s.\n",
+		    crossing > 0 ? "self-intersecting faces" : "could not verify face intersections");
+	    *brep = NULL;
+	    return crossing > 0 ? BREP_BOOLEAN_INVALID_INPUT : BREP_BOOLEAN_INDETERMINATE;
+	}
     }
 
     if (intern->idb_type == ID_ARS) {
@@ -5890,7 +5922,13 @@ collect_conversion_info(const union tree *subtree, const struct db_i *dbip,
 	return false;
 
     bool complete = true;
-    if (internal.idb_type == ID_HRT) {
+    if (internal.idb_type == ID_CLINE) {
+	// The nominal cylinder agrees with tessellation. FASTGEN volume
+	// rays skip axial hits and clip chords using projected endpoints.
+	// There is no geometric tolerance to declare for that difference.
+	mark_approximate_conversion(info, 0.0);
+	info.approximation_flags |= RT_BREP_APPROXIMATION_PRIMITIVE;
+    } else if (internal.idb_type == ID_HRT) {
 	mark_approximate_conversion(info, RT_HRT_BREP_RELATIVE_TOLERANCE);
 	info.approximation_flags |= RT_BREP_APPROXIMATION_PRIMITIVE;
     } else if (internal.idb_type == ID_METABALL) {

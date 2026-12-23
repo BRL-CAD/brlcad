@@ -687,6 +687,22 @@ main(int, char *argv[])
     int bot_faces[] = {
 	0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3
     };
+    int reversed_face[] = {
+	0, 1, 2, 0, 1, 3, 0, 3, 2, 1, 2, 3
+    };
+    // The two tetrahedra are individually closed and consistently
+    // wound. Translating the second by a quarter unit on each axis
+    // places one vertex strictly inside the first tetrahedron.
+    constexpr int tetrahedron_size = 4;
+    constexpr int entries = 3 * tetrahedron_size;
+    fastf_t crossing_vertices[2 * entries];
+    int crossing_faces[2 * entries];
+    for (int i = 0; i < entries; ++i) {
+	crossing_vertices[i] = bot_vertices[i];
+	crossing_vertices[i + entries] = bot_vertices[i] + 0.25;
+	crossing_faces[i] = bot_faces[i];
+	crossing_faces[i + entries] = bot_faces[i] + tetrahedron_size;
+    }
     fastf_t plate_thickness[] = {0.1, 0.1, 0.1, 0.1};
     struct bu_bitv *plate_face_mode = bu_bitv_new(4);
     if (writer == NULL || box_brep == NULL ||
@@ -696,6 +712,7 @@ main(int, char *argv[])
 	mk_tor(writer, "torus.s", torus_center, torus_normal, 5.0, 1.0) < 0 ||
 	mk_half(writer, "clip.half", halfspace_normal, 0.5) < 0 ||
 	mk_cline(writer, "plate.cline", cline_base, cline_height, 2.0, 0.5) < 0 ||
+	mk_cline(writer, "volume.cline", cline_base, cline_height, 2.0, 0.0) < 0 ||
 	mk_hrt(writer, "heart.s", heart_center, heart_x, heart_y, heart_z,
 	    0.5) < 0 ||
 	mk_tgc(writer, "invalid.tgc", tgc_base, tgc_height, tgc_a, tgc_b,
@@ -730,6 +747,13 @@ main(int, char *argv[])
 	    plate_face_mode) < 0 ||
 	mk_bot(writer, "invalid-solid.bot", RT_BOT_SOLID, RT_BOT_CCW, 0,
 	    4, 3, bot_vertices, bot_faces, NULL, NULL) < 0 ||
+	mk_bot(writer, "unoriented.bot", RT_BOT_SOLID, RT_BOT_UNORIENTED, 0,
+	    4, 4, bot_vertices, reversed_face, NULL, NULL) < 0 ||
+	mk_bot(writer, "misoriented.bot", RT_BOT_SOLID, RT_BOT_CCW, 0,
+	    4, 4, bot_vertices, reversed_face, NULL, NULL) < 0 ||
+	mk_bot(writer, "crossing.bot", RT_BOT_SOLID, RT_BOT_UNORIENTED, 0,
+	    2 * tetrahedron_size, 2 * tetrahedron_size, crossing_vertices,
+	    crossing_faces, NULL, NULL) < 0 ||
 	mk_bot(writer, "solid.bot", RT_BOT_SOLID, RT_BOT_CCW, 0, 4, 4,
 	    bot_vertices, bot_faces, NULL, NULL) < 0)
     {
@@ -1253,6 +1277,20 @@ main(int, char *argv[])
 	return 24;
     }
 
+    // A reversed triangle is permitted only when winding was unspecified.
+    fixture.SetTree(make_leaf("unoriented.bot"));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
+	db_close(dbip);
+	return 1;
+    }
+    for (const char *name : {"misoriented.bot", "crossing.bot"}) {
+	fixture.SetTree(make_leaf(name));
+	if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_INVALID_INPUT)) {
+	    db_close(dbip);
+	    return 1;
+	}
+    }
+
     /* A solid mode flag does not make an open indexed mesh a solid.  Reject
      * malformed source topology as invalid input rather than reporting the
      * inevitable open B-Rep as an indeterminate conversion. */
@@ -1262,6 +1300,14 @@ main(int, char *argv[])
     {
 	db_close(dbip);
 	return 39;
+    }
+
+    fixture.SetTree(make_leaf("volume.cline"));
+    if (!conversion_has_fidelity(&fixture.internal, dbip,
+	    RT_BREP_CONVERSION_FIDELITY_APPROXIMATE, 0.0))
+    {
+	db_close(dbip);
+	return 1;
     }
 
     fixture.SetTree(make_leaf("plate.cline"));
