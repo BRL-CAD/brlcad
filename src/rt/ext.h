@@ -175,6 +175,9 @@ extern int desiredframe;		/* frame to start at */
 extern int finalframe;			/* frame to halt at */
 extern int matflag;			/* read matrix from stdin */
 extern const char *animation_file;
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+extern const char *diagnose_file;
+#endif
 extern int rt_load_animation(struct rt_i *rtip, const char *path);
 extern int orientflag;			/* 1 means orientation has been set */
 extern int pix_end;			/* pixel to end at */

@@ -57,6 +57,18 @@ RT_EXPORT extern double rt_get_timer(struct bu_vls *vp, double *elapsed);
  */
 RT_EXPORT extern double rt_read_timer(char *str, int len);
 
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+struct rt_i;
+
+/** Start collecting CPU tracing diagnostics between renders. Each worker
+ * must have its own resource with a distinct CPU ID. */
+RT_EXPORT extern void rt_diagnose_start(struct rt_i *rtip);
+
+/** Stop collecting between renders and append one JSON line to the buffer. */
+RT_EXPORT extern void rt_diagnose_report(struct rt_i *rtip, struct bu_vls *output,
+	int frame, size_t width, size_t height);
+#endif
+
 /** @} */
 
 __END_DECLS

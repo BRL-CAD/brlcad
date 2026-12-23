@@ -34,18 +34,18 @@ make_region(struct rt_wdb *wdbp, const char *region_name, const char *solid_name
 
 
 static int
-make_group(struct rt_wdb *wdbp, const char *group_name, const char *first_region, const char *second_region)
+make_pair(struct rt_wdb *wdbp, const char *name, const char *first, const char *second, int second_op, int is_region)
 {
     struct wmember members;
 
     BU_LIST_INIT(&members.l);
-    if (!mk_addmember(first_region, &members.l, NULL, WMOP_UNION) ||
-	!mk_addmember(second_region, &members.l, NULL, WMOP_UNION)) {
+    if (!mk_addmember(first, &members.l, NULL, WMOP_UNION) ||
+	!mk_addmember(second, &members.l, NULL, second_op)) {
 	mk_freemembers(&members.l);
 	return 1;
     }
 
-    return mk_lcomb(wdbp, group_name, &members, 0, NULL, NULL, NULL, 0);
+    return mk_lcomb(wdbp, name, &members, is_region, NULL, NULL, NULL, 0);
 }
 
 
@@ -54,6 +54,7 @@ main(int argc, char **argv)
 {
     const fastf_t sphere_radius = 50.0;
     const fastf_t cube_half_width = 50.0;
+    const fastf_t cavity_radius = 30.0;
     const fastf_t occluded_sphere_offset = 60.0;
     struct rt_wdb *wdbp;
     point_t center = VINIT_ZERO;
@@ -82,6 +83,8 @@ main(int argc, char **argv)
     VSETALL(maximum, cube_half_width);
     failed |= mk_rpp(wdbp, "cube.s", minimum, maximum);
     failed |= make_region(wdbp, "cube.r", "cube.s");
+    failed |= mk_sph(wdbp, "cut\"out.s", center, cavity_radius);
+    failed |= make_pair(wdbp, "shell.r", "cube.s", "cut\"out.s", WMOP_SUBTRACT, 1);
 
     VSET(center, occluded_sphere_offset, 0.0, 0.0);
     failed |= mk_sph(wdbp, "front.s", center, sphere_radius);
@@ -90,7 +93,7 @@ main(int argc, char **argv)
     VSET(center, -occluded_sphere_offset, 0.0, 0.0);
     failed |= mk_sph(wdbp, "back.s", center, sphere_radius);
     failed |= make_region(wdbp, "back.r", "back.s");
-    failed |= make_group(wdbp, "occluded.g", "front.r", "back.r");
+    failed |= make_pair(wdbp, "occluded.g", "front.r", "back.r", WMOP_UNION, 0);
 
     wdb_close(wdbp);
     if (failed)

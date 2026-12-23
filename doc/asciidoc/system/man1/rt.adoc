@@ -226,6 +226,36 @@ Read one `anim` record per line and apply those database animations before
 loading geometry. This can be used with the usual database and object
 arguments for a single render.
 
+*--diagnose* _file_::
+Write CPU tracing diagnostics to a new file, with one JSON object per rendered
+frame. This complements the heat graph: instead of showing where the image is
+slow, it separates spatial traversal, primitive intersections (also grouped by
+type), interval weaving, and Boolean finalization. First-hit eligibility
+checks, including the number that defer a decision, and Boolean tree evaluation
+are reported separately but are included in the finalization time.
++
+The `regions` array ranks prepared regions by sampled Boolean evaluation
+time and includes exact evaluation and rejection counts. It does not count
+regions accepted through the all-union fast path or distinguish individual
+subtrees inside a region. Sampled evaluation work includes tree nodes and
+leaves visited, leaves rejected by the membership filter, exact segment
+comparisons, and successful leaf matches. The `weave` section counts calls
+with no input and ranks prepared solids by sampled visits to existing partitions. It also
+counts incoming segments and splits of existing partitions on sampled rays.
+The solid path is the path retained during preparation (or the primitive name
+when no path is retained). The associated regions may share a prepared solid;
+they are not separate charges for its weave work.
++
+Call counts cover all traced rays, including secondary rays. Timings are
+elapsed nanoseconds, summed across workers for approximately one ray in 64 per
+worker. Use them to compare phases of the same workload, not as a substitute
+for an uninstrumented frame time. They do not measure model preparation or
+shading. The report also records slow sampled rays with pixel, recursion level,
+origin in model millimeters, and direction; their times sum the measured
+top-level phases. This option requires a build configured with
+`-DBRLCAD_ENABLE_RT_DIAGNOSTICS=ON`. Default builds omit the instrumentation.
+Diagnostics are unavailable with OpenCL.
+
 *-N #*, *--nmg-debug #*::
 sets the NMG_debug flags to the given hexadecimalbit vector. See h/nmg.h for the bit definitions.
 

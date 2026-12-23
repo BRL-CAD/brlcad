@@ -138,6 +138,9 @@ int curframe = 0;                       /* current frame number,
 					 * also shared with view.c */
 char *outputfile = (char *)NULL;        /* name of base of output file */
 const char *animation_file = NULL;
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+const char *diagnose_file = NULL;
+#endif
 int benchmark = 0;                      /* No random numbers:  benchmark */
 
 int sub_grid_mode = 0;                  /* mode to raytrace a rectangular portion of view */
@@ -979,6 +982,10 @@ static struct bu_opt_desc opt_defs[] = {
      "Read model2view matrix (+ animation script) from stdin"},
     {"", "animation-file", "file", bu_opt_str, &animation_file,
      "Apply database animation records before loading geometry"},
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    {"", "diagnose", "file", bu_opt_str, &diagnose_file,
+     "Write CPU raytracing diagnostics as JSON lines to a new file"},
+#endif
 
     /* --- Grid / cells -------------------------------------------------- */
     {"g",  "cell-width",      "mm",      rt_opt_cell_width,    NULL,

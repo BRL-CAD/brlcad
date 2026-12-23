@@ -527,6 +527,18 @@ rt_plot_cell(const union cutter *cutp, const struct rt_shootray_status *ssp, str
 }
 
 
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+static inline const union cutter *
+rt_diag_advance_to_next_cell(struct rt_shootray_status *status, struct rt_diag_ray *diag)
+{
+    const int64_t start = rt_diag_tick(diag);
+    const union cutter *cell = rt_advance_to_next_cell(status);
+    if (diag)
+	_rt_diag_record(diag, RT_DIAG_TRAVERSE, start, RT_DIAG_NO_PRIMITIVE);
+    return cell;
+}
+#endif
+
 _BU_ATTR_FLATTEN int
 rt_shootray(register struct application *ap)
 {
@@ -547,6 +559,10 @@ rt_shootray(register struct application *ap)
     const int debug_shoot = RT_G_DEBUG & RT_DEBUG_SHOOT;
     int rtcmp_capture = 0;
     void *rtcmp_state = NULL;
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    struct rt_diag_ray diagnostics;
+    struct rt_diag_ray *diag = NULL;
+#endif
     fastf_t pending_hit = 0; /* dist of closest odd hit pending */
 
     RT_AP_CHECK(ap);
@@ -712,6 +728,14 @@ rt_shootray(register struct application *ap)
     }
     VMOVE(ap->a_inv_dir, ss.inv_dir);
 
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (rtip->i->diagnostics) {
+	_rt_diag_ray_begin(&diagnostics, ap);
+	if (diagnostics.worker)
+	    diag = &diagnostics;
+    }
+#endif
+
     /*
      * If ray does not enter the model RPP, skip on.  If ray ends
      * exactly at the model RPP, trace it.
@@ -794,7 +818,11 @@ rt_shootray(register struct application *ap)
      * always stay within the model RPP, or the space partitioning tree
      * will pick wrong boxes & miss them.
      */
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    while ((cutp = rt_diag_advance_to_next_cell(&ss, diag)) != CUTTER_NULL) {
+#else
     while ((cutp = rt_advance_to_next_cell(&ss)) != CUTTER_NULL) {
+#endif
     start_cell:
 	if (debug_shoot) {
 	    bu_log("BOX #%d interval is %g..%g\n", ss.box_num, ss.box_start, ss.box_end);
@@ -846,7 +874,14 @@ rt_shootray(register struct application *ap)
 
 		ret = -1;
 		if (stp->st_meth->ft_shot) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    const int64_t shot_start = rt_diag_tick(diag);
+#endif
 		    ret = stp->st_meth->ft_shot(stp, &ss.newray, ap, &new_segs);
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    if (diag)
+			_rt_diag_record(diag, RT_DIAG_SHOT, shot_start, stp->st_id);
+#endif
 		}
 		if (ret <= 0) {
 		    resp->re_shot_miss++;
@@ -1002,6 +1037,10 @@ hitit:
      * Processing of this ray is complete.
      */
 out:
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (diag)
+	_rt_diag_ray_end(diag, ap);
+#endif
     /* Return dynamic resources to their freelists.  */
     BU_CK_BITV(solidbits);
     BU_LIST_APPEND(&resp->re_solid_bitv, &solidbits->l);

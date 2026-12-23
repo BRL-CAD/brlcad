@@ -65,6 +65,66 @@
 
 __BEGIN_DECLS
 
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+enum rt_diag_phase {
+    RT_DIAG_TRAVERSE,
+    RT_DIAG_SHOT,
+    RT_DIAG_WEAVE,
+    RT_DIAG_FINAL,
+    RT_DIAG_READY,
+    RT_DIAG_EVAL,
+    RT_DIAG_PHASE_COUNT
+};
+
+enum { RT_DIAG_NO_PRIMITIVE = -1 };
+
+struct rt_diag_worker;
+struct rt_diag_ray {
+    struct rt_diag_worker *worker;
+    struct rt_diag_ray *parent;
+    const struct application *application;
+    int sampled;
+    uint64_t measured_ns;
+    point_t origin;
+    vect_t direction;
+};
+
+struct rt_diag_session;
+
+struct rt_diag_weave_work {
+    uint64_t segments;
+    uint64_t partition_visits;
+    uint64_t partition_splits;
+};
+
+struct rt_diag_eval_work {
+    uint64_t nodes;
+    uint64_t leaves;
+    uint64_t filter_rejects;
+    uint64_t segment_tests;
+    uint64_t leaf_hits;
+};
+
+void _rt_diag_destroy(struct rt_diag_session *session);
+void _rt_diag_ray_begin(struct rt_diag_ray *ray, const struct application *ap);
+void _rt_diag_ray_end(struct rt_diag_ray *ray, const struct application *ap);
+struct rt_diag_ray *_rt_diag_current(const struct application *ap);
+int64_t _rt_diag_clock(void);
+void _rt_diag_record(struct rt_diag_ray *ray, enum rt_diag_phase phase,
+	int64_t start, int primitive_id);
+void _rt_diag_eval(struct rt_diag_ray *ray, int64_t start, const struct region *regp,
+	int rejected, const struct rt_diag_eval_work *work);
+void _rt_diag_weave(struct rt_diag_ray *ray, int64_t start, int empty);
+struct rt_diag_weave_work *_rt_diag_weave_segment(struct rt_diag_ray *ray, const struct soltab *stp);
+void _rt_diag_deferred(struct rt_diag_ray *ray);
+
+static inline int64_t
+rt_diag_tick(const struct rt_diag_ray *ray)
+{
+    return (ray && ray->sampled) ? _rt_diag_clock() : 0;
+}
+#endif
+
 /* The packet's active-ray mask is a uint64_t. */
 #define RT_BOT_VSHOT_PACKET 64
 
@@ -155,6 +215,9 @@ void db_timestamp_cache_destroy(struct db_i_internal *i);
  * ever touch this struct directly.
  */
 struct rt_i_internal {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    struct rt_diag_session *diagnostics;
+#endif
     /* Space-partitioning / BSP internals */
     union cutter        rti_inf_box;            /**< @brief  List of infinite solids */
     union cutter        rti_CutHead;    	/**< @brief  Head of cut tree */

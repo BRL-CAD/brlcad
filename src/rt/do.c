@@ -29,6 +29,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+#include <errno.h>
+#endif
 #include <math.h>
 
 #ifdef HAVE_SYS_TYPES_H
@@ -693,13 +696,17 @@ int cm_ae(const int argc, const char **argv)
 int cm_opt(const int argc, const char **argv)
 {
     int old_bu_optind=bu_optind;	/* need to restore this value after calling get_args() */
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    const char *saved_diagnose_file = diagnose_file;
+#endif
 
-    if (get_args(argc, argv) <= 0) {
-	bu_optind = old_bu_optind;
-	return -1;
-    }
+    const int parsed = get_args(argc, argv);
     bu_optind = old_bu_optind;
-    return 0;
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (diagnose_file != saved_diagnose_file)
+	bu_exit(EXIT_FAILURE, "rt: --diagnose must be specified on the command line\n");
+#endif
+    return parsed <= 0 ? -1 : 0;
 }
 
 
@@ -996,6 +1003,10 @@ validate_raytrace(struct rt_i *rtip)
 }
 
 
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+static FILE *diagnose_stream;
+#endif
+
 /**
  * Do all the actual work to run a frame.
  *
@@ -1012,6 +1023,11 @@ do_frame(int framenumber)
     double wallclock = 0.0;		/* # seconds of wall clock time */
     vect_t work, temp;
     quat_t quat;
+
+#if defined(BRLCAD_ENABLE_RT_DIAGNOSTICS) && defined(USE_OPENCL)
+    if (diagnose_file && opencl_mode)
+	bu_exit(EXIT_FAILURE, "rt: --diagnose requires CPU rendering\n");
+#endif
 
     if (rt_verbosity & VERBOSE_FRAMENUMBER)
 	bu_log("\n...................Frame %5d...................\n",
@@ -1150,6 +1166,11 @@ do_frame(int framenumber)
 	} else {
 	    snprintf(framename, 256, "%s.%d", outputfile, framenumber);
 	}
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	if (diagnose_file && (BU_STR_EQUAL(framename, diagnose_file) ||
+		bu_file_same(framename, diagnose_file)))
+	    bu_exit(EXIT_FAILURE, "rt: diagnostic report and frame output must be different files\n");
+#endif
 
 	/* Raw view output is not RGB data and cannot use the RGB restart
 	 * buffer. */
@@ -1280,6 +1301,17 @@ do_frame(int framenumber)
      * Compute the image
      * It may prove desirable to do this in chunks
      */
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (diagnose_file) {
+	if (!diagnose_stream) {
+	    diagnose_stream = fopen(diagnose_file, "wbx");
+	    if (!diagnose_stream)
+		bu_exit(EXIT_FAILURE, "rt: cannot create diagnostic report '%s': %s\n",
+			diagnose_file, strerror(errno));
+	}
+	rt_diagnose_start(rtip);
+    }
+#endif
     rt_prep_timer();
 
 #ifdef USE_OPENCL
@@ -1317,6 +1349,19 @@ do_frame(int framenumber)
 	pix_end = (int)(height*width - 1);
     }
     utime = rt_get_timer(&times, &wallclock);
+
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (diagnose_file) {
+	struct bu_vls report = BU_VLS_INIT_ZERO;
+	rt_diagnose_report(rtip, &report, framenumber, width, height);
+	const size_t length = bu_vls_strlen(&report);
+	if (fwrite(bu_vls_addr(&report), 1, length, diagnose_stream) != length ||
+	    fflush(diagnose_stream) != 0)
+	    bu_exit(EXIT_FAILURE, "rt: cannot write diagnostic report '%s': %s\n",
+		    diagnose_file, strerror(errno));
+	bu_vls_free(&report);
+    }
+#endif
 
     /*
      * End of application.  Done outside of timing section.

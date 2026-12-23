@@ -63,7 +63,11 @@
  * number of times, or hitting an NMG wire edge or NMG lone vertex.
  */
 static void
-bool_weave0seg(struct seg *segp, struct partition *PartHdp, struct application *ap)
+bool_weave0seg(struct seg *segp, struct partition *PartHdp, struct application *ap
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	, struct rt_diag_weave_work *work
+#endif
+)
 {
     register struct partition *pp;
     struct resource *res = ap->a_resource;
@@ -111,6 +115,10 @@ bool_weave0seg(struct seg *segp, struct partition *PartHdp, struct application *
      * hits.
      */
     for (pp=PartHdp->pt_forw; pp != PartHdp; pp=pp->pt_forw) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	if (work)
+	    ++work->partition_visits;
+#endif
 	if (NEAR_EQUAL(segp->seg_in.hit_dist, pp->pt_inhit->hit_dist, tol_dist) ||
 	    NEAR_EQUAL(segp->seg_out.hit_dist, pp->pt_inhit->hit_dist, tol_dist)
 	    ) {
@@ -153,6 +161,11 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
     register struct partition *pp;
     struct resource *res = ap->a_resource;
     struct rt_i *rtip = ap->a_rt_i;
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    struct rt_diag_ray *diag = (rtip->i && rtip->i->diagnostics) ? _rt_diag_current(ap) : NULL;
+    const int64_t weave_start = rt_diag_tick(diag);
+    const int empty = diag && BU_LIST_IS_EMPTY(&in_hd->l);
+#endif
 
     register fastf_t diff, diff_se;
     register fastf_t tol_dist;
@@ -202,6 +215,10 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
 
 	if (stp && (size_t)stp->st_bit >= rtip->stats.nsolids)
 	    bu_bomb("rt_boolweave: st_bit greater than nsolids");
+
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	struct rt_diag_weave_work *work = diag && diag->sampled ? _rt_diag_weave_segment(diag, stp) : NULL;
+#endif
 
 	BU_LIST_DEQUEUE(&(segp->l));
 	BU_LIST_INSERT(&(out_hd->l), &(segp->l));
@@ -265,6 +282,10 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
 	    lasthit = &segp->seg_in;
 	    /* Just sort in ascending in-dist order */
 	    for (pp=PartHdp->pt_forw; pp != PartHdp; pp=pp->pt_forw) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		if (work)
+		    ++work->partition_visits;
+#endif
 		if (lasthit->hit_dist < pp->pt_inhit->hit_dist) {
 		    break;
 		}
@@ -287,7 +308,11 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
 	    INSERT_PT(newpp, pp);
 	} else if (NEAR_ZERO(diff, tol_dist)) {
 	    /* Check for zero-thickness segment, within tol */
-	    bool_weave0seg(segp, PartHdp, ap);
+	    bool_weave0seg(segp, PartHdp, ap
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    , work
+#endif
+		    );
 	} else if (segp->seg_in.hit_dist >= PartHdp->pt_back->pt_outhit->hit_dist) {
 	    /*
 	     * Segment starts exactly at last partition's end, or
@@ -317,6 +342,10 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
 	    lasthit = &segp->seg_in;
 	    lastflip = 0;
 	    for (pp=PartHdp->pt_forw; pp != PartHdp; pp=pp->pt_forw) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		if (work)
+		    ++work->partition_visits;
+#endif
 
 		if (RT_G_DEBUG&RT_DEBUG_PARTITION) {
 		    bu_log("At start of loop:\n");
@@ -380,6 +409,10 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
 		     *	newpp|pp
 		     */
 		    RT_DUP_PT(rtip, newpp, pp, res);
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    if (work)
+			++work->partition_splits;
+#endif
 		    /* new partition is the span before seg joins partition */
 		    pp->pt_inseg = segp;
 		    pp->pt_inhit = &segp->seg_in;
@@ -541,6 +574,10 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
 		     *	newpp| pp
 		     */
 		    RT_DUP_PT(rtip, newpp, pp, res);
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    if (work)
+			++work->partition_splits;
+#endif
 		    /* new partition contains segment */
 		    bu_ptbl_ins_unique(&newpp->pt_seglist, (long *)segp);
 		    newpp->pt_outseg = segp;
@@ -586,6 +623,10 @@ rt_boolweave(struct seg *out_hd, struct seg *in_hd, struct partition *PartHdp, s
     }
     if (RT_G_DEBUG&RT_DEBUG_PARTITION)
 	bu_log("--------------------Leaving Booleweave\n");
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (diag)
+	_rt_diag_weave(diag, weave_start, empty);
+#endif
 }
 
 
@@ -1274,7 +1315,11 @@ rt_bool_growstack(register struct resource *resp)
  * -1 tree is in error (GUARD)
  */
 static int
-bool_eval(register union tree *treep, struct partition *partp, struct resource *resp, uint64_t solid_filter)
+bool_eval(register union tree *treep, struct partition *partp, struct resource *resp, uint64_t solid_filter
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	, struct rt_diag_eval_work *work
+#endif
+)
 /* Tree to evaluate */
 /* Partition to evaluate */
 /* resource pointer for this CPU */
@@ -1296,6 +1341,10 @@ bool_eval(register union tree *treep, struct partition *partp, struct resource *
     stackend = &(resp->re_boolstack[resp->re_boolslen]);
     *sp++ = TREE_NULL;
 stack:
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (work)
+	++work->nodes;
+#endif
     switch (treep->tr_op) {
 	case OP_NOP:
 	    ret = 0;
@@ -1305,12 +1354,28 @@ stack:
 		register struct soltab *seek_stp = treep->tr_a.tu_stp;
 		register struct seg **segpp;
 
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		if (work)
+		    ++work->leaves;
+#endif
 		if (!(solid_filter & BOOL_FILTER_BIT(seek_stp->st_bit))) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    if (work)
+			++work->filter_rejects;
+#endif
 		    ret = 0;
 		    goto pop;
 		}
 		for (BU_PTBL_FOR(segpp, (struct seg **), &partp->pt_seglist)) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		    if (work)
+			++work->segment_tests;
+#endif
 		    if ((*segpp)->seg_stp == seek_stp) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+			if (work)
+			    ++work->leaf_hits;
+#endif
 			ret = 1;
 			goto pop;
 		    }
@@ -1434,6 +1499,11 @@ rt_boolfinal(struct partition *InputHdp, struct partition *FinalHdp, fastf_t sta
     const char *reason = NULL;
     fastf_t diff;
     uint64_t solid_filter = 0;
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    const struct rt_i_internal *internal = ap->a_rt_i->i;
+    struct rt_diag_ray *diag = (internal && internal->diagnostics) ? _rt_diag_current(ap) : NULL;
+    const int64_t final_start = rt_diag_tick(diag);
+#endif
 
 #define HITS_TODO (hits_needed - hits_avail)
 
@@ -1651,7 +1721,19 @@ rt_boolfinal(struct partition *InputHdp, struct partition *FinalHdp, fastf_t sta
 	     * in every region participating in this partition has
 	     * been intersected, then it is OK to evaluate it now.
 	     */
-	    if (!bool_partition_eligible(regiontable, solidbits, pp)) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	    const int64_t ready_start = rt_diag_tick(diag);
+#endif
+	    const int eligible = bool_partition_eligible(regiontable, solidbits, pp);
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+	    if (diag)
+		_rt_diag_record(diag, RT_DIAG_READY, ready_start, RT_DIAG_NO_PRIMITIVE);
+#endif
+	    if (!eligible) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		if (diag)
+		    _rt_diag_deferred(diag);
+#endif
 		ret = 0;
 		reason = "Partition not yet eligible for evaluation";
 		goto out;
@@ -1681,7 +1763,21 @@ rt_boolfinal(struct partition *InputHdp, struct partition *FinalHdp, fastf_t sta
 		    lastregion = regp;
 		    continue;
 		}
-		if (bool_eval(regp->reg_treetop, pp, ap->a_resource, solid_filter) == BOOL_FALSE) {
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		struct rt_diag_eval_work sampled_work = {0};
+		struct rt_diag_eval_work *work = diag && diag->sampled ? &sampled_work : NULL;
+		const int64_t eval_start = rt_diag_tick(diag);
+#endif
+		const int result = bool_eval(regp->reg_treetop, pp, ap->a_resource, solid_filter
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+			, work
+#endif
+			);
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+		if (diag)
+		    _rt_diag_eval(diag, eval_start, regp, result == BOOL_FALSE, work);
+#endif
+		if (result == BOOL_FALSE) {
 		    if (RT_G_DEBUG&RT_DEBUG_PARTITION)
 			bu_log("BOOL_FALSE\n");
 		    /* Null out non-claiming region's pointer */
@@ -1837,6 +1933,10 @@ out:
 	rt_pr_partitions(ap->a_rt_i, InputHdp, "rt_boolfinal: Input/pending partition list at return:");
 	bu_log("rt_boolfinal() ret=%d, %s\n", ret, reason);
     }
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    if (diag)
+	_rt_diag_record(diag, RT_DIAG_FINAL, final_start, RT_DIAG_NO_PRIMITIVE);
+#endif
     return ret;
 }
 

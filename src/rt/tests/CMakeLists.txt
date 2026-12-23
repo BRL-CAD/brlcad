@@ -162,10 +162,24 @@ brlcad_add_test(
     -P "${CMAKE_CURRENT_SOURCE_DIR}/test_rt_command_view.cmake"
 )
 
+if(BRLCAD_ENABLE_RT_DIAGNOSTICS)
+  brlcad_add_test(
+    NAME rt_diagnose
+    COMMAND
+      "${CMAKE_COMMAND}"
+      "-DRT=$<TARGET_FILE:rt>"
+      "-DDB_GENERATOR=$<TARGET_FILE:test_rtarea_db>"
+      "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/test_rt_diagnose.cmake"
+  )
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/rt-diagnose.g")
+endif()
+
 # Housekeeping
 cmakefiles(
   CMakeLists.txt
   test_rt_command_view.cmake
+  test_rt_diagnose.cmake
   test_rt_disk_framebuffer_size.cmake
   test_rt_unbuffered_background.cmake
   test_rtarea_analytic.cmake

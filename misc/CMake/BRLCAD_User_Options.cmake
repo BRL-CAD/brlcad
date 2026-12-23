@@ -297,6 +297,12 @@ if(NOT BRLCAD_ENABLE_GCT)
   config_h_append(BRLCAD "#define BRLCAD_DISABLE_GCT 1\n")
 endif(NOT BRLCAD_ENABLE_GCT)
 
+option(BRLCAD_ENABLE_RT_DIAGNOSTICS "Build CPU raytracing instrumentation and the rt --diagnose option" OFF)
+mark_as_advanced(BRLCAD_ENABLE_RT_DIAGNOSTICS)
+if(BRLCAD_ENABLE_RT_DIAGNOSTICS)
+  config_h_append(BRLCAD "#define BRLCAD_ENABLE_RT_DIAGNOSTICS 1\n")
+endif()
+
 # Enable features requiring OpenCL
 option(BRLCAD_ENABLE_OPENCL "Enable features requiring OpenCL" OFF)
 mark_as_advanced(BRLCAD_ENABLE_OPENCL)

@@ -102,6 +102,9 @@ rt_i_internal_destroy(struct rt_i_internal *i)
 	return;
 
     bu_ptbl_free(&i->delete_regs);
+#ifdef BRLCAD_ENABLE_RT_DIAGNOSTICS
+    _rt_diag_destroy(i->diagnostics);
+#endif
 
     BU_PUT(i, struct rt_i_internal);
 }
