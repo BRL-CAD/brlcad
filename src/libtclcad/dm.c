@@ -2633,7 +2633,6 @@ dmo_open_tcl(ClientData UNUSED(clientData), Tcl_Interp *interp, int argc, char *
     struct dm *dmp;
     struct bu_vls vls = BU_VLS_INIT_ZERO;
     int name_index = 1;
-    const char *type = NULL;
     Tcl_Obj *obj;
 
     obj = Tcl_GetObjResult(interp);
@@ -2666,25 +2665,11 @@ dmo_open_tcl(ClientData UNUSED(clientData), Tcl_Interp *interp, int argc, char *
 	}
     }
 
-    /* find display manager type */
-    if (argv[2][0] == 'X' || argv[2][0] == 'x')
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "tk"))
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "ogl"))
-	type = argv[2];
-
-    if (BU_STR_EQUAL(argv[2], "wgl"))
-	type = argv[2];
-
-    if (!type) {
-	Tcl_AppendStringsToObj(obj,
-			       "Unsupported display manager type - ",
-			       argv[2], "\n",
-			       "The supported types are: X, ogl, wgl, and nu",
-			       (char *)NULL);
+    if (!tclcad_dm_type_supported(argv[2])) {
+	bu_vls_printf(&vls, "Unsupported display manager type - %s\nThe available types are:", argv[2]);
+	dm_list_types(&vls, " ");
+	Tcl_AppendStringsToObj(obj, bu_vls_cstr(&vls), (char *)NULL);
+	bu_vls_free(&vls);
 	Tcl_SetObjResult(interp, obj);
 	return BRLCAD_ERROR;
     }
@@ -2715,7 +2700,7 @@ dmo_open_tcl(ClientData UNUSED(clientData), Tcl_Interp *interp, int argc, char *
 	    av[i+newargs] = argv[i];
 	av[i+newargs] = (const char *)NULL;
 
-	if ((dmp = dm_open(NULL, (void *)interp, type, ac, av)) == DM_NULL) {
+	if ((dmp = dm_open(NULL, (void *)interp, argv[2], ac, av)) == DM_NULL) {
 	    if (Tcl_IsShared(obj))
 		obj = Tcl_DuplicateObj(obj);
 
@@ -2877,6 +2862,17 @@ Dm_Init(Tcl_Interp *interp)
 
     return TCL_OK;
 }
+
+/* Views are embedded in Tk widgets, so besides the null display manager only
+ * the ones drawing in Tk windows will do. */
+int
+tclcad_dm_type_supported(const char *type)
+{
+    if (BU_STR_EQUIV(type, "nu") || BU_STR_EQUIV(type, "null"))
+	return 1;
+    return BU_STR_EQUIV(dm_graphics_system(type), "Tk") && dm_valid_type(type, NULL) == 1;
+}
+
 
 /**
  * @brief
