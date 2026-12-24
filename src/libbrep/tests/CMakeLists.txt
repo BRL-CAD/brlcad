@@ -2727,22 +2727,27 @@ endforeach()
 
 # The inner ellipse touches the cylinder at both poles. The end
 # plane still cuts it and leaves two crescents 0.00708 mm wide.
-# Check a ray through each mirrored cap and controls on both sides
+# Probe both crescents on each cap and check controls on both sides
 # of the change from point contact to a pair of closed sections.
 add_brep_boolean_fixture(brep_boolean_ellipsoid_contact)
 foreach(side upper lower)
   if(side STREQUAL "upper")
     set(cap_y 1518.996)
+    set(opposite_y 481.004)
   else()
     set(cap_y -1518.996)
+    set(opposite_y -481.004)
   endif()
   add_brep_boolean_success_case(
     brep_boolean_ellipsoid_contact_${side} brep_boolean_ellipsoid_contact ${side}.r
-    --require-faces 5 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
+    --require-material-match --require-trim-closure --check-trim-loops
+    --require-distinct-corners --require-connected-fans --ray-tolerance 0.000005
     --require-interval 10000,${cap_y},1910,1,0,0,640,1680
+    --require-interval 10000,${opposite_y},1910,1,0,0,640,1680
   )
 endforeach()
 unset(cap_y)
+unset(opposite_y)
 add_brep_boolean_success_case(
   brep_boolean_ellipsoid_contact_clear brep_boolean_ellipsoid_contact clear.r
   --require-faces 1 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
