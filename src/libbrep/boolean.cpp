@@ -33920,6 +33920,45 @@ replace_partial_coplanar_union_faces(
 }
 
 
+// A contact can end tangent to the rim of a hole. Re-intersecting
+// the two loops at that point can erase the rim or pinch the new
+// outline. Use chords of the contact as candidate separators and
+// require the complete curves to stay in opposite half-spaces.
+static bool
+coplanar_cut_avoids_holes(const TrimmedFace &source, const ON_SimpleArray<ON_Curve *> &cut)
+{
+    const double roundoff = boolean_coordinate_roundoff_tolerance(source.m_face->BoundingBox());
+    AffinePlanarSurface map;
+    ON_Plane cap;
+    if (!affine_planar_surface_mapping(source.m_face->SurfaceOf(), map, roundoff) ||
+	!source.m_face->IsPlanar(&cap, roundoff))
+	return false;
+
+    std::vector<const ON_SimpleArray<ON_Curve *> *> pending;
+    for (const auto &hole : source.m_innerloop)
+	pending.push_back(&hole);
+    // Share one subdivision budget across all candidate separators.
+    size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+    for (int i = 0; i < cut.Count() && remaining && !pending.empty(); ++i) {
+	const auto a = map.PointAt(ON_2dPoint(cut[i]->PointAtStart()));
+	const auto b = map.PointAt(ON_2dPoint(cut[i]->PointAtEnd()));
+	if (a.DistanceTo(b) <= roundoff)
+	    continue;
+	const ON_Plane wall(a, ON_CrossProduct(cap.Normal(), b - a));
+	if (!wall.IsValid())
+	    continue;
+	const int side = boolean_rim_halfspace(cut, map, wall, roundoff, remaining);
+	if (!side)
+	    continue;
+	const auto separated = [&](const auto *hole) {
+	    return remaining && boolean_rim_halfspace(*hole, map, wall, roundoff, remaining) == -side;
+	};
+	pending.erase(std::remove_if(pending.begin(), pending.end(), separated), pending.end());
+    }
+    return pending.empty();
+}
+
+
 static bool
 append_coplanar_difference(
     ON_SimpleArray<TrimmedFace *> &result,
@@ -33946,7 +33985,17 @@ append_coplanar_difference(
     LoopBooleanResult difference = loop_boolean(source.m_outerloop,
 	mapped.curves, BOOLEAN_DIFF, boolean_loop_tolerance_for_surface(
 	    surface, source.m_outerloop, mapped.curves));
-    append_faces_from_loops(result, &source, difference);
+    // One surviving outline still owns every hole outside the cut.
+    if (mode == BooleanPlanarClip::Region && !source.m_innerloop.empty() && peer.m_innerloop.empty() &&
+	difference.outerloops.size() == 1 && difference.innerloops.empty() &&
+	coplanar_cut_avoids_holes(source, mapped.curves)) {
+	TrimmedFace *piece = source.Duplicate();
+	free_boolean_loop(piece->m_outerloop);
+	piece->m_outerloop = difference.outerloops.front();
+	result.Append(piece);
+    } else {
+	append_faces_from_loops(result, &source, difference);
+    }
     // A peer hole is outside the peer's material. Keep the source
     // inside it as well as the source outside the peer's outer loop.
     if (mode == BooleanPlanarClip::Region) {
@@ -34059,11 +34108,12 @@ coplanar_rim_crosses_piece(
 
 static bool
 clip_coplanar_pieces(BooleanFaceList &remainder,
-    const ON_SimpleArray<TrimmedFace *> &pieces, const TrimmedFace &peer)
+    const ON_SimpleArray<TrimmedFace *> &pieces, const TrimmedFace &peer,
+    BooleanPlanarClip mode = BooleanPlanarClip::FilledOutline)
 {
     for (int i = 0; i < pieces.Count(); ++i) {
 	if (!pieces[i] || !pieces[i]->m_face ||
-	    !append_coplanar_difference(remainder.faces, *pieces[i], peer))
+	    !append_coplanar_difference(remainder.faces, *pieces[i], peer, mode))
 	    return false;
     }
     return true;
@@ -34246,8 +34296,7 @@ replace_partial_coplanar_difference_pair(
     const TrimmedFace *first = original_faces[a];
     const TrimmedFace *second = original_faces[b];
     const bool subtract = operation == BOOLEAN_DIFF;
-    if (!first->m_innerloop.empty() || !second->m_innerloop.empty() ||
-	!coplanar_faces_have_expected_orientation(*first, *second, subtract))
+    if (!coplanar_faces_have_expected_orientation(*first, *second, subtract))
 	return false;
 
     // A split cutter can extend into the solid beyond the shared patch
@@ -34261,7 +34310,17 @@ replace_partial_coplanar_difference_pair(
 	!planar_surfaces_are_coplanar(first->m_face->SurfaceOf(),
 	    second->m_face->SurfaceOf(), roundoff))
 	return false;
-    if (!unique_pair && !both_split) {
+    // Separate attachments can each cover part of one perforated
+    // cap. Clip against the full region on both sides so material
+    // in a hole survives and later attachments see the remaining
+    // cap. A network of overlapping peers needs a common partition.
+    const bool perforated = !first->m_innerloop.empty() || !second->m_innerloop.empty();
+    if (perforated && (subtract || pair.m_projected_contact ||
+	(peers[a] != 1 && peers[b] != 1)))
+	return false;
+
+    const bool partial = !perforated && !unique_pair && !both_split;
+    if (partial) {
 	const int side = trimmed_faces[a].Count() > 1 ? a : b;
 	const int peer = side == a ? b : a;
 	if (clip_coplanar_rim_contact(trimmed_faces, side, peer, peers[peer] == 1))
@@ -34273,7 +34332,7 @@ replace_partial_coplanar_difference_pair(
 	    trimmed_faces[peer].Count() != 1 || peers[peer] != 1)
 	    return false;
     }
-    if (both_split &&
+    if (!perforated && both_split &&
 	!coplanar_rim_crosses_piece(trimmed_faces[a], trimmed_faces[b], roundoff) &&
 	!coplanar_rim_crosses_piece(trimmed_faces[b], trimmed_faces[a], roundoff))
 	return false;
@@ -34296,16 +34355,16 @@ replace_partial_coplanar_difference_pair(
 	// A second cut uses an affine change of parameters. Even a planar
 	// bilinear patch can shift a shallow crossing along an existing
 	// section. Keep both partitions for classification in that case.
-	if (trimmed_faces[a].Count() > 1 || trimmed_faces[b].Count() > 1) {
-	    if (!boolean_affine_caps(*first, *second, roundoff))
-		return false;
-	}
+	if ((perforated || trimmed_faces[a].Count() > 1 || trimmed_faces[b].Count() > 1) &&
+	    !boolean_affine_caps(*first, *second, roundoff))
+	    return false;
+	const auto mode = perforated ? BooleanPlanarClip::Region : BooleanPlanarClip::FilledOutline;
 	for (int side = 0; side < 2; ++side) {
 	    const auto &pieces = trimmed_faces[pair.m_face_index[side]];
 	    const TrimmedFace *peer = original_faces[pair.m_face_index[1 - side]];
-	    if (!clip_coplanar_pieces(replacement[side], pieces, *peer))
+	    if (!clip_coplanar_pieces(replacement[side], pieces, *peer, mode))
 		return false;
-	    if (!unique_pair && !both_split && pieces.Count() == 1 && replacement[side].faces.Count())
+	    if (partial && pieces.Count() == 1 && replacement[side].faces.Count())
 		return false;
 	}
     }

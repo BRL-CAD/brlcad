@@ -1998,6 +1998,34 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# Each half-round rib reaches the hole in the flange at a tangent.
+# At radius 3 the taper is 1/3 mm thick. The pin extends 1 mm.
+add_brep_boolean_fixture(brep_boolean_bearing_ribs)
+foreach(joint single both reverse)
+  if(joint STREQUAL "single")
+    set(rib_faces 10)
+  else()
+    set(rib_faces 14)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_bearing_ribs_${joint} brep_boolean_bearing_ribs ${joint}.r
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-faces ${rib_faces} --require-material-match --ray-tolerance 0.000005
+    --require-interval 3,-2,0,0,1,0,1.6666666667,7
+    --require-interval 1,-2,0.125,0,1,0,1,7
+  )
+endforeach()
+unset(rib_faces)
+
+# A lug extending through the inner rim must reopen the hole.
+add_brep_boolean_success_case(
+  brep_boolean_bearing_ribs_crossing brep_boolean_bearing_ribs crossing.r
+  --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-faces 11 --require-material-match --ray-tolerance 0.000005
+  --require-interval 1.5,-2,0,0,1,0,1,2
+  --require-interval 3,-2,0,0,1,0,1,7
+)
+
 # The bead splits the rim at a different seam from the shaft.
 # Probe half a millimeter below the rim through the three spans.
 add_brep_boolean_fixture(brep_boolean_beaded_rim)
@@ -4093,6 +4121,12 @@ endfunction()
 add_exact_corpus_test(cube cloud.r.bak bounded_halfspace 3 16384
   --ray-tolerance 0.000005 --require-trim-closure)
 
+# Five adjacent spokes leave the central hole tangent to their
+# ends. Retain its rim while clipping the hub around the bosses.
+add_exact_corpus_test(pinewood wheel3.r hub_contacts 45 65536 TIMEOUT 150
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
 # The tilted pipe cap cuts a spheroid around one pole. The probe
 # crosses a short material span between the annulus and the cavity.
 add_exact_corpus_test(traffic_light overlight_base.r polar_section 8 65536 TIMEOUT 90
@@ -6017,6 +6051,7 @@ cmakefiles(
   brep_boolean_strip_tip.asc
   brep_boolean_strip_winding.asc
   brep_boolean_windshield.asc
+  brep_boolean_bearing_ribs.asc
   brep_boolean_beaded_rim.asc
   brep_boolean_annular_rim_knot.asc
   brep_boolean_clip_return.asc

@@ -677,12 +677,13 @@ static const size_t BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS = 65536;
 // interior if the entire rim stays on one side. Only points on the
 // curve establish that side. A straddling control hull is inconclusive
 // near a tangency, so subdivide it before giving up.
-inline bool
-boolean_curved_rim_in_halfspace(const ON_SimpleArray<ON_Curve *> &rim,
-    const AffinePlanarSurface &map, const ON_Plane &plane, double roundoff)
+// Return the side of the plane, or zero without a certificate.
+inline int
+boolean_rim_halfspace(const ON_SimpleArray<ON_Curve *> &rim,
+    const AffinePlanarSurface &map, const ON_Plane &plane, double roundoff,
+    size_t &remaining, bool curved_only = false)
 {
     int side = 0;
-    size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
     const auto confined = [&](const auto &self, const ON_BezierCurve &arc, unsigned depth) -> bool {
 	if (!remaining)
 	    return false;
@@ -720,10 +721,19 @@ boolean_curved_rim_in_halfspace(const ON_SimpleArray<ON_Curve *> &rim,
 	    !for_each_boolean_bezier_span(curve, [&](const ON_BezierCurve &span) {
 		return confined(confined, span, 0);
 	    }))
-	    return false;
+	    return 0;
 	curved = curved || curve.Degree() > 1;
     }
-    return curved && side != 0;
+    return curved_only && !curved ? 0 : side;
+}
+
+
+inline bool
+boolean_curved_rim_in_halfspace(const ON_SimpleArray<ON_Curve *> &rim,
+    const AffinePlanarSurface &map, const ON_Plane &plane, double roundoff)
+{
+    size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+    return boolean_rim_halfspace(rim, map, plane, roundoff, remaining, true) != 0;
 }
 
 
