@@ -1125,8 +1125,8 @@ record_tree_failure(BooleanConversionState &state,
 
 // Repartitioning a pair of planes can change the parameterization
 // used by a later curved cut. Only look through named combinations
-// when choosing the strategy for the whole expression. Local rewrites
-// still require primitive leaves in the expression they inspect.
+// for whole-expression planning or an explicit regrouping on failure.
+// Local simplifications still require primitive leaves.
 using PolyhedralCombinations = std::map<const directory *, bool>;
 
 
@@ -3669,6 +3669,73 @@ bounds_overlap_in_volume(const ON_BoundingBox &b, const ON_BoundingBox &c)
 }
 
 
+// Joining curved members first can split a wall where another member
+// meets it flush. Several short sections then compete for the same
+// edge. On a missing mate, try assembling the largest planar body and
+// its flush members first. Bounds only suggest an association. Every
+// operand still goes through the ordinary Boolean evaluation.
+static const union tree *
+supported_union(const std::vector<const union tree *> &terms,
+    const struct db_i *dbip, const bn_tol *tol, std::list<union tree> &path)
+{
+    struct Part {
+	const union tree *member;
+	ON_BoundingBox box;
+    };
+    PolyhedralCombinations combinations;
+    std::set<const struct directory *> active;
+    std::vector<Part> planar;
+    std::vector<const union tree *> curved;
+    for (const auto *term : terms) {
+	if (!polyhedral_expression(term, dbip, &combinations)) {
+	    curved.push_back(term);
+	    continue;
+	}
+	ON_BoundingBox box;
+	if (loose_subtree_bounds(box, term, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
+	    return nullptr;
+	planar.push_back({term, box});
+    }
+    if (curved.empty() || planar.size() < 2)
+	return nullptr;
+
+    const auto base = std::max_element(planar.begin(), planar.end(), [](const Part &a, const Part &b) {
+	return a.box.Volume() < b.box.Volume();
+    });
+    const auto flush = [&](const ON_BoundingBox &box) {
+	if (!bounds_overlap_in_volume(box, base->box))
+	    return false;
+	for (int axis = X; axis <= Z; ++axis) {
+	    if (EQUAL(box.m_min[axis], base->box.m_min[axis]) ||
+		EQUAL(box.m_max[axis], base->box.m_max[axis]))
+		return true;
+	}
+	return false;
+    };
+    std::vector<const union tree *> aligned, attachments;
+    for (auto part = planar.begin(); part != planar.end(); ++part) {
+	if (part != base)
+	    (flush(part->box) ? aligned : attachments).push_back(part->member);
+    }
+    if (aligned.empty())
+	return nullptr;
+
+    // Keep the order of curved members. Attach the remaining planar
+    // parts together so they intersect the finished boundary only once.
+    const auto join = [&](const union tree *left, const union tree *right) {
+	path.emplace_back();
+	borrow_binary_operands(path.back(), OP_UNION, left, right);
+	return &path.back();
+    };
+    const union tree *result = join(base->member, join_union_terms(aligned, path));
+    for (const auto *member : curved)
+	result = join(member, result);
+    if (!attachments.empty())
+	result = join(result, join_union_terms(attachments, path));
+    return result;
+}
+
+
 // (A - B) intersect C = A intersect C when B and C have disjoint
 // interiors. A common supporting plane has no volume in regularized
 // CSG. Do not pad either side or discard a small positive overlap.
@@ -6065,9 +6132,16 @@ conv_tree(
 		if (group_clipped_joints(t, terms, dbip, tol, path, JointOrder::WallsFirst))
 		    alternate = join_union_terms(terms, path);
 		else if (!perturbed) {
+		    // balanced_union consumes terms. Keep the existing retry
+		    // first and never try the same association twice.
+		    const auto *supported = !separate &&
+			state.failure.boolean_failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ?
+			supported_union(terms, dbip, tol, path) : nullptr;
 		    const auto *balanced = balanced_union(terms, path);
 		    if (balanced && !trees_identical(t, balanced))
 			alternate = balanced;
+		    if (supported && !trees_identical(t, supported) && !trees_identical(supported, alternate))
+			separate = supported;
 		}
 	    }
 	}

@@ -4289,6 +4289,17 @@ add_exact_corpus_test(castle wall repeated_polyhedra 249 16384
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans)
 
+# The pillars meet the outer wall flush. Check both openings under
+# the arches, the projecting caps, and the keystone between them.
+add_exact_corpus_test(castle gshaft flush_supports 67 65536 TIMEOUT 150
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 1400,4400,-1,0,0,1,1,3001.000045,3001.00005542635,7001
+  --require-interval 4200,5400,-1,0,0,1,1,3001.000045,3001.00005542635,7001
+  --require-interval 1400,0,2900,0,1,0,3000,6800
+  --require-interval 4200,0,2900,0,1,0,3000,6800
+  --require-interval 2900,0,4900,0,1,0,3000,6800.00193655778)
+
 # A prior cut trims the cylinder at the opposite end. The first torus
 # overlaps its wall by about 0.0000003 mm. The second fits inside the
 # annulus with clearance on both sides.
