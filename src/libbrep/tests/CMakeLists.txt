@@ -4421,6 +4421,31 @@ add_exact_corpus_test(tank_car r.frm1 bored_frame 68 65536 TIMEOUT 90
   --require-interval 41.5,-4,16,0,1,0,1.75,2.699999809265,5.300000190735,6.25
   --require-interval -50,0,14.76666307449,1,0,0,6.25,7.199999809265,9.800000190735,10.75,47.25,48,52,52.75,89.25,90.199999809265,92.800000190735,93.75)
 
+# Both sleeves almost share the cap planes of the three plates
+# pierced by their bores. Check the two openings and the strip
+# between them in both orientations.
+foreach(component IN ITEMS r.lad1 rt_r.lad1)
+  if(component STREQUAL "r.lad1")
+    set(section_y 13.61)
+  else()
+    set(section_y -13.61)
+  endif()
+  set(test_name brep_corpus_tank_car_${component}_flush_sleeves)
+  brlcad_add_test(
+    NAME ${test_name}
+    COMMAND test_brep_corpus
+      --database ${CMAKE_BINARY_DIR}/share/db/tank_car.g
+      --component ${component}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/${test_name}.csv
+      --rays 65536 --timeout-ms 90000 --ray-tolerance 0.000005
+      --require-semantic-pass --require-material-match --require-fidelity approximate
+      --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+      --max-trim-gap 0.00000005
+      --require-interval -4,${section_y},37.52,1,0,0,1,1.35002359937,2.64997640063,5.35002359937,6.64997640063,7
+  )
+  set_tests_properties(${test_name} PROPERTIES TIMEOUT 105)
+endforeach()
+
 # A long union of individually cut parts has no common tool.
 add_exact_corpus_test(tank_car r.sys1 balanced_union 46 65536 TIMEOUT 120
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops

@@ -684,6 +684,8 @@ label_boolean_faces(ON_Brep &brep, const BooleanOccurrence &occurrence,
 }
 
 
+using PlateAdjustments = std::map<const union tree *, rt_arb_internal>;
+
 struct BooleanConversionState {
     BooleanTopologyScope topology = std::make_shared<BooleanTopologyKeys>();
     fastf_t maximum_regularization = 0.0;
@@ -695,6 +697,7 @@ struct BooleanConversionState {
     const union tree *root_tree = NULL;
     const union tree *shell_pair = nullptr;
     const union tree *planar_group = nullptr;
+    const PlateAdjustments *adjusted_plates = nullptr;
     std::set<const struct directory *> active_combinations;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
@@ -2747,9 +2750,6 @@ join_union_terms(const std::vector<const union tree *> &terms, std::list<union t
 static const union tree *
 balanced_union(std::vector<const union tree *> &terms, std::list<union tree> &path)
 {
-    // A single pair has no alternative association.
-    if (terms.size() < 3)
-	return nullptr;
     while (terms.size() > 1) {
 	size_t count = 0;
 	for (size_t i = 0; i < terms.size(); i += 2) {
@@ -3147,8 +3147,10 @@ factor_common_tools(const std::vector<const union tree *> &terms,
     if (groups.size() != terms.size())
 	return cut_joined_terms(groups, tools, path);
 
-    const auto *joined = balanced_union(groups, path);
-    return joined ? apply_cuts(joined, tools, path) : nullptr;
+    // A single pair has no alternative association.
+    if (groups.size() < 3)
+	return nullptr;
+    return apply_cuts(balanced_union(groups, path), tools, path);
 }
 
 
@@ -3880,7 +3882,7 @@ group_named_planes(const std::vector<const union tree *> &terms,
     // union. Pair adjacent planar members in the same rounds used for
     // an independent assembly so the final cut sees the complete rim.
     if (curved.size() == 1) {
-	group = planes.size() == 2 ? join_union_terms(planes, path) : balanced_union(planes, path);
+	group = balanced_union(planes, path);
 	return join_union_terms({group, curved.front()}, path);
     }
 
@@ -4085,8 +4087,11 @@ struct ExtrusionBounds {
     bool read(const union tree *leaf, const db_i *dbip, double distance)
     {
 	rt_tgc_internal tgc;
-	if (!read_tgc(tgc, leaf, dbip))
-	    return false;
+	return read_tgc(tgc, leaf, dbip) && set(tgc, distance);
+    }
+
+    bool set(const rt_tgc_internal &tgc, double distance)
+    {
 	v = ON_3dVector(tgc.v);
 	h = ON_3dVector(tgc.h);
 	a = ON_3dVector(tgc.a);
@@ -5455,6 +5460,128 @@ cancelled_subtraction_chain(const union tree *left, const union tree *right,
 }
 
 
+// With nearly flush plates and sleeves the same cap can appear on
+// either side of the plate at opposite ends of the cut. Align only
+// plates pierced by a shared bore, within the first regularization
+// bound. Carry the replacements by occurrence so a different instance
+// of a plate retains its original coordinates.
+struct FlushSleeves {
+    PlateAdjustments plates;
+    double displacement = 0.0;
+
+    const union tree *
+    join(const union tree *tree, const db_i *dbip, const bn_tol &tol,
+	double expansion, std::list<union tree> &path)
+    {
+	CutterList terms;
+	if (!(tol.dist > 0.0) || !std::isfinite(tol.dist) ||
+	    !collect_union_terms(tree, terms) || terms.size() > BREP_MAX_PAIRWISE_PROFILES)
+	    return nullptr;
+	// At least a plate and a sleeve must request the same cut.
+	if (std::count_if(terms.begin(), terms.end(), [](const union tree *term) {
+	    return term->tr_op == OP_SUBTRACT;
+	}) < 2)
+	    return nullptr;
+
+	struct Member {
+	    LeafDifference part;
+	    ON_BoundingBox box;
+	    explicit Member(const union tree *term) : part(term) {}
+	};
+	std::vector<Member> members;
+	CutterList panels, sleeves, tools;
+	std::vector<ON_BoundingBox> bores;
+	ExtrusionBounds reference;
+	ON_3dVector normal;
+	for (const auto *term : terms) {
+	    members.emplace_back(term);
+	    auto &member = members.back();
+	    const auto &part = member.part;
+	    rt_arb_internal arb;
+	    if (validated_arb_bounds(member.box, part.base, dbip, &tol, &arb)) {
+		panels.push_back(part.base);
+		if (!part.tools.empty())
+		    plates.emplace(part.base, arb);
+		continue;
+	    }
+
+	    rt_tgc_internal shape;
+	    if (part.tools.size() != 1 || !read_tgc(shape, part.base, dbip, &tol, &member.box))
+		return nullptr;
+	    ExtrusionBounds sleeve;
+	    const double margin = boolean_coordinate_roundoff_tolerance(member.box);
+	    if (!sleeve.set(shape, margin))
+		return nullptr;
+	    if (sleeves.empty()) {
+		reference = sleeve;
+		normal = ON_CrossProduct(reference.a, reference.b);
+		if (!normal.Unitize())
+		    return nullptr;
+	    } else if (fabs((sleeve.v - reference.v) * normal) > margin ||
+		fabs((sleeve.h - reference.h) * normal) > margin ||
+		fabs(sleeve.a * normal) > margin || fabs(sleeve.b * normal) > margin) {
+		// All sleeve caps must share the same two supports.
+		return nullptr;
+	    }
+	    sleeves.push_back(part.base);
+	    bores.emplace_back();
+	    if (!read_tgc(shape, part.tools.front(), dbip, &tol, &bores.back()))
+		return nullptr;
+	    tools.push_back(part.tools.front());
+	}
+	if (sleeves.empty() || plates.empty())
+	    return nullptr;
+
+	// Move the cuts outside the union only when each bore misses
+	// every member that did not request it, even after alignment.
+	for (const auto &member : members) {
+	    if (member.part.tools.size() > tools.size())
+		return nullptr;
+	    auto cuts = member.part.tools;
+	    for (size_t i = 0; i < tools.size(); ++i) {
+		if (!take_cutter(cuts, tools[i]) &&
+		    !bounding_boxes_separated(member.box, bores[i], tol.dist))
+		    return nullptr;
+	    }
+	    if (!cuts.empty())
+		return nullptr;
+	}
+
+	// Project along the extrusion, including on oblique sleeves.
+	// The two caps must be distinguishable at modeling tolerance.
+	const double height = normal * reference.h;
+	if (!(fabs(height) > tol.dist))
+	    return nullptr;
+	normal /= height;
+	const double limit = tol.dist * BREP_BOOLEAN_REGULARIZATION_SCALES[0];
+	for (auto &item : plates) {
+	    auto &arb = item.second;
+	    if (!arb8_predicates_supported(arb, &tol))
+		return nullptr;
+	    for (auto &vertex : arb.pt) {
+		const double t = (ON_3dVector(vertex) - reference.v) * normal;
+		const auto delta = ((t < 0.5 ? 0.0 : 1.0) - t) * reference.h;
+		const ON_3dPoint original(vertex);
+		VADD2(vertex, vertex, delta);
+		const double distance = original.DistanceTo(ON_3dPoint(vertex)) * expansion;
+		if (!(distance <= limit))
+		    return nullptr;
+		displacement = std::max(displacement, distance);
+	    }
+	    if (rt_arb_validate(nullptr, &arb, &tol, nullptr) || !arb8_predicates_supported(arb, &tol))
+		return nullptr;
+	}
+
+	const auto *body = balanced_union(panels, path);
+	const auto *joined = join_union_terms({body, join_union_terms(sleeves, path)}, path);
+	const auto *drill = join_union_terms(tools, path);
+	path.emplace_back();
+	borrow_binary_operands(path.back(), OP_SUBTRACT, joined, drill);
+	return &path.back();
+    }
+};
+
+
 // A union of shallow tapers can lose both sides of a crossing.
 // Retry the complete group locally only if the first scale bounds
 // every member by a cylinder. Otherwise the ordinary perturbation
@@ -6112,6 +6239,11 @@ conv_tree(
 			failure_stage = RT_BREP_FAILURE_STAGE_TREE_STRUCTURE;
 			failure_reason = RT_BREP_FAILURE_REASON_INVALID_TREE;
 		    } else {
+			if (state.adjusted_plates && intern.idb_type == ID_ARB8) {
+			    const auto found = state.adjusted_plates->find(t);
+			    if (found != state.adjusted_plates->end())
+				*static_cast<rt_arb_internal *>(intern.idb_ptr) = found->second;
+			}
 			// Wind tapered profiles outward at the base. A reflected
 			// frame otherwise reverses parameter traversal through
 			// narrow cuts. Negating B and D together maps t to -t
@@ -6254,27 +6386,48 @@ conv_tree(
 	std::unique_ptr<ON_Brep> fallback;
 	if (perturbed && alternate)
 	    fallback.reset(ON_Brep::New(**b));
-	for (const auto *plan : {alternate, separate}) {
-	    if (!plan)
-		continue;
+	int status = ret;
+	const auto attempt = [&](const union tree *plan, const FlushSleeves *fit = nullptr) {
 	    BooleanConversionState trial(*chain_trial);
 	    trial.retrying_exact = true;
 	    trial.capture_failure_snapshot = false;
+	    if (fit) {
+		trial.adjusted_plates = &fit->plates;
+		trial.prefer_planar = true;
+		trial.maximum_regularization = std::max(trial.maximum_regularization, fit->displacement);
+		trial.failure = state.failure;
+		++state.regularization_attempts;
+	    }
 	    ON_Brep *candidate = *b;
 	    candidate->Destroy();
-	    const int status = conv_tree(&candidate, plan, dbip, tol, NULL,
+	    status = conv_tree(&candidate, plan, dbip, tol, NULL,
 		bound, finite_context, tree_path + ".S", model_expansion, trial);
 	    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		trial.retrying_exact = false;
+		trial.adjusted_plates = state.adjusted_plates;
+		trial.prefer_planar = state.prefer_planar;
 		trial.capture_failure_snapshot = state.capture_failure_snapshot;
 		trial.regularization_attempts = state.regularization_attempts;
 		state = trial;
 		*b = candidate;
-		return status;
+		return true;
 	    }
 	    (*b)->Destroy();
+	    return false;
+	};
+	for (const auto *plan : {alternate, separate}) {
+	    if (!plan)
+		continue;
+	    if (attempt(plan))
+		return status;
 	    if (!boolean_status_retryable(status))
 		break;
+	}
+	if (!perturbed && t->tr_op == OP_UNION && tol && boolean_status_retryable(status)) {
+	    FlushSleeves fit;
+	    const auto *aligned = fit.join(t, dbip, *tol, std::max(1.0, model_expansion), path);
+	    if (aligned && attempt(aligned, &fit))
+		return status;
 	}
 	if (fallback)
 	    **b = *fallback;
