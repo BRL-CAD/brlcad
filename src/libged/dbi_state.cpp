@@ -1428,8 +1428,6 @@ DbiState::reconcile(const ged_db_change_batch &change)
 
     // Update the primary data structures
     for(s_it = removed.begin(); s_it != removed.end(); s_it++) {
-	bu_log("removed: %llu\n", *s_it);
-
 	// Only references to this object become invalid.  Numbered
 	// occurrences refer back to the same canonical directory hash.
 	auto old_name = old_names.find(*s_it);
@@ -1469,7 +1467,6 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	struct directory *dp = db_lookup(dbip, name.c_str(), LOOKUP_QUIET);
 	if (dp == RT_DIR_NULL)
 	    continue;
-	bu_log("added: %s\n", dp->d_namep);
 	unsigned long long hash = update_dp(dp);
 	if (!hash)
 	    continue;
@@ -1485,7 +1482,6 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	struct directory *dp = db_lookup(dbip, name.c_str(), LOOKUP_QUIET);
 	if (dp == RT_DIR_NULL)
 	    continue;
-	bu_log("changed: %s\n", dp->d_namep);
 	// Properties need to be updated - comb children, colors, matrices,
 	// bounding box for solids, etc.
 	update_dp(dp);
@@ -1751,7 +1747,6 @@ BViewState::check_status(
 	    }
 	}
 	if (is_changed) {
-	    bu_log("changed\n");
 	    if (j == cpath.size()-1) {
 		// Changed, but a leaf - stays drawn
 		if (changed_paths)
