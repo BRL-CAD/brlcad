@@ -318,6 +318,22 @@ foreach(part cap cap_reverse cap_back)
   )
 endforeach()
 
+# Two cuts from the landing rim end on a closed section around
+# the doorway and the right post. Check both sides of the floor
+# and a ray that crossed a spurious internal face under the post.
+foreach(part landing_first landing_last wide_first wide_last)
+  add_brep_boolean_success_case(
+    brep_boolean_leaning_arch_${part} brep_boolean_leaning_arch ${part}.r
+    --require-material-match --ray-tolerance 0.000005
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-interval 0,5000,1600.1,1,0,0,1200,1800,4000,4600
+    --require-interval 2900,0,1599.9,0,1,0,2400,7400
+    --require-interval 1220,5000,-1,0,0,1,1,7001
+    --require-interval 4580,5000,-1,0,0,1,1,7001
+    --require-interval 4639.2492373383975,5661.684727926312,1884.9442025344313,-0.392492373383975,0.6223789196342018,-0.6771958485035021,100,2783.4550473099707
+  )
+endforeach()
+
 # The front and rear cuts can be evaluated separately. The inner
 # shell of the middle cutter must stay with its enclosing shell
 # so that the material between 4000 and 5000 survives.

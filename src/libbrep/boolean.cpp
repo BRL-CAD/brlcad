@@ -33185,10 +33185,13 @@ struct BooleanFaceList {
 };
 
 
+enum class CoplanarCollapse { ShortEdges, Connectors };
+
+
 static bool
 collapse_coplanar_union_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
-    const ON_Surface *surface, double clearance)
+    const ON_Surface *surface, double clearance, CoplanarCollapse mode)
 {
     if (surface == NULL || loop.Count() < 3) {
 	return false;
@@ -33204,6 +33207,9 @@ collapse_coplanar_union_tolerance_edges(
 	    if (curve == NULL || curve->IsClosed()) {
 		continue;
 	    }
+	    if (mode == CoplanarCollapse::Connectors &&
+		(BooleanSectionData::Get(*curve) || curve->Degree() != 1 || curve->SpanCount() != 1))
+		continue;
 	    const ON_3dPoint parameter_start = curve->PointAtStart();
 	    const ON_3dPoint parameter_end = curve->PointAtEnd();
 	    const ON_3dPoint model_start = surface->PointAt(parameter_start.x,
@@ -33719,7 +33725,7 @@ replace_partial_coplanar_union_component(
     }
 
     if (!collapse_coplanar_union_tolerance_edges(union_loop,
-	reference->m_face->SurfaceOf(), clearance))
+	reference->m_face->SurfaceOf(), clearance, CoplanarCollapse::ShortEdges))
     {
 	free_boolean_loop(union_loop);
 	return false;
@@ -37090,6 +37096,69 @@ split_opposed_cap_sections(const CoplanarFacePair &pair,
 }
 
 
+// Two open chains can end on a closed section of the same operation.
+// Only after splitting off that section is there an inner rim for the
+// boundary walk. The patch inside the rim can itself straddle an exposed
+// coplanar face and the interior of the other solid. Separate the entire
+// contact before classifying either side, regardless of operand order.
+static void
+partition_new_rim(ON_SimpleArray<TrimmedFace *> &pieces, TrimmedFace &peer,
+    ON_ClassArray<LinkedCurve> &chains, int index, const ON_Brep *brep1,
+    const ON_Brep *brep2, int first_connector, bool &snapped_hit)
+{
+    if (pieces.Count() != 2 || chains.Count() != 2 ||
+	peer.m_belong_to_final != TrimmedFace::UNKNOWN || !peer.m_innerloop.empty())
+	return;
+    const int outside = pieces[0]->m_innerloop.empty() ? 1 : 0;
+    const auto &outer = *pieces[outside];
+    const auto &inner = *pieces[1 - outside];
+    if (outer.m_innerloop.size() != 1 || !inner.m_innerloop.empty() ||
+	outer.m_face != inner.m_face || !coplanar_faces_have_expected_orientation(inner, peer, true))
+	return;
+
+    const ON_Surface *surface = inner.m_face->SurfaceOf();
+    const double roundoff = boolean_coordinate_roundoff_tolerance(inner.m_face->BoundingBox());
+    if (!boolean_affine_caps(inner, peer, roundoff) ||
+	!planar_surfaces_are_coplanar(surface, peer.m_face->SurfaceOf(), roundoff))
+	return;
+
+    // A connector between roundoff-separated section ends gives a
+    // corner two possible outgoing trims. Keep every source edge and
+    // section, even when it is shorter than the connector.
+    std::unique_ptr<TrimmedFace> rim(outer.Duplicate()), patch(inner.Duplicate());
+    if (!collapse_coplanar_union_tolerance_edges(rim->m_innerloop.front(), surface,
+	    roundoff, CoplanarCollapse::Connectors) ||
+	!collapse_coplanar_union_tolerance_edges(patch->m_outerloop, surface,
+	    roundoff, CoplanarCollapse::Connectors))
+	return;
+    close_boundary_cycle(chains, rim.get(), index, brep1, brep2);
+    ON_ClassArray<LinkedCurve> cycle;
+    for (int i = 0; i < chains.Count(); ++i) {
+	if (chains[i].m_ssi_curves.Count())
+	    cycle.Append(chains[i]);
+    }
+    if (cycle.Count() != 1 || !cycle[0].IsClosed())
+	return;
+
+    // A single interior sample cannot establish containment. Require
+    // the reverse difference to be empty before keeping the native rim.
+    BooleanFaceList uncovered, remainder, split;
+    if (!append_coplanar_difference(uncovered.faces, peer, *patch) || uncovered.faces.Count() ||
+	!append_coplanar_difference(remainder.faces, *patch, peer))
+	return;
+    bool snapped = false;
+    split.faces = split_trimmed_face(rim.get(), cycle, snapped, nullptr, first_connector, index);
+    if (split.faces.Count() != 2)
+	return;
+
+    split.faces.Append(remainder.faces.Count(), remainder.faces.Array());
+    remainder.faces.Empty();
+    split.Replace(pieces);
+    snapped_hit |= snapped;
+    peer.m_belong_to_final = TrimmedFace::BELONG;
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -37235,6 +37304,7 @@ get_evaluated_faces(
 
     // Filter both sides before linking either one. A surviving interval
     // on a wall also constrains the cut across an opposing cap.
+    std::map<int, ON_ClassArray<LinkedCurve> > pending_cycles;
     for (int i = 0; i < original_faces.Count(); i++) {
 	BooleanFailureFaceScope failure_face_scope(i);
 	TrimmedFace *first = original_faces[i];
@@ -37286,6 +37356,13 @@ get_evaluated_faces(
 	try {
 	    splitted = split_trimmed_face(first, linked_curves, classification.m_snapped_hit,
 		step_faces.count(i) ? &classification.m_step_planes : nullptr, first_connector, i);
+	    if (operation == BOOLEAN_UNION && !caps.candidates.empty() && caps.peers[i] == 1 &&
+		first->m_innerloop.empty() && splitted.Count() == 2 && linked_curves.Count() == 3) {
+		for (int j = 0; j < linked_curves.Count(); ++j) {
+		    if (!linked_curves[j].IsClosed())
+			pending_cycles[i].Append(linked_curves[j]);
+		}
+	    }
 	} catch (...) {
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_SPLITTING,
 		BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT);
@@ -37322,6 +37399,18 @@ get_evaluated_faces(
 	coplanar_pairs, shared_curves, classification, operation);
     std::set<int> coplanar_remainders;
     for (const auto *pair : caps.candidates) {
+	if (!pending_cycles.empty()) {
+	    for (int side = 0; side < 2; ++side) {
+		const int index = pair->m_face_index[side], peer = pair->m_face_index[1 - side];
+		auto cuts = pending_cycles.find(index);
+		if (cuts == pending_cycles.end() || caps.peers[peer] != 1 ||
+		    curves_array[peer].Count() || trimmed_faces[peer].Count() != 1)
+		    continue;
+		BooleanFailureFaceScope failure_face_scope(index);
+		partition_new_rim(trimmed_faces[index], *trimmed_faces[peer][0], cuts->second,
+		    index, brep1, brep2, first_connector, classification.m_snapped_hit);
+	    }
+	}
 	if (replace_partial_coplanar_difference_pair(trimmed_faces, original_faces, *pair, operation, caps.peers) &&
 	    operation == BOOLEAN_UNION) {
 	    coplanar_remainders.insert(pair->m_face_index[0]);
