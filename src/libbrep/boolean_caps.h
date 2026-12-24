@@ -12,6 +12,7 @@
 
 #include "common.h"
 
+#include <memory>
 #include <vector>
 
 #include "brep.h"
@@ -93,6 +94,19 @@ struct BooleanCircularCap {
 };
 
 bool boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double tol);
+
+// The two ends of this section also split both circles in the cap
+// plane. Keep all three curves in increasing wall parameter order.
+struct SpheroidRimSection {
+    std::unique_ptr<ON_Curve> model, wall, dome;
+};
+
+bool boolean_spheroid_rim_section(SpheroidRimSection &section,
+    const ON_Surface &wall, const ON_Surface &dome, const BrepSpheroid &shape,
+    const ON_Plane &rim, double tol, double fit_limit);
+
+bool brep_boolean_cut_rim(ON_Brep &out, const ON_Brep &body,
+    const ON_Brep &cutter, double tol, double fit_limit);
 
 bool brep_boolean_divide_rim(ON_Brep &out, int index, int joint, int arcs[2], double tol);
 bool brep_boolean_join_offset_rims(ON_Brep &out);

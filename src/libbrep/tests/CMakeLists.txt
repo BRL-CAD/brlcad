@@ -621,6 +621,20 @@ foreach(part lean socket close)
 endforeach()
 unset(axial_interval)
 
+# The sphere center misses the end circle both laterally and axially.
+# Near the cap only the positive Y side has a wall. Farther up both
+# sides do. Changing the sphere's polar axis must not fill the opening.
+foreach(part bell side oblate)
+  add_brep_boolean_success_case(
+    brep_boolean_meridian_cap_${part} brep_boolean_meridian_cap ${part}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --check-trim-loops --require-connected-fans --require-distinct-corners
+    --ray-tolerance 0.000005
+    --require-interval 0,-40,0.0001,0,1,0,60,60.000009
+    --require-interval 0,-40,0.001,0,1,0,19.999969,20,60,60.000009
+  )
+endforeach()
+
 # The sphere's axis is transverse to the cylinder. Its far pole
 # touches the base from inside and the equator covers the cap.
 foreach(part tangent swapped)

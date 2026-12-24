@@ -21,6 +21,7 @@
 #include "boolean_caps.h"
 #include "boolean_section.h"
 #include "boolean_source.h"
+#include "boolean_topology.h"
 
 
 bool
@@ -180,7 +181,7 @@ cylinder_planes(const ON_Brep &cutter, const Boundary &body,
 }
 
 
-enum class BoundaryType { Capped, Outer, Inner };
+enum class BoundaryType { Capped, Outer, Inner, Recess };
 
 static bool
 clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
@@ -188,7 +189,11 @@ clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
 {
     const bool cap = type == BoundaryType::Capped;
     std::unique_ptr<ON_RevSurface> surface;
-    if (shape.axial(plane.zaxis, tol)) {
+    // For a spherical recess the rim crossings determine the seam.
+    // Construct its circular meridian in that frame directly, avoiding
+    // a tiny rational span between the equator and the clipping plane.
+    const bool recess = type == BoundaryType::Recess;
+    if (shape.axial(plane.zaxis, tol) && !(recess && shape.spherical(tol))) {
 	surface.reset(ON_RevSurface::New(*shape.surface));
     } else {
 	// Only a sphere can take an arbitrary axis without changing shape.
@@ -235,7 +240,7 @@ clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
     if (!(fabs(sense) > tol))
 	return false;
     const bool outward = (sense > 0.0) != part.m_F[0].m_bRev;
-    if (outward == (type == BoundaryType::Inner))
+    if (outward == (type == BoundaryType::Inner || recess))
 	part.Flip();
     out.Append(part);
     return true;
@@ -1655,6 +1660,187 @@ patches(ON_Brep &out, const ON_Brep &guest, const ON_Brep &host, double tol, dou
 }
 
 } // namespace polygon_contact
+
+
+namespace rim_cut {
+
+// A previous Boolean may have removed the far end of the wall.
+// Require the entire band up to the cutter's pole to remain intact.
+static bool
+clear_band(const ON_BrepTrim &rim, const ON_Plane &plane, double depth)
+{
+    const ON_BrepFace &face = *rim.Face();
+    const auto *wall = ON_NurbsSurface::Cast(face.SurfaceOf());
+    if (!wall || wall->Degree(1) != 1 || face.LoopCount() != 1 ||
+	(rim.m_iso != ON_Surface::S_iso && rim.m_iso != ON_Surface::N_iso))
+	return false;
+    const ON_BrepLoop &loop = *rim.Loop();
+    const auto height = [&](double v) {
+	return plane.DistanceTo(wall->PointAt(wall->Domain(0).Min(), v));
+    };
+    const bool top = rim.m_iso == ON_Surface::N_iso;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *loop.Trim(i);
+	if (&rim == &trim || trim.m_type == ON_BrepTrim::seam)
+	    continue;
+	const ON_BoundingBox box = trim.BoundingBox();
+	if (!box.IsValid() || height(top ? box.m_max.y : box.m_min.y) <= depth)
+	    return false;
+    }
+    return height(wall->Domain(1)[!top]) > depth;
+}
+
+
+// Replace the middle of a closed rim by the common section. Keep
+// the two end arcs at their native seam and give the planar cap the
+// opposite use of each arc. The second pass uses the same vertices
+// and section edge even when the two charts run in opposite senses.
+static bool
+split(ON_Brep &out, int edge_index, int joint, std::unique_ptr<ON_Curve> trace,
+    bool cap_reversed, polygon_contact::Chain &chain, double tol)
+{
+    ON_BrepEdge &ring = out.m_E[edge_index];
+    if (!ring.IsClosed() || ring.TrimCount() != 1)
+	return false;
+    ON_BrepTrim &trim = *ring.Trim(0);
+    ON_BrepLoop &loop = *trim.Loop();
+    const int pos = loop.m_ti.Search(trim.m_trim_index);
+    const ON_Surface &surface = *trim.SurfaceOf();
+    const ON_Interval u = surface.Domain(0);
+    const double v = trim.PointAtStart().y;
+    const bool backwards = trim.PointAtStart().x > trim.PointAtEnd().x;
+    const bool reverse = trace->PointAtStart().x > trace->PointAtEnd().x;
+    const int seam = ring.m_vi[0];
+    const int a = out.m_E[joint].m_vi[reverse], b = out.m_E[joint].m_vi[!reverse];
+    if (pos < 0 || !trim.IsLinear(tol) ||
+	(reverse && !trace->Reverse()) ||
+	!trace->SetStartPoint(ON_3dPoint(trace->PointAtStart().x, v, 0.0)) ||
+	!trace->SetEndPoint(ON_3dPoint(trace->PointAtEnd().x, v, 0.0)))
+	return false;
+    const double x[] = {u.Min(), trace->PointAtStart().x, trace->PointAtEnd().x, u.Max()};
+    const bool cap_backwards = (backwards != trim.Face()->m_bRev) == cap_reversed;
+    out.DeleteTrim(trim, false);
+    out.DeleteEdge(ring, false);
+    const int vertices[] = {seam, a, b, seam};
+    for (int i = 0; i < 3; ++i) {
+	const ON_Interval span(x[i], x[i+1]);
+	if (!span.IsIncreasing())
+	    return false;
+	int index = joint;
+	std::unique_ptr<ON_Curve> uv;
+	if (i == 1) {
+	    uv = std::move(trace);
+	} else {
+	    std::unique_ptr<ON_Curve> arc(surface.IsoCurve(0, v));
+	    const int start = vertices[i], end = vertices[i+1];
+	    if (!arc || !arc->Trim(span) ||
+		arc->PointAtStart().DistanceTo(out.m_V[start].Point()) > tol ||
+		arc->PointAtEnd().DistanceTo(out.m_V[end].Point()) > tol)
+		return false;
+	    index = out.NewEdge(out.m_V[start], out.m_V[end],
+		out.AddEdgeCurve(arc.release())).m_edge_index;
+	    if (!chain.emplace(cap_backwards ? end : start, index).second)
+		return false;
+	    uv.reset(new ON_LineCurve(ON_2dPoint(span.Min(), v), ON_2dPoint(span.Max(), v)));
+	}
+	if (backwards && !uv->Reverse())
+	    return false;
+	auto &piece = out.NewTrim(out.m_E[index], backwards != (i == 1 && reverse),
+	    loop, out.AddTrimCurve(uv.release()));
+	piece.m_type = ON_BrepTrim::mated;
+	loop.m_ti.Remove();
+	loop.m_ti.Insert(backwards ? pos : pos + i, piece.m_trim_index);
+    }
+    return true;
+}
+
+} // namespace rim_cut
+
+
+bool
+brep_boolean_cut_rim(ON_Brep &out, const ON_Brep &body,
+    const ON_Brep &cutter, double tol, double fit_limit)
+{
+    using namespace spheroid_clip;
+    Boundary shape, inner;
+    if (cutter.m_F.Count() != 1 || !boundaries(cutter, shape, inner, tol))
+	return false;
+    for (int i = 0; i < body.m_F.Count(); ++i) {
+	const ON_BrepFace &cap = body.m_F[i];
+	BooleanCircularCap disk;
+	if (cap.LoopCount() != 1 || !boolean_circular_cap(cap, disk, tol))
+	    continue;
+	const ON_3dPoint center = disk.circles[0].Center();
+	const ON_3dVector axis = -disk.plane.zaxis;
+	const double height = (shape.center - center) * axis;
+	if (std::fabs(height) >= shape.axial_radius - tol ||
+	    (!shape.axial(axis, tol) && !shape.spherical(tol)))
+	    continue;
+	const ON_3dVector offset = center - shape.center + height * axis;
+	const double d = offset.Length();
+	const double radius = disk.circles[0].Radius();
+	const double z = height / shape.axial_radius;
+	const double section_radius = shape.radial_radius * std::sqrt(1.0 - z*z);
+	if (d <= std::fabs(radius - section_radius) + tol || d >= std::min(radius, section_radius))
+	    continue;
+
+	const ON_Plane plane(center, offset, ON_CrossProduct(axis, offset));
+	const ON_BrepEdge &edge = body.m_E[disk.edges[0]];
+	const ON_BrepTrim &rim = *edge.Trim(edge.Trim(0)->Face() == &cap ? 1 : 0);
+	const double depth = height + shape.axial_radius + tol;
+	if (!plane.IsValid() || !rim_cut::clear_band(rim, plane, depth))
+	    continue;
+	bool isolated = true;
+	for (int j = 0; j < body.m_F.Count(); ++j) {
+	    if (j != i && j != rim.FaceIndexOf() &&
+		!polygon_contact::behind(body.m_F[j], disk.plane, -depth)) {
+		isolated = false;
+		break;
+	    }
+	}
+	if (!isolated)
+	    continue;
+
+	// Put the new seam in the middle of the arc inside the disk.
+	// Rotating around the spheroid's own axis leaves the cut fixed.
+	ON_Brep dome;
+	if (!clip_boundary(dome, shape, plane, BoundaryType::Recess, tol))
+	    continue;
+	const int ring = tangent_caps::open_rim(dome);
+	if (ring < 0)
+	    continue;
+	ON_3dVector radial = dome.m_E[ring].PointAtStart() - (center - offset);
+	if (!radial.Unitize() || !dome.Rotate(ON_CrossProduct(radial, plane.xaxis) * axis,
+		radial * plane.xaxis, axis, shape.center))
+	    continue;
+
+	SpheroidRimSection section;
+	if (!boolean_spheroid_rim_section(section, *rim.SurfaceOf(),
+		*dome.m_F[0].SurfaceOf(), shape, plane, tol, fit_limit))
+	    continue;
+	polygon_contact::Polygon patch;
+	patch.face = i;
+	patch.plane = disk.plane;
+	if (!affine_planar_surface_mapping(cap.SurfaceOf(), patch.map, tol))
+	    continue;
+	brep_boolean_append(out, body);
+	const int second = out.m_E.Count() + ring;
+	copy_boolean_face_source(dome.m_F[0], cutter.m_F[0]);
+	out.Append(dome);
+	out.DeleteLoop(*out.m_F[i].OuterLoop(), false);
+	const int a = out.NewVertex(section.model->PointAtStart(), 0.0).m_vertex_index;
+	const int b = out.NewVertex(section.model->PointAtEnd(), 0.0).m_vertex_index;
+	const int joint = out.NewEdge(out.m_V[a], out.m_V[b],
+	    out.AddEdgeCurve(section.model.release())).m_edge_index;
+	polygon_contact::Chain chain;
+	return rim_cut::split(out, edge.m_edge_index, joint, std::move(section.wall),
+		cap.m_bRev, chain, tol) &&
+	    rim_cut::split(out, second, joint, std::move(section.dome),
+		cap.m_bRev, chain, tol) &&
+	    polygon_contact::install(out, patch, chain) && out.Compact();
+    }
+    return false;
+}
 
 
 // Two opposing annuli can share their outer circle and only touch

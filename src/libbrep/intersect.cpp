@@ -15781,6 +15781,114 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
 } // namespace elliptical_sections
 
 
+// The wall and cap cuts meet at the two crossings of the rim and
+// the spheroid's planar section. Solve the circles first, even when
+// the strip left on the cap is narrower than the fitting tolerance.
+bool
+boolean_spheroid_rim_section(SpheroidRimSection &section,
+    const ON_Surface &side, const ON_Surface &dome, const BrepSpheroid &shape,
+    const ON_Plane &rim, double tol, double fit_limit)
+{
+    using namespace elliptical_sections;
+    const ON_NurbsSurface *wall = elliptical_strip(&side);
+    MeridianWall strip;
+    const ON_3dVector &axis = rim.zaxis;
+    const ON_RevSurface *rev = ON_RevSurface::Cast(&dome);
+    if (!wall || !strip.load(*wall, rim.origin, tol) ||
+	!strip.rim.circular(axis, tol) || !rev || rev->m_bTransposed)
+	return false;
+    const double r = strip.rim.a.Length();
+    const double growth = -strip.loss_a * r;
+    const double height = strip.axis * axis;
+    const ON_3dVector drift = strip.axis - height * axis;
+    if (height <= tol || std::fabs(growth + strip.loss_b * r) > tol ||
+	growth < drift.Length() - tol)
+	return false;
+
+    // Scale only the axial coordinate to turn the spheroid into a
+    // sphere. The cap plane and both angular parameters are unchanged.
+    const double radius = shape.radial_radius;
+    const double scale = radius / shape.axial_radius;
+    const ON_3dVector delta = rim.origin - shape.center;
+    const double z = (delta * axis) * scale;
+    const double h = height * scale;
+    const ON_3dVector offset = delta - (delta * axis) * axis;
+    const double d = offset.Length();
+    const double constant = (r - radius) * (r + radius) + d*d + z*z;
+    const double slope = 2.0 * r * d;
+    if (d <= tol || d >= r || h + z <= radius + tol ||
+	slope - std::fabs(constant) <= tol * (r + radius))
+	return false;
+
+    // Along a ruling in radial direction e the implicit equation is
+    // A t^2 + 2 B t + C = 0. C < 0 gives exactly one exit. For C >= 0
+    // exclude a second, detached cut. Since A >= h^2, only C <=
+    // min(B,0)^2 / h^2 can admit one. Bound B on that angular range.
+    const double base = r * growth + offset * drift + z*h;
+    const ON_3dVector linear = r * drift + growth * offset;
+    const double minimum = base - linear.Length();
+    const double uncertainty = tol * (radius + h + r);
+    if (minimum <= uncertainty) {
+	const double depth = (minimum - uncertainty) / h;
+	const double limit = (depth*depth + uncertainty - constant) / slope;
+	const double along = linear * rim.xaxis;
+	if (along >= 0.0 || limit >= 1.0 ||
+	    base + along * limit - std::fabs(linear * rim.yaxis) <= uncertainty)
+	    return false;
+    }
+
+    // Both seams must lie on retained arcs. Keep the original wall
+    // seam, including any earlier cuts at its far end.
+    const double cosine = -constant / slope;
+    const double sine = std::sqrt((1.0 - cosine) * (1.0 + cosine));
+    if (strip.rim.a * rim.xaxis <= r * cosine + tol)
+	return false;
+    const ON_Interval u = wall->Domain(0), v = wall->Domain(1);
+    ON_Interval span;
+    for (int i : {0, 1}) {
+	const ON_3dVector e = cosine * rim.xaxis + (i ? sine : -sine) * rim.yaxis;
+	span[i] = u.ParameterAt(quadrant_fraction(e * strip.rim.a, e * strip.rim.b));
+    }
+    span.MakeIncreasing();
+    if (!span.IsIncreasing() || !u.Includes(span, true))
+	return false;
+
+    // The dome starts at the retained arc's midpoint. Its meridian
+    // may have a rational parameter. Height is monotone up to the pole.
+    const ON_Interval longitude = dome.Domain(0), latitude = dome.Domain(1);
+    const double sense = rev->m_axis.Tangent() * axis;
+    const auto level = [&](double t) {
+	return (rev->m_curve->PointAt(t) - rim.origin) * axis;
+    };
+    const bool ascending = level(latitude.Min()) < level(latitude.Max());
+    const auto sample = [&](double a) -> Sample {
+	const ON_3dPoint p = wall->PointAt(a, v[strip.end]);
+	const ON_3dVector e = (p - strip.rim.center) / r;
+	const ON_3dVector velocity = drift + growth * e;
+	const double A = h*h + velocity * velocity;
+	const double B = base + linear * e;
+	const double C = std::min(0.0, constant + 2.0 * r * (offset * e));
+	const double root = std::sqrt(B*B - A*C);
+	const double t = !span.Includes(a, true) ? 0.0 :
+	    (B < 0.0 ? (root - B) / A : -C / (root + B));
+	const ON_3dPoint uv(a, v.ParameterAt(strip.end ? 1.0 - t : t), 0.0);
+	const ON_3dPoint point = wall->PointAt(uv.x, uv.y);
+	const ON_3dVector q = point - shape.center;
+	const double angle = std::atan2(sense * (q * rim.yaxis), q * rim.xaxis);
+	const double turn = 2.0 * ON_PI;
+	const double s = longitude.ParameterAt((angle < 0.0 ? angle + turn : angle) / turn);
+	const double meridian = section_transition(latitude, [&](double parameter) {
+	    return (level(parameter) < height * t) == ascending;
+	});
+	return {point, uv, ON_3dPoint(s, meridian, 0.0)};
+    };
+    const SectionFit fit(side, dome, std::min(fit_limit, d));
+    std::vector<SectionCurveSegment> segments;
+    return fit.fit(sample, span, 0, segments) &&
+	join_section_segments(segments, section.model, section.wall, section.dome);
+}
+
+
 bool
 brep_boolean_complete_ellipsoid(const ON_Surface *surface)
 {

@@ -54321,7 +54321,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     bounds.Union(brep2_bbox);
     const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
     if (operation == BOOLEAN_UNION ||
-	(operation == BOOLEAN_DIFF && face_count1 <= 2) ||
+	(operation == BOOLEAN_DIFF && (face_count1 <= 2 || face_count2 == 1)) ||
 	(operation == BOOLEAN_INTERSECT && std::min(face_count1, face_count2) <= 2)) {
 	ON_Brep candidate;
 	double gap_limit = roundoff;
@@ -54332,6 +54332,11 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	} else if (face_count1 <= 2) {
 	    built = brep_boolean_clip_spheroid(candidate, *brep1, *brep2,
 		operation == BOOLEAN_INTERSECT, roundoff);
+	} else if (operation == BOOLEAN_DIFF) {
+	    built = brep_boolean_cut_rim(candidate, *brep1, *brep2, roundoff,
+		BOOLEAN_REFINED_TRIM_TOL);
+	    if (built)
+		gap_limit += boolean_maximum_trim_gap(*brep1);
 	} else {
 	    built = brep_boolean_clip_spheroid(candidate, *brep2, *brep1, true, roundoff);
 	}
