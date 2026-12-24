@@ -2879,6 +2879,23 @@ foreach(side upper lower)
 endforeach()
 unset(section_entry)
 
+# Parallel side planes cross an oblate spheroid just below the pole.
+# The probe passes through radius 2 where the roof height is
+# 2 * sqrt(1 - (2 / 10)^2). Check both sides of the same section.
+foreach(side above below)
+  if(side STREQUAL "above")
+    set(section_span 1.9595917942265424,4)
+  else()
+    set(section_span 1.8,1.9595917942265424)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_inclined_spheroid_${side} brep_boolean_inclined_spheroid ${side}.r
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-material-match --ray-tolerance 0.000005 --require-interval 1.6,1.2,0,0,0,1,${section_span}
+  )
+endforeach()
+unset(section_span)
+
 # The cylinder and prism cut the same cap section in either order.
 # In the longer chain the last two tools do not reach the shared
 # overlap of the first three. Joining all five loses a trim mate.
@@ -4065,6 +4082,13 @@ endfunction()
 # sphere must enclose the evaluated region, including its flat rim.
 add_exact_corpus_test(cube cloud.r.bak bounded_halfspace 3 16384
   --ray-tolerance 0.000005 --require-trim-closure)
+
+# The tilted pipe cap cuts a spheroid around one pole. The probe
+# crosses a short material span between the annulus and the cavity.
+add_exact_corpus_test(traffic_light overlight_base.r polar_section 8 65536 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 5100,2200,-78,0,1,0,116.543468344,215.622975136,234.025546807,234.242511561,745.757488439,863.456531656)
 
 # Named subassemblies hide the planar operands. Use a common subdivision
 # through repeated unions, including the narrow cuts in the walkway.

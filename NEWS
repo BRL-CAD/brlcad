@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts across spheroid seams and around poles - Cliff Yapp
 * closed displaced trim ends on thin B-Rep panels - Cliff Yapp
 * improved B-Rep unions of many adjoining parts - Cliff Yapp
 * preserved shared bores under additional B-Rep cuts - Cliff Yapp

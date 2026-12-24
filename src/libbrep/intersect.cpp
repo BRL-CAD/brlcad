@@ -17476,14 +17476,7 @@ append_planar_spheroid_ssi_events_ordered(
 	// A meridian through the poles has its own construction.
 	if (geometry.pole_side || !tilted)
 	    return false;
-    } else if (tilted) {
-	// An offset ring that misses the axis stays within half a
-	// revolution. Leave sections winding around a pole and those
-	// needing equator or patch clipping to the general solver.
-	if (!supporting || geometry.pole_side ||
-	    std::fabs(center_distance) <= std::fabs(axis_dot) * geometry.axial_radius + tol)
-	    return false;
-    } else if (supporting && !geometry.pole_side) {
+    } else if (tilted && (!supporting || geometry.pole_side)) {
 	return false;
     }
 
@@ -17491,6 +17484,17 @@ append_planar_spheroid_ssi_events_ordered(
     const double sine = horizontal.Length();
     if (sine <= angular_tolerance || !horizontal.Unitize())
 	return false;
+    if (tilted && !central) {
+	// A section missing the axis stays within half a revolution.
+	// A ring around a pole crosses the longitude seam once. Only
+	// handle it within one hemisphere, away from the equator
+	// and the singularity at the pole.
+	const double distance = std::fabs(center_distance);
+	const double pole_gap = distance - std::fabs(axis_dot) * geometry.axial_radius;
+	if (std::fabs(pole_gap) <= tol ||
+	    (pole_gap < 0.0 && distance <= sine * geometry.radial_radius + tol))
+	    return false;
+    }
     const ON_3dVector vertical = ON_CrossProduct(normal, horizontal);
     const double radial = geometry.radial_radius;
     const double axial = geometry.axial_radius;
@@ -17504,6 +17508,12 @@ append_planar_spheroid_ssi_events_ordered(
 	return false;
     const double fraction = offset / support;
     const double scale = std::sqrt((1.0 - fraction) * (1.0 + fraction));
+    // An almost central section turns sharply in longitude near
+    // each pole. If the axial extrema cannot be distinguished from
+    // the pole heights, leave both ends to the general solver.
+    if (supporting && !tilted && !geometry.pole_side &&
+	axial * fraction * fraction / (1.0 + scale) <= isect_tol)
+	return false;
     const ON_3dVector shift = tilted ?
 	(radial / support) * (radial * normal) +
 	((axial - radial) / support) * ((axial + radial) * axis_dot) * geometry.axis_direction :
@@ -17534,8 +17544,11 @@ append_planar_spheroid_ssi_events_ordered(
 	    center_distance, complete_model_curve.Domain(), span_parameters))
 	return false;
 
-    if (tilted && !split_full_spheroid_section(geometry, section_ellipse,
-	    complete_model_curve, span_parameters))
+    // An offset plane parallel to the axis can cross the seam twice
+    // just like a tilted one. Keep both crossings on the exact ellipse
+    // before clipping the section against the planar face.
+    if ((tilted || (supporting && !geometry.pole_side)) &&
+	!split_full_spheroid_section(geometry, section_ellipse, complete_model_curve, span_parameters))
 	return false;
 
     ON_ClassArray<ON_SSX_EVENT> generated_events;
