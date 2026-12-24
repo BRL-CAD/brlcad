@@ -14,6 +14,7 @@ changes made.  See document footer for additional details.
 ----------------------------------------------------------------------
 
 * preserved thin B-Rep end rings at torus and tube joins - Cliff Yapp
+* kept thin B-Rep returns at recessed wall joints - Cliff Yapp
 * bounded slight TGC tapers in B-Rep Boolean retries - Cliff Yapp
 * fixed pinched B-Rep faces at crossed cylinder joints - Cliff Yapp
 * preserved thin B-Rep walls between offset cylinder cuts - Cliff Yapp

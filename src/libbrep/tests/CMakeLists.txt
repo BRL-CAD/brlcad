@@ -2877,7 +2877,8 @@ add_brep_boolean_success_case(
 # The second wall needs the recovered pair before it meets the support.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_joined brep_boolean_return_clearance joined.r
-  --require-faces 41 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   TIMEOUT_SECONDS 120
 )
@@ -2924,7 +2925,8 @@ add_brep_boolean_success_case(
 # The two sides of the cut have different inner wall heights.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_neck brep_boolean_return_clearance neck.r
-  --require-faces 102 --require-trim-closure --check-trim-loops --require-distinct-corners
+  --require-distinct-corners --require-connected-fans
+  --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8843.5744,90.93599,2140,0,0,1,8.928048570479,10.000246983385
   --require-interval 8843.5741,90.93599,2140,0,0,1,8.735979718648,10.000131031292
@@ -2983,7 +2985,8 @@ add_brep_boolean_success_case(
 # The folded result passes the volume check even with dense sampling.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_corners brep_boolean_return_clearance corners.r
-  --require-faces 80 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8900,-110.31205,2179,1,0,0,18.616611151,21.19140625
   --require-interval 8900,-110.31209,2179,1,0,0,18.616612689,21.191475336

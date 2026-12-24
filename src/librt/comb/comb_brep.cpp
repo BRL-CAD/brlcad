@@ -4413,30 +4413,33 @@ group_aligned_sections(std::vector<const union tree *> &terms,
 }
 
 
-// When two walls stop at a common insert and all three are cut by
-// the same tool, their rim intersections belong to a single joint.
-// Join them before the preceding union subdivides the rim. Retain
+enum class JointOrder { SharedCut, WallsFirst };
+
+// When two walls stop at a common insert, assemble their joint
+// before the preceding union subdivides the shared rim. Retain
 // all private cuts and masks on the pieces that use them.
 static bool
 group_clipped_joints(const union tree *root, std::vector<const union tree *> &terms,
-    const db_i *dbip, const bn_tol *tol, std::list<union tree> &path)
+    const db_i *dbip, const bn_tol *tol, std::list<union tree> &path, JointOrder order)
 {
     // Preserve explicit grouping and never replay our own plan.
     for (auto node = root; node->tr_op == OP_UNION; node = node->tr_b.tb_left)
 	if (node->tr_b.tb_right->tr_op == OP_UNION)
 	    return false;
 
-    if (group_matching_inserts(terms, path))
-	return true;
-    const bool extended = group_wall_extension(terms, path);
-    if (group_aligned_sections(terms, dbip, tol, path) || extended)
-	return true;
+    if (order == JointOrder::SharedCut) {
+	if (group_matching_inserts(terms, path))
+	    return true;
+	const bool extended = group_wall_extension(terms, path);
+	if (group_aligned_sections(terms, dbip, tol, path) || extended)
+	    return true;
+    }
 
-    size_t count = 0;
+    size_t count = 0, prefix = 0;
     for (size_t i = 0; i < terms.size(); ++i) {
 	const auto *first = terms[i];
 	terms[count++] = first;
-	if (count == 1 || i + 2 >= terms.size())
+	if (i + 2 >= terms.size() || (!i && order == JointOrder::SharedCut))
 	    continue;
 
 	const LeafDifference insert(terms[i + 1]);
@@ -4447,16 +4450,36 @@ group_clipped_joints(const union tree *root, std::vector<const union tree *> &te
 	const auto shared = [&](const union tree *tool) {
 	    return removes_tool(first, tool) && removes_tool(last, tool);
 	};
-	if (!std::any_of(insert.tools.begin(), insert.tools.end(), shared))
+	const bool common_cut = std::any_of(insert.tools.begin(), insert.tools.end(), shared);
+	if (common_cut != (order == JointOrder::SharedCut))
 	    continue;
-
-	// The exact plan disables nested ordering trials. Preserve
-	// the shell-first order for a recessed polyhedral insert so
-	// the common cutter cannot fragment its matching faces.
 	const auto *middle = terms[i + 1];
-	if (polyhedral_expression(insert.base, dbip)) {
-	    if (const auto *shell = ordered_subtractions(middle, dbip, tol, CutOrder::ShellFirst, path))
-		middle = shell;
+	if (common_cut) {
+	    // The exact plan disables nested ordering trials. Preserve
+	    // the shell-first order for a recessed polyhedral insert so
+	    // the common cutter cannot fragment its matching faces.
+	    if (polyhedral_expression(insert.base, dbip)) {
+		if (const auto *shell = ordered_subtractions(middle, dbip, tol, CutOrder::ShellFirst, path))
+		    middle = shell;
+	    }
+	} else {
+	    // When only the walls share a final cut, join them first.
+	    // Adding the insert to one side splits the rim on that
+	    // side alone and can pinch off the opposite return.
+	    if (first->tr_op != OP_SUBTRACT || last->tr_op != OP_SUBTRACT ||
+		!trees_identical(first->tr_b.tb_right, last->tr_b.tb_right) ||
+		trees_identical(first->tr_b.tb_right, insert.base))
+		continue;
+	    // The far wall of a leading joint can bound the next one.
+	    // If we find more joints, assemble them with that wall,
+	    // then add the insert before closing with the first wall.
+	    if (!i) {
+		terms[count++] = middle;
+		prefix = count;
+		++i;
+		continue;
+	    }
+	    std::swap(middle, last);
 	}
 	terms[count - 1] = join_union_terms({first, middle, last}, path);
 	i += 2;
@@ -4464,6 +4487,11 @@ group_clipped_joints(const union tree *root, std::vector<const union tree *> &te
     if (count == terms.size())
 	return false;
     terms.resize(count);
+    if (prefix) {
+	const std::vector<const union tree *> rest(terms.begin() + prefix, terms.end());
+	terms.resize(prefix);
+	terms.back() = join_union_terms({terms.back(), join_union_terms(rest, path)}, path);
+    }
     return true;
 }
 
@@ -5288,7 +5316,7 @@ conv_tree(
 		if (shared)
 		    difference = *shared;
 		const bool joints = whole_union && chain_trial && !shared &&
-		    group_clipped_joints(t, terms, dbip, tol, path);
+		    group_clipped_joints(t, terms, dbip, tol, path, JointOrder::SharedCut);
 		const union tree *staged = nullptr;
 		const bool clipped = t->tr_op == OP_UNION &&
 		    (shared || (whole_union && factor_clipped_union(terms, difference, path, staged, joints)) ||
@@ -5791,6 +5819,14 @@ conv_tree(
 	const union tree *alternate = local_retry ? local_retry :
 	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path, separate) :
 		ordered_subtractions(t, dbip, tol, CutOrder::Retry, path));
+	// Preserve an exact source-order join. Pairing the walls can
+	// change which side of a narrow return acquires a split vertex.
+	if (!alternate && t->tr_op == OP_UNION) {
+	    std::vector<const union tree *> terms;
+	    if (collect_union_terms(t, terms) &&
+		group_clipped_joints(t, terms, dbip, tol, path, JointOrder::WallsFirst))
+		alternate = join_union_terms(terms, path);
+	}
 	if (t->tr_op == OP_SUBTRACT) {
 	    // Ordering by removed volume can leave two overlapping tools
 	    // in their original order. Reversing the chain exchanges every
