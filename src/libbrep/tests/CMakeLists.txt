@@ -907,12 +907,18 @@ add_brep_boolean_success_case(
 # A uniform offset keeps the taper and can leave a closed but
 # incorrect subtraction. Check the inner radius through the picket
 # and the outer cutter radius through the gap in the rail.
-foreach(part grate notch overlap)
+# When the bars form a subassembly, both the disjoint and bored
+# panel must retain their original outer dimensions.
+foreach(part grate notch overlap panel perforated)
   set(interval "")
   if(part STREQUAL "grate")
     set(interval --require-interval 0,-100,-500,0,1,0,75.000008,124.999992)
   elseif(part STREQUAL "notch")
     set(interval --require-interval -350,0,0,1,0,0,50,325,375,1100)
+  elseif(part STREQUAL "panel")
+    set(interval --require-interval 900,-100,0,0,1,0,50,150)
+  elseif(part STREQUAL "perforated")
+    set(interval --require-interval 900,-100,0,0,1,0,50,75,125,150)
   endif()
   add_brep_boolean_success_case(
     brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r

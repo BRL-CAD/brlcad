@@ -5402,6 +5402,31 @@ cancelled_subtraction_chain(const union tree *left, const union tree *right,
 }
 
 
+// A union of shallow tapers can lose both sides of a crossing.
+// Retry the complete group locally only if the first scale bounds
+// every member by a cylinder. Otherwise the ordinary perturbation
+// could move individual bars and change their common radius.
+static bool
+bounded_taper_union(const union tree *tree, const db_i *dbip,
+    const bn_tol &tol, fastf_t model_expansion)
+{
+    std::vector<const union tree *> members;
+    if (!collect_union_terms(tree, members))
+	return false;
+
+    // Factor can increase the base displacement for an instance.
+    // Require the bound even at the smallest possible displacement.
+    const double limit = boolean_regularization_tolerance(tol) *
+	BREP_BOOLEAN_REGULARIZATION_SCALES[0] / std::max(1.0, model_expansion);
+    for (const auto *member : members) {
+	rt_tgc_internal shape, cylinder;
+	if (!read_tgc(shape, member, dbip, &tol) || !bound_tgc_taper(cylinder, shape, -limit))
+	    return false;
+    }
+    return true;
+}
+
+
 static int
 conv_tree(
     ON_Brep **b,
@@ -6181,10 +6206,16 @@ conv_tree(
 	if (fallback)
 	    **b = *fallback;
     }
-    if (boolean_status_retryable(ret) && regularization == NULL &&
-	!state.retrying_exact && retry_eligible && !at_root)
-    {
+    const bool local_retryable = boolean_status_retryable(ret) && !regularization &&
+	!state.retrying_exact && !at_root;
+    const bool taper_group = local_retryable && !retry_eligible && tol &&
+	t->tr_op == OP_UNION && chain_op != OP_UNION &&
+	state.failure.boolean_failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+	bounded_taper_union(t, dbip, *tol, model_expansion);
+    if (local_retryable && (retry_eligible || taper_group)) {
 	for (fastf_t scale : BREP_BOOLEAN_REGULARIZATION_SCALES) {
+	    if (taper_group && scale > BREP_BOOLEAN_REGULARIZATION_SCALES[0])
+		break;
 	    state.regularization_attempts++;
 	    BooleanRegularization retry(scale);
 	    ON_Brep *retry_owner = ON_Brep::New();

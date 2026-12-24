@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* limited B-Rep taper adjustments to the affected union - Cliff Yapp
 * fixed B-Rep cuts ending on newly formed inner rims - Cliff Yapp
 * fixed B-Rep unions of curved walls and flush supports - Cliff Yapp
 * fixed B-Rep trim gaps where edges graze a plane - Cliff Yapp
