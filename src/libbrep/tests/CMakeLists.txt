@@ -510,6 +510,15 @@ add_brep_boolean_success_case(
   --require-trim-closure --require-material-match --ray-tolerance 0.000005
 )
 
+# The extra pocket on the block must not let a shared cutter
+# reach the island. The middle span belongs only to the island.
+add_brep_boolean_success_case(
+  brep_boolean_nested_cuts_private brep_boolean_nested_cuts private.r
+  --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 0,0,-12,0,0,1,2,8,11,13,16,22
+)
+
 # The deeper pocket has the larger bounding box but tapers in plan.
 # Only the shallow pocket cuts the block down to z = 8 at this point.
 add_brep_boolean_success_case(
@@ -4165,6 +4174,15 @@ foreach(component r.tank8 r.tank9)
     --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
     --require-distinct-corners --require-connected-fans)
 endforeach()
+
+# A bore crosses two walls with different private cuts. It is
+# tangent to a third member. Probe the two drilled walls and
+# require a separate edge fan at the tangent point.
+add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore 215 65536 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 836,88.9,0,0,0,1,152.4,377.825,390.525,457.2
+  --require-interval 859,88.9,0,0,0,1,247.65,377.825,390.525,393.7)
 
 # A long union of individually cut parts has no common tool.
 add_exact_corpus_test(tank_car r.sys1 balanced_union 46 65536 TIMEOUT 120

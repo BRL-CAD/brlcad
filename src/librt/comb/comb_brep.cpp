@@ -3715,6 +3715,100 @@ read_tgc(struct rt_tgc_internal &shape, const union tree *leaf,
 static constexpr size_t BREP_MAX_PAIRWISE_PROFILES = 64;
 
 
+// Differences and intersections stay inside the left operand.
+static const union tree *
+enclosing_operand(const union tree *node)
+{
+    while (node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT))
+	node = node->tr_b.tb_left;
+    return node;
+}
+
+
+// A cutter box may overlap the box of a tilted member while
+// remaining outside one of its supporting planes. Test the corner
+// closest to the interior against the planes used by ray prep.
+static bool
+cutter_box_outside_arb(const ON_BoundingBox &tool, const union tree *leaf,
+    const db_i *dbip, const bn_tol *tol)
+{
+    rt_arb_internal body;
+    plane_t planes[6];
+    if (!read_validated_arb(body, leaf, dbip, tol) ||
+	!_rt_arb8_brep_planes(planes, &body, tol))
+	return false;
+    for (const auto &plane : planes) {
+	point_t nearest;
+	int components = 0;
+	for (int i = X; i <= Z; ++i) {
+	    nearest[i] = plane[i] < 0.0 ? tool.m_max[i] : tool.m_min[i];
+	    if (!ZERO(plane[i]))
+		++components;
+	}
+	// An axis-aligned face can be tangent to the bore. Require
+	// positive clearance for a dot product with cancelling terms.
+	const double distance = DIST_PNT_PLANE(nearest, plane);
+	if (distance > tol->dist || (components == 1 && distance >= 0.0))
+	    return true;
+    }
+    return false;
+}
+
+
+// Split at the midpoint so the two operands have comparable numbers
+// of members even when the group size is not a power of two.
+static const union tree *
+join_planar_halves(const union tree *const *terms, size_t count, std::list<union tree> &path)
+{
+    if (count == 1)
+	return terms[0];
+    const size_t left = (count + 1) / 2;
+    const auto *first = join_planar_halves(terms, left, path);
+    const auto *second = join_planar_halves(terms + left, count - left, path);
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_UNION, first, second);
+    return &path.back();
+}
+
+
+using CutterList = std::vector<const union tree *>;
+
+// A shared bore can be buried under different private pockets.
+// Keep each pocket on its own member, in its original order. Join
+// the planar parts before cutting the bore through the assembly.
+static const union tree *
+factor_buried_bore(std::vector<const union tree *> &terms, std::vector<CutterList> &cuts,
+    const std::vector<const union tree *> &uncut, const db_i *dbip,
+    const bn_tol *tol, std::list<union tree> &path)
+{
+    const union tree *bore = nullptr;
+    for (size_t i = 0; i < terms.size(); ++i) {
+	auto &local = cuts[i];
+	if (local.empty())
+	    continue;
+	// Each list ends with its innermost curved cutter.
+	if (bore && !trees_identical(bore, local.back()))
+	    return nullptr;
+	bore = local.back();
+	local.pop_back();
+	for (const auto *cut : local) {
+	    if (!polyhedral_expression(cut, dbip))
+		return nullptr;
+	}
+	terms[i] = apply_cuts(terms[i], local, path);
+    }
+    ON_BoundingBox bounds;
+    rt_tgc_internal cutter;
+    if (!read_tgc(cutter, bore, dbip, tol, &bounds))
+	return nullptr;
+    for (const auto *part : uncut) {
+	if (!cutter_box_outside_arb(bounds, part, dbip, tol))
+	    return nullptr;
+    }
+    return apply_cuts(join_planar_halves(terms.data(), terms.size(), path), {bore}, path);
+}
+
+
 // If a repeated set of cutters misses every uncut term, the cuts can
 // follow the whole union. This keeps the common planar subdivision
 // available until all the pieces have been joined.
@@ -3722,43 +3816,50 @@ static const union tree *
 factor_disjoint_cuts(std::vector<const union tree *> terms, const db_i *dbip,
     const bn_tol *tol, std::list<union tree> &path)
 {
-    if (!tol || terms.size() > BREP_MAX_PAIRWISE_PROFILES)
+    if (!tol || terms.size() < 3 || terms.size() > BREP_MAX_PAIRWISE_PROFILES)
 	return nullptr;
 
-    std::vector<const union tree *> tools, uncut;
-    for (auto &term : terms) {
+    std::vector<CutterList> cuts(terms.size());
+    std::vector<const union tree *> uncut;
+    CutterList tools;
+    bool identical = true;
+    for (size_t i = 0; i < terms.size(); ++i) {
+	auto &term = terms[i];
 	if (polyhedral_expression(term, dbip)) {
-	    uncut.push_back(term);
+	    uncut.push_back(enclosing_operand(term));
 	    continue;
 	}
-	if (tools.empty()) {
-	    // Peel only the left spine, stopping as soon as the base is
-	    // planar. Each piece can have its own earlier planar cuts.
-	    while (term && term->tr_op == OP_SUBTRACT && !polyhedral_expression(term, dbip)) {
-		tools.push_back(term->tr_b.tb_right);
-		term = term->tr_b.tb_left;
-	    }
-	} else {
-	    for (const auto *tool : tools) {
-		if (!term || term->tr_op != OP_SUBTRACT ||
-		    !trees_identical(term->tr_b.tb_right, tool))
-		    return nullptr;
-		term = term->tr_b.tb_left;
+	// Only peel the left spine through the innermost curved
+	// cutter. Locate it in one walk so a long chain of pockets
+	// does not need a full subtree check after each subtraction.
+	size_t count = 0;
+	for (auto *node = term; node && node->tr_op == OP_SUBTRACT; node = node->tr_b.tb_left) {
+	    const auto *tool = node->tr_b.tb_right;
+	    if (!tool)
+		return nullptr;
+	    cuts[i].push_back(tool);
+	    if (!polyhedral_expression(tool, dbip)) {
+		count = cuts[i].size();
+		term = node->tr_b.tb_left;
 	    }
 	}
-	if (!polyhedral_expression(term, dbip))
+	if (!count || !polyhedral_expression(term, dbip))
 	    return nullptr;
+	cuts[i].resize(count);
+	if (tools.empty())
+	    tools = cuts[i];
+	else if (!std::equal(tools.begin(), tools.end(), cuts[i].begin(), cuts[i].end(), trees_identical))
+	    identical = false;
     }
     if (uncut.empty() || terms.size() - uncut.size() < 2)
 	return nullptr;
+    if (!identical)
+	return factor_buried_bore(terms, cuts, uncut, dbip, tol, path);
 
-    // The left operand bounds a difference or intersection. Reject
-    // instances requiring repair or a change of coordinate system
-    // before relying on their vertex extrema.
+    // Reject instances requiring repair or a change of coordinate
+    // system before relying on their vertex extrema.
     ON_BoundingBox untouched;
     for (auto term : uncut) {
-	while (term && (term->tr_op == OP_SUBTRACT || term->tr_op == OP_INTERSECT))
-	    term = term->tr_b.tb_left;
 	ON_BoundingBox bounds;
 	if (!validated_arb_bounds(bounds, term, dbip, tol))
 	    return nullptr;
@@ -4728,16 +4829,6 @@ struct ExtrusionRadii {
 	return std::isfinite(maximum);
     }
 };
-
-
-// Differences and intersections stay inside the left operand.
-static const union tree *
-enclosing_operand(const union tree *node)
-{
-    while (node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT))
-	node = node->tr_b.tb_left;
-    return node;
-}
 
 
 // Recutting a clipped surface with its own support can fragment a
