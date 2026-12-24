@@ -289,6 +289,29 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# The cylinders extend 2^-20 mm below the bar. Check both end
+# levels and shoot along the step, halfway below the bar.
+add_brep_boolean_fixture(brep_boolean_offset_boss)
+foreach(part left first both)
+  set(faces 11)
+  set(intervals 2.75,7.25)
+  if(part STREQUAL "both")
+    set(faces 16)
+    string(APPEND intervals ",12.75,17.25")
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_offset_boss_${part} brep_boolean_offset_boss ${part}.r
+    --require-faces ${faces} --require-trim-closure --check-trim-loops
+    --require-connected-fans --require-distinct-corners
+    --max-trim-gap 0.00000005 --require-material-match --ray-tolerance 0.00000005
+    --require-interval -5,0,-1,0,0,1,0.9999990463256836,5
+    --require-interval -5,2.125,-1,0,0,1,0.9999990463256836,4.999999046325684
+    --require-interval -10,0,-0.000000476837158203125,1,0,0,${intervals}
+  )
+endforeach()
+unset(faces)
+unset(intervals)
+
 # Four cuts cross the tapered pipe end. Two turn from the other
 # pipe's wall onto its cap. Probe the taper alone, the merged walls
 # and the two separate walls on each side of the bore.
@@ -6162,6 +6185,7 @@ cmakefiles(
   brep_boolean_polar_rim.asc
   brep_boolean_meridian_cap.asc
   brep_boolean_pipe_rim.asc
+  brep_boolean_offset_boss.asc
   brep_boolean_pipe_corner.asc
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc

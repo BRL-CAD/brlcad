@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved thin steps at cylindrical B-Rep joints - Cliff Yapp
 * fixed B-Rep unions of pipes and spherical joints - Cliff Yapp
 * fixed false splits at tangent B-Rep circles - Cliff Yapp
 * fixed B-Rep cuts turning around pipe ends - Cliff Yapp

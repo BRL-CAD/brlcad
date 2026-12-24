@@ -26574,15 +26574,31 @@ add_elements(
     ON_BrepLoop &breploop = brep->NewLoop(loop_type, face);
     const double seam_model_tolerance = output_model_tolerance;
 
+    // A seam retained during edge collapse can still lose its two
+    // ends to a single section vertex. Keep their search radii
+    // disjoint on both sides of the seam, including adjacent trims.
+    const double shared_vertex_tolerance = shared_topology.VertexTolerance(edge_tolerance);
+    const bool periodic = srf->IsClosed(0) || srf->IsClosed(1);
+    const bool check_seams = periodic && shared_vertex_tolerance > ON_ZERO_TOLERANCE;
     std::vector<double> radii;
-    if (shared_topology.Restoring() && loop.Count() >= 3) {
-	radii.resize(loop.Count(), ON_DBL_MAX);
+    if ((shared_topology.Restoring() || check_seams) && loop.Count() >= 3) {
 	for (int i = 0; i < loop.Count(); ++i) {
 	    const auto &c = *loop[i];
 	    const int next = (i + 1) % loop.Count();
-	    const double width = boolean_strip_width(*srf, *loop[i ? i - 1 : loop.Count() - 1],
-		c, *loop[next], edge_tolerance);
+	    double width = 0.0;
+	    if (shared_topology.Restoring())
+		width = boolean_strip_width(*srf, *loop[i ? i - 1 : loop.Count() - 1],
+		    c, *loop[next], edge_tolerance);
+	    if (check_seams && boolean_preserve_seam(*srf, loop, i)) {
+		const auto p = boolean_surface_point_at(srf, c.PointAtStart());
+		const auto q = boolean_surface_point_at(srf, c.PointAtEnd());
+		const double span = p.DistanceTo(q);
+		if (span > ON_ZERO_TOLERANCE && span <= 2.0 * shared_vertex_tolerance)
+		    width = span;
+	    }
 	    if (width > 0.0) {
+		if (radii.empty())
+		    radii.resize(loop.Count(), ON_DBL_MAX);
 		const double limit = 0.5 * width;
 		radii[i] = std::min(radii[i], limit);
 		radii[next] = std::min(radii[next], limit);
@@ -26615,7 +26631,7 @@ add_elements(
 	const auto record = [&](ON_BrepTrim &trim) {
 	    boolean_record_trim(trim, origin, parent, parent_span);
 	};
-	if (srf->IsClosed(0) || srf->IsClosed(1)) {
+	if (periodic) {
 	    const ON_Surface::ISO iso_type = opposite_boolean_seam(*srf,
 		srf->IsIsoparametric(*loop[k]));
 	    if (iso_type != ON_Surface::not_iso) {
@@ -26874,11 +26890,6 @@ add_elements(
 	    delete c3d;
 	    continue;
 	}
-
-	// Match in model space at the precision of the cut. Reverting to
-	// the default after refinement can bind both ends of a short seam
-	// to the same intersection vertex.
-	const double shared_vertex_tolerance = shared_topology.VertexTolerance(edge_tolerance);
 
 	int start_idx = -1;
 	bool start_is_shared = false;
@@ -30271,6 +30282,7 @@ using BooleanWholeFaces = std::map<int, std::unique_ptr<TrimmedFace>>;
 struct BooleanCapContacts {
     bool diverging = false;
     bool penetrating = false;
+    double clearance = INTERSECTION_TOL;
 
     void Record(const ON_BrepFace &a, const ON_BrepFace &b);
 };
@@ -30952,8 +30964,6 @@ append_exact_sphere_sphere_ssi_event(
 void
 BooleanCapContacts::Record(const ON_BrepFace &a, const ON_BrepFace &b)
 {
-    if (diverging && penetrating)
-	return;
     ON_BoundingBox bounds(a.BoundingBox());
     bounds.Union(b.BoundingBox());
     const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
@@ -30962,7 +30972,16 @@ BooleanCapContacts::Record(const ON_BrepFace &a, const ON_BrepFace &b)
 	return;
     const ON_3dVector na = a.m_bRev ? -first.zaxis : first.zaxis;
     const ON_3dVector nb = b.m_bRev ? -second.zaxis : second.zaxis;
-    if (na * nb >= 0.0)
+    if (na * nb >= 0.0) {
+	// A cut across the side of one part can fall just outside
+	// the end of the other. Resolve the step before clipping it
+	// or joining its endpoints to the neighboring rim.
+	const double offset = std::fabs(first.DistanceTo(second.origin));
+	if (offset > roundoff && ON_CrossProduct(na, nb).Length() <= ON_ZERO_TOLERANCE)
+	    clearance = std::min(clearance, std::max(roundoff, BOOLEAN_TRIM_REFINEMENT * offset));
+	return;
+    }
+    if (diverging && penetrating)
 	return;
 
     const auto opens = [this, roundoff](const ON_BrepFace &face,
@@ -56263,15 +56282,17 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// A polygon cutting just inside a curved rim can lose a whole
 	// cap or leave only its endpoints unpaired. Keep both contacts
 	// distinct through clipping and assembly on the original inputs.
-	const bool inset_rim = status == BREP_BOOLEAN_INDETERMINATE &&
-	    operation == BOOLEAN_UNION && evidence.caps.penetrating &&
-	    (unresolved_union() || failure->reason == BREP_BOOLEAN_FAILURE_REASON_MISSING_CAP) &&
+	const bool open_union = status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
+	    (unresolved_union() || failure->reason == BREP_BOOLEAN_FAILURE_REASON_MISSING_CAP);
+	const bool inset_rim = open_union && evidence.caps.penetrating &&
 	    boolean_polygonal_boundary(*brep1) != boolean_polygonal_boundary(*brep2);
+	const bool offset_caps = open_union && evidence.caps.clearance < INTERSECTION_TOL;
 	// A cap folding back over the uncut face can hide a missed
 	// split. Refine it even though the folded trial was discarded
 	// before it could contribute a trim gap to the closure check.
 	const bool refine_split = evidence.snapped_hit || evidence.folded_cap;
-	const bool open_split = status == BREP_BOOLEAN_INDETERMINATE && (refine_split || inset_rim);
+	const bool open_split = status == BREP_BOOLEAN_INDETERMINATE &&
+	    (refine_split || inset_rim || offset_caps);
 	if (status == BREP_BOOLEAN_SUCCESS || open_split) {
 	    // A clipping plane can translate an entire cap edge onto a
 	    // nearby seam. A subsequent shallow cut magnifies the shift.
@@ -56401,10 +56422,12 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// Resolving just the section can sew them together again.
 		// Refine the hit, its partner and the short edge together.
 		const bool folded_cut = folded && operation == BOOLEAN_DIFF;
-		if (folded_cut || (split && (open_split ||
+		if (offset_caps || folded_cut || (split && (open_split ||
 		    (status == BREP_BOOLEAN_SUCCESS && error > split_limit)))) {
 		    const double previous_gap = error;
-		    const auto reason = refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
+		    const double precision = offset_caps ?
+			std::min(evidence.caps.clearance, BOOLEAN_REFINED_TRIM_TOL) : BOOLEAN_REFINED_TRIM_TOL;
+		    const auto reason = refine(precision, Trial::SPLIT);
 		    // A fine stitch can leave the short return unpaired.
 		    // Keep the refined cuts and arcs but allow the usual
 		    // endpoint clearance if the coarser loop is pinched.
