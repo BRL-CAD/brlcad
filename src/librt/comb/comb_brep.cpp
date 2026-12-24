@@ -3988,6 +3988,37 @@ struct ExtrusionBounds {
 	    std::hypot(a * n, b * n) + margin * n.Length();
     }
 
+    // Bound the plate along the sleeve axis and the bore across it.
+    // In sleeve coordinates the section is the unit disk, even for
+    // an oblique extrusion. A box around the bore would reject a
+    // concentric circle filling more than half that disk's area.
+    bool encloses_cut(const ON_BoundingBox &plate, const ExtrusionBounds &bore) const
+    {
+	const auto normal = ON_CrossProduct(a, b);
+	const double det = normal * h;
+	if (!(std::fabs(det) > margin * normal.Length()))
+	    return false;
+	const auto n = normal / det;
+	const double guard = margin * n.Length();
+	const auto mid = ON_3dVector(plate.Center()) - v;
+	const auto diagonal = plate.Diagonal();
+	const double half = 0.5 * (std::fabs(diagonal.x * n.x) +
+	    std::fabs(diagonal.y * n.y) + std::fabs(diagonal.z * n.z));
+	if (!(mid * n > half + guard && mid * n < 1.0 - half - guard))
+	    return false;
+
+	const auto u = ON_CrossProduct(b, h) / det;
+	const auto w = ON_CrossProduct(h, a) / det;
+	const auto radius = [&](const ON_3dVector &p) { return std::hypot(p * u, p * w); };
+	const auto delta = bore.v - v;
+	const double center = std::max(radius(delta), radius(delta + bore.h));
+	// The largest absolute row sum bounds the largest eigenvalue
+	// of the projected section's Gram matrix.
+	const ON_2dVector x(bore.a * u, bore.a * w), y(bore.b * u, bore.b * w);
+	const double extent = std::sqrt(std::max(x * x, y * y) + std::fabs(x * y));
+	return center + extent + (margin + bore.margin) * std::hypot(u.Length(), w.Length()) < 1.0;
+    }
+
     // Prove connector intersect bore is strictly inside this sleeve.
     // In the basis (a,b,h) the sleeve is a unit disk times [0,1].
     // Allow the full endpoint uncertainty on each supporting plane.
@@ -4027,6 +4058,40 @@ struct ExtrusionBounds {
 // inside A. Apply the identity across a row of sleeves only if each
 // bore also misses all other sleeves. This avoids computing a curved
 // intersection on E and then trying to retrace it on A.
+template <typename Connector>
+static const union tree *
+bore_sleeves(const union tree *base, const CutterList &pieces, const Connector &connector,
+    const db_i *dbip, double margin, std::list<union tree> &path)
+{
+    std::vector<ExtrusionBounds> sleeves(pieces.size()), bores(pieces.size());
+    for (size_t i = 0; i < pieces.size(); ++i) {
+	if (!sleeves[i].read(pieces[i]->tr_b.tb_left, dbip, margin) ||
+	    !bores[i].read(pieces[i]->tr_b.tb_right, dbip, margin) ||
+	    !sleeves[i].encloses_cut(connector, bores[i]))
+	    return nullptr;
+    }
+    for (size_t i = 0; i < pieces.size(); ++i) {
+	for (size_t j = 0; j < pieces.size(); ++j) {
+	    if (i == j)
+		continue;
+	    const ON_3dVector axis = sleeves[j].v - bores[i].v;
+	    if (!(bores[i].support(bores[i].v, axis) + sleeves[j].support(bores[i].v, -axis) < 0.0))
+		return nullptr;
+	}
+    }
+
+    for (const int op : {OP_UNION, OP_SUBTRACT}) {
+	for (const union tree *piece : pieces) {
+	    path.emplace_back();
+	    const union tree *operand = op == OP_UNION ? piece->tr_b.tb_left : piece->tr_b.tb_right;
+	    borrow_binary_operands(path.back(), op, base, operand);
+	    base = &path.back();
+	}
+    }
+    return base;
+}
+
+
 static bool
 join_before_boring(const union tree *shells, const union tree *link,
     const db_i *dbip, const bn_tol *tol, union tree &result, std::list<union tree> &path)
@@ -4053,46 +4118,72 @@ join_before_boring(const union tree *shells, const union tree *link,
 	return false;
     std::reverse(pieces.begin(), pieces.end());
     for (const union tree *piece : pieces) {
-	if (!piece || piece->tr_op != OP_SUBTRACT)
+	if (!piece || piece->tr_op != OP_SUBTRACT || !take_cutter(tools, piece->tr_b.tb_left))
 	    return false;
-	const auto match = std::find_if(tools.begin(), tools.end(), [piece](const union tree *tool) {
-	    return trees_identical(piece->tr_b.tb_left, tool);
-	});
-	if (match == tools.end())
-	    return false;
-	tools.erase(match);
     }
 
     ExtrusionBounds connector;
     if (!connector.read(base, dbip, tol->dist))
 	return false;
-    std::vector<ExtrusionBounds> sleeves(pieces.size()), bores(pieces.size());
-    for (size_t i = 0; i < pieces.size(); ++i) {
-	if (!sleeves[i].read(pieces[i]->tr_b.tb_left, dbip, tol->dist) ||
-	    !bores[i].read(pieces[i]->tr_b.tb_right, dbip, tol->dist) ||
-	    !sleeves[i].encloses_cut(connector, bores[i]))
-	    return false;
-    }
-    for (size_t i = 0; i < pieces.size(); ++i) {
-	for (size_t j = 0; j < pieces.size(); ++j) {
-	    if (i == j)
-		continue;
-	    const ON_3dVector axis = sleeves[j].v - bores[i].v;
-	    if (!(bores[i].support(bores[i].v, axis) + sleeves[j].support(bores[i].v, -axis) < 0.0))
-		return false;
-	}
-    }
-
-    for (const int op : {OP_UNION, OP_SUBTRACT}) {
-	for (const union tree *piece : pieces) {
-	    path.emplace_back();
-	    const union tree *operand = op == OP_UNION ? piece->tr_b.tb_left : piece->tr_b.tb_right;
-	    borrow_binary_operands(path.back(), op, base, operand);
-	    base = &path.back();
-	}
-    }
-    result = *base;
+    const auto *joined = bore_sleeves(base, pieces, connector, dbip, tol->dist, path);
+    if (!joined)
+	return false;
+    result = *joined;
     return true;
+}
+
+
+// A plate can be cut around several sleeves while neighboring
+// members already carry the bores. Cut the common pockets before
+// attaching the sleeves. Even a pocket intersecting a sleeve must
+// remove material only from the members that specified the cut.
+static const union tree *
+join_bored_plate(const CutterList &terms, const db_i *dbip, const bn_tol *tol,
+    std::list<union tree> &path)
+{
+    if (!tol || terms.size() < 2 || terms.size() > BREP_MAX_PAIRWISE_PROFILES ||
+	std::any_of(terms.begin(), terms.end(), [](const auto *t) { return t->tr_op != OP_SUBTRACT; }))
+	return nullptr;
+
+    for (const auto *term : terms) {
+	LeafDifference plate(term);
+	if (plate.tools.empty() || plate.tools.size() > BREP_MAX_PAIRWISE_PROFILES)
+	    continue;
+
+	CutterList members, sleeves, shared;
+	for (const auto *part : terms) {
+	    if (part == term)
+		continue;
+	    if (take_cutter(plate.tools, part->tr_b.tb_left)) {
+		sleeves.push_back(part);
+		shared.push_back(part->tr_b.tb_right);
+	    } else {
+		members.push_back(part);
+	    }
+	}
+	if (sleeves.empty())
+	    continue;
+
+	ON_BoundingBox bounds;
+	if (!validated_arb_bounds(bounds, plate.base, dbip, tol))
+	    continue;
+
+	shared.insert(shared.end(), plate.tools.begin(), plate.tools.end());
+	bool reordered = false;
+	for (auto &member : members) {
+	    member = LeafDifference(member).without(shared, path, reordered);
+	    if (!member)
+		return nullptr;
+	}
+	members.push_back(plate.base);
+	const auto *base = cut_joined_terms(members, plate.tools, path);
+	// The plate may sit less than one modeling tolerance inside
+	// the sleeve caps. Accept only extrusions whose raw and mapped
+	// end sections agree to the precision of these coordinates.
+	return bore_sleeves(base, sleeves, bounds, dbip,
+	    boolean_coordinate_roundoff_tolerance(bounds), path);
+    }
+    return nullptr;
 }
 
 
@@ -5458,13 +5549,15 @@ conv_tree(
 		    collect_union_terms(t, terms);
 		const auto *shared = whole_union && chain_trial && !state.prefer_planar ?
 		    factor_disjoint_cuts(terms, dbip, tol, path) : nullptr;
-		if (shared)
-		    difference = *shared;
-		const bool joints = whole_union && chain_trial && !shared &&
+		const auto *assembled = !shared && whole_union && chain_trial ?
+		    join_bored_plate(terms, dbip, tol, path) : shared;
+		if (assembled)
+		    difference = *assembled;
+		const bool joints = whole_union && chain_trial && !assembled &&
 		    group_clipped_joints(t, terms, dbip, tol, path, JointOrder::SharedCut);
 		const union tree *staged = nullptr;
 		const bool clipped = t->tr_op == OP_UNION &&
-		    (shared || (whole_union && factor_clipped_union(terms, difference, path, staged, joints)) ||
+		    (assembled || (whole_union && factor_clipped_union(terms, difference, path, staged, joints)) ||
 		     join_at_shared_cut(first, second, dbip, inner, difference, path));
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||

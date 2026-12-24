@@ -289,6 +289,31 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# A shared cut through the plates may reach the sleeve. The wall
+# inside that cut has to survive. The last two cases retain plate
+# material below a short sleeve or beyond its outside diameter.
+add_brep_boolean_fixture(brep_boolean_bored_plate)
+set(plate_checks --require-material-match --ray-tolerance 0.000005
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners)
+add_brep_boolean_success_case(
+  brep_boolean_bored_plate_through brep_boolean_bored_plate through.r
+  ${plate_checks} --require-interval -6,0,0.5,1,0,0,1,4.75,7.25,10
+)
+add_brep_boolean_success_case(
+  brep_boolean_bored_plate_intersect brep_boolean_bored_plate intersect.r
+  ${plate_checks} --require-interval -6,0,0.5,1,0,0,1,4.75,7.25,7.5,8,11
+  --require-interval 1.375,0,-2,0,0,1,1,5
+)
+add_brep_boolean_success_case(
+  brep_boolean_bored_plate_blind brep_boolean_bored_plate blind.r
+  ${plate_checks} --require-interval 0,0,-2,0,0,1,2,2.25
+)
+add_brep_boolean_success_case(
+  brep_boolean_bored_plate_offcenter brep_boolean_bored_plate offcenter.r
+  ${plate_checks} --require-interval 1.625,0,-2,0,0,1,2,3
+)
+unset(plate_checks)
+
 # The cylinders extend 2^-20 mm below the bar. Check both end
 # levels and shoot along the step, halfway below the bar.
 add_brep_boolean_fixture(brep_boolean_offset_boss)
@@ -4242,6 +4267,18 @@ add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore 215 65536 TIMEOUT 90
   --require-interval 836,88.9,0,0,0,1,152.4,377.825,390.525,457.2
   --require-interval 859,88.9,0,0,0,1,247.65,377.825,390.525,393.7)
 
+# The end sleeves project less than a millionth of a millimeter
+# below the plate. Probe the blind bore, the side walls and all
+# six intervals across the three projecting rims.
+add_exact_corpus_test(tank_car r.frm1 bored_frame 68 65536 TIMEOUT 90
+  --ray-tolerance 0.00000005 --max-trim-gap 0.00000005
+  --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 0,0,13,0,0,1,5.01666259766,5.76666355133
+  --require-interval 0,2.5,13,0,0,1,1.76666259766,5.76666259766
+  --require-interval 41.5,-4,15,0,1,0,1,2.699999809265,5.300000190735,7
+  --require-interval 41.5,-4,16,0,1,0,1.75,2.699999809265,5.300000190735,6.25
+  --require-interval -50,0,14.76666307449,1,0,0,6.25,7.199999809265,9.800000190735,10.75,47.25,48,52,52.75,89.25,90.199999809265,92.800000190735,93.75)
+
 # A long union of individually cut parts has no common tool.
 add_exact_corpus_test(tank_car r.sys1 balanced_union 46 65536 TIMEOUT 120
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
@@ -6185,6 +6222,7 @@ cmakefiles(
   brep_boolean_polar_rim.asc
   brep_boolean_meridian_cap.asc
   brep_boolean_pipe_rim.asc
+  brep_boolean_bored_plate.asc
   brep_boolean_offset_boss.asc
   brep_boolean_pipe_corner.asc
   brep_boolean_pipe_notch.asc
