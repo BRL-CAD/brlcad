@@ -66,7 +66,7 @@ boolean_spurious_line_hit(const ON_Curve &cut, const ON_Curve &rim,
 // crossing can stay in the overlap band for a long time, so stop
 // on parameter resolution rather than distance to the line.
 static double
-boolean_bracketed_crossing(const ON_NurbsCurve &curve, const ON_Line &line,
+boolean_bracketed_crossing(const ON_NurbsCurve &curve, const ON_3dPoint &origin,
     const ON_3dVector &normal, int last_side)
 {
     ON_Interval bracket = curve.Domain();
@@ -74,7 +74,7 @@ boolean_bracketed_crossing(const ON_NurbsCurve &curve, const ON_Line &line,
 	const double mid = bracket.Mid();
 	if (!bracket.Includes(mid, true))
 	    break;
-	const double offset = normal * (curve.PointAt(mid) - line.from);
+	const double offset = normal * (curve.PointAt(mid) - origin);
 	if (offset * last_side > 0.0)
 	    bracket[1] = mid;
 	else
@@ -179,7 +179,7 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 	if (count || std::fabs(normal * (curve->PointAtStart() - line.from)) <= tolerance ||
 	    std::fabs(normal * (curve->PointAtEnd() - line.from)) <= tolerance)
 	    return false;
-	boundary_parameter = boolean_bracketed_crossing(*curve, line, normal, side);
+	boundary_parameter = boolean_bracketed_crossing(*curve, line.from, normal, side);
     } else if (endpoint) {
 	// A whole span of controls on the line would allow overlap.
 	if (endpoints == BooleanEndpointMode::Ignore || count > curve->Degree())

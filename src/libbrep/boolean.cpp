@@ -18968,7 +18968,7 @@ separated_spline_side(const ON_Curve &line, const ON_NurbsCurve &curve,
 	}
 	if (!isolated)
 	    continue;
-	const double t = boolean_bracketed_crossing(curve, support, normal, end ? -side : side);
+	const double t = boolean_bracketed_crossing(curve, support.from, normal, end ? -side : side);
 	const auto point = curve.PointAt(t);
 	if (tip.DistanceTo(point) <= tolerance && corner.DistanceTo(point) <= tolerance)
 	    return true;
@@ -36038,6 +36038,51 @@ complete_planar_section(ON_ClassArray<SharedSSICurve> &sections,
 }
 
 
+// Two Newton solves can disagree along a nearly parallel edge even
+// though both residuals round to zero. A single sign change in the
+// controls of a positive-weight Bezier proves that there is just one
+// plane crossing. Bracket it in local coordinates and verify both lifts.
+static bool
+unique_plane_crossing(const ON_Curve &edge, const ON_Surface &surface,
+    double &t, ON_3dPoint &uv, double roundoff)
+{
+    AffinePlanarSurface map;
+    ON_NurbsCurve curve;
+    if (edge.SpanCount() != 1 || !affine_planar_surface_mapping(&surface, map) ||
+	edge.GetNurbForm(curve) != 1 || curve.Domain() != edge.Domain() ||
+	curve.SpanCount() != 1 || !curve.IsClamped() ||
+	!curve.Translate(ON_3dPoint::Origin - map.m_southwest))
+	return false;
+
+    const auto normal = map.SupportingPlane().zaxis;
+    int side = 0, changes = 0;
+    for (int i = 0; i < curve.CVCount(); ++i) {
+	ON_3dPoint control;
+	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, control) || !control.IsValid())
+	    return false;
+	const double d = normal * (control - ON_3dPoint::Origin);
+	if (fabs(d) <= roundoff)
+	    return false;
+	const int sign = d > 0.0 ? 1 : -1;
+	if (side && side != sign)
+	    ++changes;
+	side = sign;
+    }
+    if (changes != 1)
+	return false;
+
+    const double root = boolean_bracketed_crossing(curve, ON_3dPoint::Origin, normal, side);
+    const auto point = edge.PointAt(root);
+    ON_2dPoint st;
+    if (!point.IsValid() || !map.ParametersAt(point, st) || !map.m_u_domain.Includes(st.x) ||
+	!map.m_v_domain.Includes(st.y) || !(surface.PointAt(st.x, st.y).DistanceTo(point) <= roundoff))
+	return false;
+    t = root;
+    uv = ON_3dPoint(st);
+    return true;
+}
+
+
 // Cancellation at large model coordinates can stall an otherwise
 // transverse Newton solve. Retry exact native NURBS in one local frame,
 // then verify the root on the original geometry at the same precision.
@@ -36157,6 +36202,7 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	size_t neighbor = 0;
 	size_t neighbors = 0;
 	size_t close_neighbors = 0;
+	bool on_shared_edge = false;
     };
     std::vector<End> ends;
     for (int i = 0; i < sections.Count(); ++i) {
@@ -36188,6 +36234,50 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	    };
 	    record(ends[i], j);
 	    record(ends[j], i);
+	}
+    }
+
+    // A short section can put both its endpoints inside the search
+    // radius. On refinement prefer the unique neighbor that shares a
+    // straight source edge at both estimates. Still require a mutual
+    // match and a verified crossing before changing either section.
+    const bool refined_union = unite && boolean_ssi_tolerance < INTERSECTION_TOL;
+    if (refined_union) {
+	for (auto &p : ends) {
+	    if (p.neighbors < 2 || p.close_neighbors)
+		continue;
+	    const auto &x = sections[p.section];
+	    auto match = ends.end();
+	    auto it = std::lower_bound(ends.begin(), ends.end(), p.point.x - limit,
+		[](const End &end, double min_x) { return end.point.x < min_x; });
+	    for (; it != ends.end() && it->point.x - p.point.x <= limit; ++it) {
+		const auto &q = *it;
+		if (p.section == q.section || p.point.DistanceTo(q.point) > limit)
+		    continue;
+		const auto &y = sections[q.section];
+		const int side = x.m_face_index[0] == y.m_face_index[0] ? 0 : 1;
+		const int common = x.m_face_index[side];
+		if (common != y.m_face_index[side])
+		    continue;
+		int index;
+		const ON_Line gap(p.point, q.point);
+		const auto *edge = boolean_unique_shared_source_edge(a, b,
+		    x.m_face_index[1 - side], y.m_face_index[1 - side], index, &gap, roundoff);
+		if (!edge || edge->Degree() != 1 || edge->SpanCount() != 1)
+		    continue;
+		const ON_Line line(edge->PointAtStart(), edge->PointAtEnd());
+		if (line.DistanceTo(p.point) > roundoff || line.DistanceTo(q.point) > roundoff)
+		    continue;
+		if (match != ends.end()) {
+		    match = ends.end();
+		    break;
+		}
+		match = it;
+	    }
+	    if (match != ends.end()) {
+		p.neighbor = match - ends.begin();
+		p.on_shared_edge = true;
+	    }
 	}
     }
 
@@ -36280,7 +36370,7 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	    record("connector");
 	    continue;
 	}
-	if (p.neighbors != 1 || q.neighbors != 1) {
+	if ((p.neighbors != 1 && !p.on_shared_edge) || (q.neighbors != 1 && !q.on_shared_edge)) {
 	    record("ambiguous");
 	    continue;
 	}
@@ -36317,17 +36407,27 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	    record("crossing", q.section);
 	    continue;
 	}
-	const ON_3dPoint point = edge->PointAt(t);
+	ON_3dPoint point = edge->PointAt(t);
 	root_gap = point.DistanceTo(edge->PointAt(other));
-	if (uv.DistanceTo(peer) > ON_SQRT_EPSILON ||
-	    root_gap > boolean_loop_closure_tolerance(roundoff)) {
-	    record("distinct");
-	    continue;
+	const bool bracket = p.on_shared_edge || q.on_shared_edge ||
+	    uv.DistanceTo(peer) > ON_SQRT_EPSILON || root_gap > boolean_loop_closure_tolerance(roundoff);
+	if (bracket) {
+	    // Preserve the two original estimates in the diagnostic.
+	    double root;
+	    if (!refined_union || coincident ||
+		!unique_plane_crossing(*edge, *surface, root, uv, roundoff)) {
+		record("distinct");
+		continue;
+	    }
+	    point = edge->PointAt(root);
+	    if (point.DistanceTo(p.point) > limit || point.DistanceTo(q.point) > limit) {
+		record("distant");
+		continue;
+	    }
 	}
 
-	// Both crossings identify the same input-edge root. Select the
-	// update for each representation: a linear/cubic pair needs
-	// different methods even when its initial gap is small.
+	// A linear/cubic pair needs different updates on the two
+	// representations even when its initial gap is small.
 	const auto update = [&](SharedSSICurve &section, int end) {
 	    if (coincident)
 		return fit_coincident_trace(section, end, side, *surface,
@@ -36348,7 +36448,7 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	}
 	first.SwapGeometry(x);
 	second.SwapGeometry(y);
-	record(coincident ? "trace_joined" : "joined");
+	record(coincident ? "trace_joined" : bracket ? "bracketed" : "joined");
     }
 }
 

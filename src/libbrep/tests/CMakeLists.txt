@@ -305,6 +305,19 @@ foreach(side first last)
   )
 endforeach()
 
+# The cap crosses the underside of the arch at a very shallow
+# angle. Check the gap as it narrows and the solid beyond it.
+foreach(part cap cap_reverse cap_back)
+  add_brep_boolean_success_case(
+    brep_boolean_leaning_arch_${part} brep_boolean_leaning_arch ${part}.r
+    --require-material-match --ray-tolerance 0.00000005
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-interval 4200,4900,-1,0,0,1,1,3001.000045,3001.00007674417,7001
+    --require-interval 4200,5400,-1,0,0,1,1,3001.000045,3001.00005542635,7001
+    --require-interval 4200,6000,-1,0,0,1,1,7001
+  )
+endforeach()
+
 # The front and rear cuts can be evaluated separately. The inner
 # shell of the middle cutter must stay with its enclosing shell
 # so that the material between 4000 and 5000 survives.

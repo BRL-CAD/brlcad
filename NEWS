@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep trim gaps where edges graze a plane - Cliff Yapp
 * fixed missing B-Rep edges at shallow wall joints - Cliff Yapp
 * fixed B-Rep cuts at grazing plane and cylinder crossings - Cliff Yapp
 * fixed B-Rep subtraction of widely separated cutters - Cliff Yapp
