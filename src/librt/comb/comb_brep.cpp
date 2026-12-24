@@ -2740,6 +2740,32 @@ join_union_terms(const std::vector<const union tree *> &terms, std::list<union t
 }
 
 
+// A left-deep union can split the same wall before each new
+// attachment. Pair neighboring members in rounds to limit how
+// often the intermediate boundaries have to be intersected.
+static const union tree *
+balanced_union(std::vector<const union tree *> &terms, std::list<union tree> &path)
+{
+    // A single pair has no alternative association.
+    if (terms.size() < 3)
+	return nullptr;
+    while (terms.size() > 1) {
+	size_t count = 0;
+	for (size_t i = 0; i < terms.size(); i += 2) {
+	    const union tree *term = terms[i];
+	    if (i + 1 < terms.size()) {
+		path.emplace_back();
+		borrow_binary_operands(path.back(), OP_UNION, term, terms[i + 1]);
+		term = &path.back();
+	    }
+	    terms[count++] = term;
+	}
+	terms.resize(count);
+    }
+    return terms.front();
+}
+
+
 // A cut repeated on every term distributes over their union. Moving it
 // outside exposes terms that can absorb other cuts, for example
 // ((A - B) - D) union ((B - C) - D) union (C - D) = (C union (A union B)) - D.
@@ -3072,7 +3098,7 @@ group_adjacent_polyhedra(std::vector<const union tree *> &terms,
 // Lifting a tool out of the right side of a difference would instead
 // remove material that the original expression kept.
 static const union tree *
-factor_planar_terms(const std::vector<const union tree *> &terms,
+factor_common_tools(const std::vector<const union tree *> &terms,
     const db_i *dbip, std::list<union tree> &path)
 {
     std::vector<const union tree *> tools;
@@ -3117,10 +3143,11 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
 	groups.push_back(term);
     }
     group_adjacent_polyhedra(groups, dbip, path);
-    if (groups.size() == terms.size())
-	return nullptr;
+    if (groups.size() != terms.size())
+	return cut_joined_terms(groups, tools, path);
 
-    return cut_joined_terms(groups, tools, path);
+    const auto *joined = balanced_union(groups, path);
+    return joined ? apply_cuts(joined, tools, path) : nullptr;
 }
 
 
@@ -3273,8 +3300,8 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
 	return NULL;
     }
 
-    if (const auto *planar = factor_planar_terms(terms, dbip, path))
-	return planar;
+    if (const auto *factored = factor_common_tools(terms, dbip, path))
+	return factored;
 
     // A single wall can meet both pieces of a drilled joint.
     // Attach it to the joint before the prefix splits the wall.
@@ -5533,7 +5560,7 @@ conv_tree(
 		// before the shared cuts. Never branch inside an exact retry.
 		if (adjacent && !shared && !state.retrying_exact &&
 		    adjacent->tr_op == OP_SUBTRACT && t->tr_b.tb_right->tr_op == OP_SUBTRACT)
-		    joint = factor_planar_terms({adjacent, t->tr_b.tb_right}, dbip, reduced_path);
+		    joint = factor_common_tools({adjacent, t->tr_b.tb_right}, dbip, reduced_path);
 		// Independently clipped neighbors can meet at nearly coplanar
 		// caps without sharing a cutter. Retain the last pair of operands
 		// until the next union succeeds. Defer the face search to failure.
@@ -5850,9 +5877,15 @@ conv_tree(
 	// change which side of a narrow return acquires a split vertex.
 	if (!alternate && t->tr_op == OP_UNION) {
 	    std::vector<const union tree *> terms;
-	    if (collect_union_terms(t, terms) &&
-		group_clipped_joints(t, terms, dbip, tol, path, JointOrder::WallsFirst))
-		alternate = join_union_terms(terms, path);
+	    if (collect_union_terms(t, terms)) {
+		if (group_clipped_joints(t, terms, dbip, tol, path, JointOrder::WallsFirst))
+		    alternate = join_union_terms(terms, path);
+		else if (!perturbed) {
+		    const auto *balanced = balanced_union(terms, path);
+		    if (balanced && !trees_identical(t, balanced))
+			alternate = balanced;
+		}
+	    }
 	}
 	if (t->tr_op == OP_SUBTRACT) {
 	    // Ordering by removed volume can leave two overlapping tools

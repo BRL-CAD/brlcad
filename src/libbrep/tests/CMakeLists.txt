@@ -4084,6 +4084,20 @@ foreach(component r.tank8 r.tank9)
     --require-distinct-corners --require-connected-fans)
 endforeach()
 
+# A long union of individually cut parts has no common tool.
+add_exact_corpus_test(tank_car r.sys1 balanced_union 46 65536 TIMEOUT 120
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
+# The hub, spokes and pins all stop on one oblate spheroid.
+# Probe the shared cut and the three different upper surfaces.
+add_exact_corpus_test(tank_car r.tank10 common_tool 33 65536 TIMEOUT 120
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 0.2,0.1,50,0,0,1,2.74713217,4.76679993
+  --require-interval 1,-1.75,50,0,0,1,2.70865234,4.51680946
+  --require-interval 1.5,-2.55,50,0,0,1,2.66253526,5.76679993)
+
 # A plate and an elliptical lug share the first bore. The second
 # bore only cuts the plate and its extension. Probe all three spans
 # through the lug and the continuous bar across the planar joint.
