@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep conversion of nested mixed assemblies - Cliff Yapp
 * fixed B-Rep unions at collinear face vertices - Cliff Yapp
 * fixed interior sheets left by flush B-Rep unions - Cliff Yapp
 * fixed B-Rep unions interrupted by curved attachments - Cliff Yapp

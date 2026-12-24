@@ -4354,6 +4354,31 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_castle_gatehouse PROPERTIES TIMEOUT 315)
 
+# Assemble the towers, walls and floor before joining the gatehouse.
+# The nested gatehouse still needs its own planar group and local
+# grille bounds. The back wall has a window whose sill is at 2200.
+# Probe both grilles on either side of the sill, then both pillars,
+# the cap and the step where the base meets the short wall.
+brlcad_add_test(
+  NAME brep_corpus_castle_assembly
+  COMMAND test_brep_corpus
+    --database ${CMAKE_BINARY_DIR}/share/db/castle.g
+    --component castle
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_castle_assembly.csv
+    --rays 65536 --timeout-ms 600000 --ray-tolerance 0.000005
+    --require-semantic-pass --require-material-match --require-fidelity approximate
+    --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+    --require-interval 8900,-2000,2199,0,1,0,4430.0000153,4569.9999847,7030.0000153,7169.9999847,16449.9993796901,16849.9995016901
+    --require-interval 8900,-2000,2201,0,1,0,4430.0000153,4569.9999847,7030.0000153,7169.9999847
+    --require-interval 7500,-2000,2200,0,1,0,4000,7600,16449.9992572982,16849.9993792982
+    --require-interval 10350,-2000,2200,0,1,0,4000,7600,16449.9995064532,16849.9996284532
+    --require-interval 10500,-2000,2999,0,1,0,3900,7700,16449.9995195666,16849.9996415666
+    --require-interval 10500,-2000,3001,0,1,0,4000.0001836315,7599.9966121663,16449.9995195666,16849.9996415666
+    --require-interval 11100,-2000,799,0,1,0,1700,17649.9996940203
+    --require-interval 11100,-2000,801,0,1,0,4550,17249.9996940203
+)
+set_tests_properties(brep_corpus_castle_assembly PROPERTIES TIMEOUT 615)
+
 # A prior cut trims the cylinder at the opposite end. The first torus
 # overlaps its wall by about 0.0000003 mm. The second fits inside the
 # annulus with clearance on both sides.

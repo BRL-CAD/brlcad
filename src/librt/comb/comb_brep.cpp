@@ -3848,8 +3848,8 @@ static const union tree *
 group_named_planes(const std::vector<const union tree *> &terms,
     const db_i *dbip, std::list<union tree> &path, const union tree *&group)
 {
-    // There must be two planar parts, a body and an attachment.
-    if (terms.size() < 4)
+    // At least two planar parts separated by a curved one.
+    if (terms.size() < 3)
 	return nullptr;
     for (const auto *term : terms) {
 	if (term->tr_op != OP_DB_LEAF || !term->tr_l.tl_name)
@@ -3873,8 +3873,16 @@ group_named_planes(const std::vector<const union tree *> &terms,
 	    curved.push_back(terms[i]);
 	}
     }
-    if (!interrupted || curved.size() < 2)
+    if (!interrupted)
 	return nullptr;
+
+    // With just one curved member, keep it out of every intermediate
+    // union. Pair adjacent planar members in the same rounds used for
+    // an independent assembly so the final cut sees the complete rim.
+    if (curved.size() == 1) {
+	group = planes.size() == 2 ? join_union_terms(planes, path) : balanced_union(planes, path);
+	return join_union_terms({group, curved.front()}, path);
+    }
 
     group = join_planar_halves(planes.data(), planes.size(), path);
     const auto *body = join_union_terms({curved.front(), group}, path);
@@ -5711,7 +5719,10 @@ conv_tree(
 			paired_tgc_cuts(first, second, dbip, tol, inner, difference));
 		const union tree *plan = reordered ? &difference : nullptr;
 		const union tree *plane_group = nullptr;
-		if (!plan && whole_union && chain_trial && !state.prefer_planar && !state.planar_group)
+		// A named curved member can itself contain an interrupted
+		// planar group. The enclosing plan passes OP_UNION to keep
+		// its own chain fixed. Independent combinations start anew.
+		if (!plan && whole_union && chain_trial && !state.prefer_planar)
 		    plan = group_named_planes(terms, dbip, path, plane_group);
 		while (plan) {
 		    // A reordered operation can be harder than the original.
