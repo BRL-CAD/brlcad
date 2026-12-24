@@ -1123,12 +1123,16 @@ record_tree_failure(BooleanConversionState &state,
 }
 
 
-// Choose the representation for the whole expression. Repartitioning a
-// pair of planes can change the parameterization used by a later curved
-// cut. A combination leaf can also hide curved operands, so only opt in
-// when the directory already identifies every leaf as a polyhedron.
+// Repartitioning a pair of planes can change the parameterization
+// used by a later curved cut. Only look through named combinations
+// when choosing the strategy for the whole expression. Local rewrites
+// still require primitive leaves in the expression they inspect.
+using PolyhedralCombinations = std::map<const directory *, bool>;
+
+
 static bool
-polyhedral_expression(const union tree *tree, const struct db_i *dbip)
+polyhedral_expression(const union tree *tree, const struct db_i *dbip,
+    PolyhedralCombinations *combinations = nullptr)
 {
     if (!tree)
 	return false;
@@ -1136,15 +1140,32 @@ polyhedral_expression(const union tree *tree, const struct db_i *dbip)
 	case OP_UNION:
 	case OP_INTERSECT:
 	case OP_SUBTRACT:
-	    return polyhedral_expression(tree->tr_b.tb_left, dbip) &&
-		polyhedral_expression(tree->tr_b.tb_right, dbip);
+	    return polyhedral_expression(tree->tr_b.tb_left, dbip, combinations) &&
+		polyhedral_expression(tree->tr_b.tb_right, dbip, combinations);
 	case OP_DB_LEAF: {
 	    if (!tree->tr_l.tl_name)
 		return false;
 	    const struct directory *dp = db_lookup(dbip, tree->tr_l.tl_name, LOOKUP_QUIET);
-	    return dp && dp->d_major_type == DB5_MAJORTYPE_BRLCAD &&
-		(dp->d_minor_type == DB5_MINORTYPE_BRLCAD_ARB8 ||
-		 dp->d_minor_type == DB5_MINORTYPE_BRLCAD_ARBN);
+	    if (!dp || dp->d_major_type != DB5_MAJORTYPE_BRLCAD)
+		return false;
+	    if (dp->d_minor_type != DB5_MINORTYPE_BRLCAD_COMBINATION || !combinations)
+		return dp->d_minor_type == DB5_MINORTYPE_BRLCAD_ARB8 ||
+		    dp->d_minor_type == DB5_MINORTYPE_BRLCAD_ARBN;
+
+	    // A repeated instance has the same surface types under any
+	    // affine transform. An active entry stays false on a cycle.
+	    auto entry = combinations->emplace(dp, false);
+	    if (!entry.second)
+		return entry.first->second;
+	    struct rt_db_internal internal;
+	    RT_DB_INTERNAL_INIT(&internal);
+	    if (rt_db_get_internal(&internal, dp, dbip, bn_mat_identity) < 0)
+		return false;
+	    const auto *comb = static_cast<const rt_comb_internal *>(internal.idb_ptr);
+	    entry.first->second = internal.idb_type == ID_COMBINATION && comb &&
+		comb->magic == RT_COMB_MAGIC && polyhedral_expression(comb->tree, dbip, combinations);
+	    rt_db_free_internal(&internal);
+	    return entry.first->second;
 	}
 	default:
 	    return false;
@@ -5617,14 +5638,6 @@ conv_tree(
 			failure_stage = RT_BREP_FAILURE_STAGE_TREE_STRUCTURE;
 			failure_reason = RT_BREP_FAILURE_REASON_INVALID_TREE;
 		    } else {
-			// The isolated worker wraps each named object in a single
-			// leaf. Only at the root can we classify the enclosed tree
-			// without changing how a later curved cut is evaluated.
-			if (at_root && intern.idb_type == ID_COMBINATION &&
-			    intern.idb_ptr) {
-			    const auto *comb = static_cast<const rt_comb_internal *>(intern.idb_ptr);
-			    state.prefer_planar = polyhedral_expression(comb->tree, dbip);
-			}
 			// Wind tapered profiles outward at the base. A reflected
 			// frame otherwise reverses parameter traversal through
 			// narrow cuts. Negating B and D together maps t to -t
@@ -6103,7 +6116,8 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
     int status = BREP_BOOLEAN_INTERNAL_ERROR;
     state.root_tree = cip->tree;
     try {
-	state.prefer_planar = polyhedral_expression(cip->tree, dbip);
+	PolyhedralCombinations combinations;
+	state.prefer_planar = polyhedral_expression(cip->tree, dbip, &combinations);
 	std::unique_ptr<BooleanOccurrenceScope> scope;
 	if (state.capture_failure_snapshot) {
 	    BooleanOccurrence root;

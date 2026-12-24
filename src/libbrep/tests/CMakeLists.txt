@@ -3931,6 +3931,15 @@ endfunction()
 add_exact_corpus_test(cube cloud.r.bak bounded_halfspace 3 16384
   --ray-tolerance 0.000005 --require-trim-closure)
 
+# Named subassemblies hide the planar operands. Use a common subdivision
+# through repeated unions, including the narrow cuts in the walkway.
+add_exact_corpus_test(castle tower nested_polyhedra 207 16384
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+add_exact_corpus_test(castle wall repeated_polyhedra 249 16384
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
 # Explicitly requested air regions have geometry on both sides of the
 # comparison.  Default ray prep used to discard the CSG reference.
 add_exact_corpus_test(m35 r11 air 6 16384 --require-trim-closure)
