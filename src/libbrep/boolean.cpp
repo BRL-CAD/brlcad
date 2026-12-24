@@ -29655,17 +29655,6 @@ get_point_inside_trimmed_face(const TrimmedFace *tface)
 }
 
 
-static bool
-complete_ring_torus(const ON_Brep &solid, ON_Torus &ring)
-{
-    if (solid.m_F.Count() != 1 || !solid.IsSurface() || !solid.IsSolid())
-	return false;
-    const ON_RevSurface *surface = ON_RevSurface::Cast(solid.m_F[0].SurfaceOf());
-    return surface && ON_ArcCurve::Cast(surface->m_curve) && surface->IsTorus(&ring) &&
-	ring.IsValid() && ring.MajorRadius() > ring.MinorRadius();
-}
-
-
 // A cap just beyond the axial extent of a torus leaves a narrow
 // strip on the adjoining wall. Bound the gap over the entire ring
 // to exclude tangency and cuts through only part of the rim.
@@ -29673,7 +29662,7 @@ static bool
 thin_torus_cap(const ON_Brep &body, const ON_Brep &peer)
 {
     ON_Torus ring;
-    if (!complete_ring_torus(body, ring))
+    if (!brep_boolean_complete_ring_torus(body, ring))
 	return false;
     for (int i = 0; i < peer.m_F.Count(); ++i) {
 	const ON_Surface *face = peer.m_F[i].SurfaceOf();
@@ -29697,7 +29686,7 @@ static bool
 ring_torus_side(const ON_Brep &solid, const ON_3dPoint &point, bool &inside)
 {
     ON_Torus ring;
-    if (!complete_ring_torus(solid, ring))
+    if (!brep_boolean_complete_ring_torus(solid, ring))
 	return false;
 
     const ON_3dVector offset = point - ring.Center();
@@ -55438,12 +55427,12 @@ retry_centered_cut(ON_Brep *result, const ON_Brep &first,
 // circles at different vertices. Only a complete ring can be rotated
 // about its axis to match the cylindrical seam without moving any trim.
 static std::unique_ptr<ON_Brep>
-align_shallow_torus_section(const ON_Brep &body, const ON_Brep &peer)
+align_shallow_torus_section(const ON_Brep &body, const ON_Brep &peer, double &side_tol)
 {
     constexpr int capped_cylinder_faces = 3;
     ON_Torus ring;
     if (peer.m_F.Count() != capped_cylinder_faces ||
-	!complete_ring_torus(body, ring) || !peer.IsSolid())
+	!brep_boolean_complete_ring_torus(body, ring) || !peer.IsSolid())
 	return nullptr;
     const ON_3dVector axis = ring.Axis();
     const ON_3dPoint center = ring.Center();
@@ -55451,14 +55440,20 @@ align_shallow_torus_section(const ON_Brep &body, const ON_Brep &peer)
     for (int i = 0; i < peer.m_F.Count(); ++i) {
 	const ON_Surface *wall = peer.m_F[i].SurfaceOf();
 	ON_Cylinder cylinder;
-	if (!wall || !peer.FaceIsSurface(i) || (!wall->IsClosed(0) && !wall->IsClosed(1)) ||
+	// A cut at the far end can trim the wall without moving its seam.
+	if (!wall || (!wall->IsClosed(0) && !wall->IsClosed(1)) ||
 	    !wall->IsCylinder(&cylinder, tol) || !cylinder.IsValid())
 	    continue;
 	const double radius = cylinder.circle.Radius();
 	const double depth = ring.MinorRadius() - std::fabs(radius - ring.MajorRadius());
-	if (depth <= tol || depth > INTERSECTION_TOL ||
-	    radius * ON_CrossProduct(axis, cylinder.Axis()).Length() > tol ||
-	    ON_CrossProduct(center - cylinder.circle.Center(), axis).Length() > tol)
+	// The two circles can be well separated axially even when the
+	// radial penetration lies below the usual trim tolerance. Require
+	// the common axis and the side test to resolve that penetration.
+	const double clearance = depth > tol ? tol : BOOLEAN_TANGENT_RIM_TOL;
+	if (depth <= clearance || depth > INTERSECTION_TOL ||
+	    radius * ON_CrossProduct(axis, cylinder.Axis()).Length() > clearance ||
+	    ON_CrossProduct(center - cylinder.circle.Center(), axis).Length() > clearance ||
+	    (depth <= tol && !wall->IsCylinder(nullptr, clearance)))
 	    continue;
 
 	const auto seam = [&](const ON_Surface &surface, ON_3dVector &radial) {
@@ -55471,12 +55466,13 @@ align_shallow_torus_section(const ON_Brep &body, const ON_Brep &peer)
 	    return nullptr;
 
 	std::unique_ptr<ON_Brep> aligned(new ON_Brep(body));
-	if (radius * (from - to).Length() > tol) {
+	if (radius * (from - to).Length() > clearance) {
 	    ON_Xform rotation;
 	    rotation.Rotation(ON_CrossProduct(from, to) * axis, from * to, axis, center);
 	    if (!aligned->Transform(rotation) || !aligned->IsValid() || !aligned->IsSolid())
 		return nullptr;
 	}
+	side_tol = clearance;
 	return aligned;
     }
     return nullptr;
@@ -55643,12 +55639,13 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	const bool first_is_single = brep1->m_F.Count() == 1;
 	const ON_Brep *&body = first_is_single ? brep1 : brep2;
 	const ON_Brep *peer = first_is_single ? brep2 : brep1;
-	auto aligned = align_shallow_torus_section(*body, *peer);
+	double alignment_tol;
+	auto aligned = align_shallow_torus_section(*body, *peer, alignment_tol);
 	if (aligned) {
 	    body = aligned.get();
 	    // The usual coincidence test would keep whichever wall
 	    // was processed first. Only refine this operation's side test.
-	    boolean_classification_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	    boolean_classification_tolerance = alignment_tol;
 	}
 
 	int status = BREP_BOOLEAN_INDETERMINATE;

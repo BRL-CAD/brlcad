@@ -919,6 +919,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The exposed end of the tube has two narrow annuli. Check that both
+# survive and that the ring closes the wall without filling the bore.
+foreach(order lip reversed-lip)
+  add_brep_boolean_success_case(
+    brep_boolean_shallow_tire_${order} brep_boolean_shallow_tire ${order}.r
+    --require-faces 6 --check-trim-loops --require-distinct-corners --require-connected-fans
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --require-interval 1.1,0,-1,0,0,1,1,3.15
+    --require-interval -2,0,2.09,1,0,0,0.78,1.02,2.98,3.22
+  )
+endforeach()
+
 # The disk extends just beyond the center plane of the torus.
 # Treating the thin strip inside the fillet as coincident leaves
 # an annular face with no matching edge.
@@ -3990,6 +4002,15 @@ add_exact_corpus_test(castle tower nested_polyhedra 207 16384
 add_exact_corpus_test(castle wall repeated_polyhedra 249 16384
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans)
+
+# A prior cut trims the cylinder at the opposite end. The first torus
+# overlaps its wall by about 0.0000003 mm. The second fits inside the
+# annulus with clearance on both sides.
+foreach(component r.tank8 r.tank9)
+  add_exact_corpus_test(tank_car ${component} rounded_lip 10 262144
+    --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+    --require-distinct-corners --require-connected-fans)
+endforeach()
 
 # Explicitly requested air regions have geometry on both sides of the
 # comparison.  Default ray prep used to discard the CSG reference.

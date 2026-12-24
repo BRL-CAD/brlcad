@@ -23,6 +23,36 @@
 #include "boolean_source.h"
 
 
+bool
+brep_boolean_complete_ring_torus(const ON_Brep &solid, ON_Torus &ring)
+{
+    if (solid.m_F.Count() != 1 || !solid.IsSurface() || !solid.IsSolid())
+	return false;
+    const ON_RevSurface *surface = ON_RevSurface::Cast(solid.m_F[0].SurfaceOf());
+    return surface && ON_ArcCurve::Cast(surface->m_curve) && surface->IsTorus(&ring) &&
+	ring.IsValid() && ring.MajorRadius() > ring.MinorRadius();
+}
+
+
+// Use the exact rim on both sides. Mapping Euclidean control points
+// alone drops the rational weights and enlarges the hole between knots.
+static bool
+attach_planar_rim(ON_Brep &out, ON_BrepFace &cap, ON_BrepEdge &rim,
+    ON_BrepLoop::TYPE type, const ON_Plane &plane, const AffinePlanarSurface &map, double tol)
+{
+    if (rim.TrimCount() != 1 || !rim.IsClosed())
+	return false;
+    std::unique_ptr<ON_Curve> trim(affine_planar_parameter_curve(rim, plane, map, tol));
+    const ON_BrepTrim &side = *rim.Trim(0);
+    const bool reverse = (side.m_bRev3d != side.Face()->m_bRev) == cap.m_bRev;
+    if (!trim || (reverse && !trim->Reverse()))
+	return false;
+    ON_BrepLoop &loop = out.NewLoop(type, cap);
+    out.NewTrim(rim, reverse, loop, out.AddTrimCurve(trim.release()));
+    return true;
+}
+
+
 /* When all but one of the cutter's constraints contain the spheroid,
  * an axial cut is just a trim of its generating meridian.  Keep the
  * circles and the polar seam as natural edges.  In particular a cylinder
@@ -212,9 +242,6 @@ clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
 }
 
 
-// Use the exact rim on both sides. Mapping the Euclidean control
-// points alone drops the rational weights and enlarges the hole
-// between the quadrant endpoints.
 static bool
 close_annulus(ON_Brep &out, double tol)
 {
@@ -228,15 +255,7 @@ close_annulus(ON_Brep &out, double tol)
 	ON_BrepEdge &rim = out.m_E[i];
 	if (rim.TrimCount() != 1 || !rim.IsClosed())
 	    continue;
-	std::unique_ptr<ON_Curve> trim(affine_planar_parameter_curve(
-	    rim, plane, map, tol));
-	const ON_BrepTrim &side = *rim.Trim(0);
-	const bool reverse = (side.m_bRev3d != side.Face()->m_bRev) == cap.m_bRev;
-	if (!trim || (reverse && !trim->Reverse()))
-	    return false;
-	ON_BrepLoop &loop = out.NewLoop(ON_BrepLoop::inner, cap);
-	out.NewTrim(rim, reverse, loop, out.AddTrimCurve(trim.release()));
-	return true;
+	return attach_planar_rim(out, cap, rim, ON_BrepLoop::inner, plane, map, tol);
     }
     return false;
 }
@@ -633,6 +652,89 @@ join(ON_Brep &out, const BooleanCircularCap &first, const BooleanCircularCap &se
 	    return false;
     }
     return out.Compact();
+}
+
+
+// If a ring lies strictly between the walls of a tube at its end
+// plane, the tube contains the inward half of the torus. The two
+// remaining planar strips may each be thinner than the intersection
+// tolerance. Keep their four distinct circles as natural edges.
+static bool
+join_ring(ON_Brep &out, const ON_Brep &body, const ON_Brep &torus,
+    const ON_Torus &ring, double tol)
+{
+    const double major = ring.MajorRadius(), minor = ring.MinorRadius();
+    const ON_3dPoint center = ring.Center();
+    if (!body.IsSolid() || !torus.m_F[0].IsClosed(0) || !torus.m_F[0].IsClosed(1))
+	return false;
+
+    for (int i = 0; i < body.m_F.Count(); ++i) {
+	const ON_BrepFace &face = body.m_F[i];
+	BooleanCircularCap cap;
+	if (face.LoopCount() != 2 || !boolean_circular_cap(face, cap, tol))
+	    continue;
+	const ON_3dVector axis = cap.plane.zaxis;
+	if (cap.circles[0].Center().DistanceTo(center) > tol ||
+	    cap.circles[1].Center().DistanceTo(center) > tol ||
+	    ON_CrossProduct(axis, ring.Axis()).Length() * (major + minor) > tol ||
+	    cap.circles[0].Radius() <= major + minor + tol ||
+	    cap.circles[1].Radius() >= major - minor - tol ||
+	    !boolean_supporting_cap(cap, tol, -minor - tol))
+	    continue;
+
+	// No other face reaches the band. Both incident walls must
+	// stay cylindrical throughout it, including the bore.
+	for (int k : {0, 1}) {
+	    const ON_BrepFace *side = wall(face, k);
+	    ON_Cylinder cylinder;
+	    if (!side || !side->IsCylinder(&cylinder, tol) || !cylinder.IsValid() ||
+		ON_CrossProduct(axis, cylinder.Axis()).Length() * (major + minor) > tol)
+		return false;
+	}
+
+	const ON_3dVector radial = cap.plane.xaxis;
+	const ON_Plane section(center + major * radial, radial, axis);
+	ON_RevSurface *surface = new ON_RevSurface;
+	surface->m_angle.Set(0.0, 2.0 * ON_PI);
+	surface->m_t = surface->m_angle;
+	surface->m_axis = ON_Line(center, center + axis);
+	surface->m_curve = new ON_ArcCurve(ON_Arc(section, minor, ON_PI));
+	ON_Brep top;
+	const bool built = ON_BrepRevSurface(surface, false, false, &top) != nullptr;
+	delete surface;
+	if (!built || top.m_F.Count() != 1)
+	    return false;
+	copy_boolean_face_source(top.m_F[0], torus.m_F[0]);
+
+	int rims[2] = {-1, -1};
+	for (int k = 0; k < top.m_E.Count(); ++k) {
+	    const ON_BrepEdge &edge = top.m_E[k];
+	    if (edge.TrimCount() == 1 && edge.IsClosed()) {
+		const int inner = edge.PointAtStart().DistanceTo(center) < major ? 1 : 0;
+		rims[inner] = body.m_E.Count() + k;
+	    }
+	}
+	AffinePlanarSurface map;
+	ON_Plane plane;
+	if (rims[0] < 0 || rims[1] < 0 || !face.IsPlanar(&plane, tol) ||
+	    !affine_planar_surface_mapping(face.SurfaceOf(), map, tol))
+	    return false;
+	out.Append(body);
+	out.Append(top);
+	out.DeleteFace(out.m_F[i], false);
+	for (int k : {0, 1}) {
+	    ON_BrepFace &strip = out.NewFace(face.m_si);
+	    strip.m_bRev = face.m_bRev;
+	    copy_boolean_face_source(strip, face);
+	    const int outer = k ? rims[k] : cap.edges[k];
+	    const int inner = k ? cap.edges[k] : rims[k];
+	    if (!attach_planar_rim(out, strip, out.m_E[outer], ON_BrepLoop::outer, plane, map, tol) ||
+		!attach_planar_rim(out, strip, out.m_E[inner], ON_BrepLoop::inner, plane, map, tol))
+		return false;
+	}
+	return out.Compact();
+    }
+    return false;
 }
 
 
@@ -1695,10 +1797,18 @@ brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     double tol, double radial_tol, double &gap_limit)
 {
     gap_limit = tol;
-    if (a.m_F.Count() == 1)
-	return tangent_caps::join_spheroid(out, b, a, tol);
-    if (b.m_F.Count() == 1)
-	return tangent_caps::join_spheroid(out, a, b, tol);
+    if (a.m_F.Count() == 1 || b.m_F.Count() == 1) {
+	const ON_Brep &body = a.m_F.Count() == 1 ? b : a;
+	const ON_Brep &end = a.m_F.Count() == 1 ? a : b;
+	ON_Torus ring;
+	if (!brep_boolean_complete_ring_torus(end, ring))
+	    return tangent_caps::join_spheroid(out, body, end, tol);
+	if (!tangent_caps::join_ring(out, body, end, ring, tol))
+	    return false;
+	// The opposite end of the tube can retain trims from prior cuts.
+	gap_limit = boolean_maximum_trim_gap(body) + tol;
+	return true;
+    }
 
     for (int i = 0; i < a.m_F.Count(); ++i) {
 	const ON_BrepFace &left = a.m_F[i];
