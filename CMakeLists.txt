@@ -1569,6 +1569,10 @@ if(NOT MSVC)
         string(APPEND _brlcad_pgo_flags " -Wno-error=coverage-mismatch -fprofile-correction")
         if(BRLCAD_PGO_PHASE STREQUAL "USE")
           string(APPEND _brlcad_pgo_flags " -Wno-error=missing-profile")
+        else()
+          # Instrumentation keeps GCC from inlining placement delete, which
+          # frees nothing, and LTO then mistakes the call for a bad free.
+          string(APPEND _brlcad_pgo_flags " -Wno-error=free-nonheap-object")
         endif()
       elseif(CMAKE_${_brlcad_pgo_language}_COMPILER_ID MATCHES "Clang")
         if(BRLCAD_PGO_PHASE STREQUAL "USE")
