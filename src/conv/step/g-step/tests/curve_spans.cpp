@@ -17,6 +17,42 @@
 #include "../curve_spans.h"
 
 
+// The two sides of a rim can use complementary parts of their
+// respective surface domains. The second trim traverses it backwards.
+static bool
+check_split_rim()
+{
+    ON_Brep brep;
+    ON_NurbsCurve arc(3, false, 3, 3);
+    if (!arc.SetCV(0, ON_3dPoint(1.0, 0.0, 0.0)) ||
+	!arc.SetCV(1, ON_3dPoint(1.0, 1.0, 0.0)) ||
+	!arc.SetCV(2, ON_3dPoint(0.0, 1.0, 0.0)) ||
+	!arc.MakeClampedUniformKnotVector() || !arc.SetDomain(0.0, 0.25))
+	return false;
+    const int model = brep.AddEdgeCurve(arc.DuplicateCurve());
+    if (model < 0)
+	return false;
+    ON_BrepEdge &edge = brep.NewEdge(model);
+    const ON_2dPoint start(0.0, 0.0), end(0.25, 0.0);
+    for (bool reversed : {false, true}) {
+	ON_LineCurve line(reversed ? end : start, reversed ? start : end);
+	if (!line.SetDomain(reversed ? 0.75 : 0.0, reversed ? 1.0 : 0.25))
+	    return false;
+	const int index = brep.AddTrimCurve(line.DuplicateCurve());
+	if (index < 0)
+	    return false;
+	const auto &trim = brep.NewTrim(edge, reversed, index);
+	ON_NurbsCurve result;
+	if (!brlcad::step::oriented_pcurve(trim, false, result) ||
+	    result.Domain() != arc.Domain() || trim.Domain() != line.Domain() ||
+	    result.PointAtStart().DistanceTo(ON_3dPoint(start)) > ON_ZERO_TOLERANCE ||
+	    result.PointAtEnd().DistanceTo(ON_3dPoint(end)) > ON_ZERO_TOLERANCE)
+	    return false;
+    }
+    return true;
+}
+
+
 // A quartic section of a tapered wall can cover most of its length
 // within the first ten-thousandth of its domain. Check the spatial
 // curve and a reversed parameter curve on that same scale.
@@ -58,32 +94,46 @@ check_curve(int dimension)
 
 
 // A reversed quarter circle has modest weights but substantial turning.
-// Only the planar cusp policy should introduce knots.
+// Elevating its degree exercises the same policy on a strip boundary.
 static bool
-check_cusp()
+check_arc_spans(int dimension, int degree)
 {
     const double w = std::sqrt(0.5);
-    ON_NurbsCurve arc(2, true, 3, 3);
+    ON_NurbsCurve arc(dimension, true, 3, 3);
     if (!arc.SetCV(0, ON_4dPoint(1.0, 0.0, 0.0, 1.0)) ||
 	!arc.SetCV(1, ON_4dPoint(w, w, 0.0, w)) ||
 	!arc.SetCV(2, ON_4dPoint(0.0, 1.0, 0.0, 1.0)) ||
-	!arc.MakeClampedUniformKnotVector() || !arc.Reverse())
+	!arc.MakeClampedUniformKnotVector() || !arc.Reverse() ||
+	(degree > arc.Degree() && !arc.IncreaseDegree(degree)))
 	return false;
 
     ON_NurbsCurve copy;
     if (&brlcad::step::export_curve_spans(arc, copy) != &arc)
 	return false;
-    const auto &result = brlcad::step::export_cusp_spans(arc, copy);
+    // Only a narrow gap should trigger subdivision of the model arc.
+    const double gap = 0.01;
+    if (dimension == 3 && brlcad::step::export_strip_spans(arc, copy, 2.0).SpanCount() != 1)
+	return false;
+    const auto &result = dimension == 2
+	? brlcad::step::export_turning_spans(arc, copy)
+	: brlcad::step::export_strip_spans(arc, copy, gap);
     if (arc.SpanCount() != 1 || result.SpanCount() <= 1 ||
 	result.Domain() != arc.Domain() || result.Degree() != arc.Degree())
 	return false;
     for (int i = 0; i < result.SpanCount(); ++i) {
 	const int k = i * result.Degree() + result.Degree() - 1;
 	const ON_Interval span(result.Knot(k), result.Knot(k + 1));
-	if (!span.IsIncreasing() ||
-	    result.TangentAt(span.Min()).IsParallelTo(result.TangentAt(span.Max()),
-		ON_DEFAULT_ANGLE_TOLERANCE_RADIANS / 2.0) != 1)
+	if (!span.IsIncreasing())
 	    return false;
+	if (dimension == 2) {
+	    if (result.TangentAt(span.Min()).IsParallelTo(result.TangentAt(span.Max()),
+		    ON_DEFAULT_ANGLE_TOLERANCE_RADIANS / 2.0) != 1)
+		return false;
+	} else {
+	    const ON_Line chord(result.PointAt(span.Min()), result.PointAt(span.Max()));
+	    if (chord.DistanceTo(result.PointAt(span.Mid())) > gap / 2.0)
+		return false;
+	}
 	for (double t : {span.Min(), span.Mid(), span.Max()}) {
 	    if (arc.PointAt(t).DistanceTo(result.PointAt(t)) > ON_ZERO_TOLERANCE)
 		return false;
@@ -97,11 +147,15 @@ int
 main(int, char **argv)
 {
     bu_setprogname(argv[0]);
-    if (!check_cusp()) {
-	bu_log("Failed to preserve a planar cusp arc during STEP subdivision\n");
+    if (!check_split_rim()) {
+	bu_log("Paired STEP trims lost their common spline interval\n");
 	return 1;
     }
     for (int dimension : {2, 3}) {
+	if (!check_arc_spans(dimension, 2) || !check_arc_spans(dimension, 4)) {
+	    bu_log("Failed to preserve a %dD arc during STEP subdivision\n", dimension);
+	    return 1;
+	}
 	if (!check_curve(dimension)) {
 	    bu_log("Failed to preserve the %dD rational section during STEP subdivision\n", dimension);
 	    return 1;

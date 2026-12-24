@@ -22,6 +22,7 @@ changes made.  See document footer for additional details.
 * separated B-Rep cuts at shared sphere and taper rims - Cliff Yapp
 * improved B-Rep cuts on coaxial curved surfaces - Cliff Yapp
 * fixed B-Rep overlaps of circular edges with offset seams - Cliff Yapp
+* preserved narrow curved strips and split rims in STEP - Cliff Yapp
 * preserved thin curved tips on planar STEP faces - Cliff Yapp
 * stopped B-Rep rays reporting material outside trims - Cliff Yapp
 * kept distinct B-Rep corners at narrow planar joins - Cliff Yapp

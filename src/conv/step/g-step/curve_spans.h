@@ -11,11 +11,35 @@
 #define STEP_EXPORT_CURVE_SPANS_H
 
 #include <algorithm>
+#include <cmath>
 
 #include "brep.h"
 
 namespace brlcad {
 namespace step {
+
+// Both pcurves follow the stored 3D curve. Reversing an OpenNURBS
+// trim also negates its parameter interval. On a split spline rim
+// this can leave the two faces with disjoint ranges for the same arc.
+inline bool
+oriented_pcurve(const ON_BrepTrim &trim, bool conic_cusp, ON_NurbsCurve &curve)
+{
+    const ON_BrepEdge *edge = trim.Edge();
+    if (!edge || !trim.GetNurbForm(curve) || curve.Dimension() != 2)
+	return false;
+    if (bool(trim.m_bRev3d) != edge->ProxyCurveIsReversed() && !curve.Reverse())
+	return false;
+
+    // Complete circles can have analytic STEP masters. Leave linear
+    // trims of straight edges alone as well. Mapping a short line to
+    // a tiny interval near a large knot can lose parameter resolution.
+    const ON_NurbsCurve *model = ON_NurbsCurve::Cast(edge->EdgeCurveOf());
+    if (!conic_cusp && (!model || model->Degree() < 2 || model->IsClosed()))
+	return true;
+    const ON_Interval domain = edge->ProxyCurveDomain();
+    return domain == curve.Domain() || curve.SetDomain(domain.Min(), domain.Max());
+}
+
 
 // The positive Bernstein basis bounds the rational denominator by
 // the extreme weights. Limit its variation to a factor of two per
@@ -77,23 +101,61 @@ export_curve_spans(const ON_NurbsCurve &source, ON_NurbsCurve &copy)
 }
 
 
-// At a cusp the reader can reverse a thin loop if it samples the two
-// arcs with different chords. Give each side half the angular budget.
-// For a positive-weight quadratic the control legs give the endpoint
-// tangents and bound the turning within the span.
+// Readers commonly project a 3D boundary onto an analytic plane.
+// Shorten chords that can span the gap to an opposing rim. Stop at
+// the angular resolution even when the ends almost touch. Inserting
+// knots does not move the curve or add topological vertices.
 inline const ON_NurbsCurve &
-export_cusp_spans(const ON_NurbsCurve &source, ON_NurbsCurve &copy)
+export_strip_spans(const ON_NurbsCurve &source, ON_NurbsCurve &copy, double gap)
 {
-    if (source.Dimension() != 2 || source.Degree() != 2 || !source.IsRational())
+    if (!(gap > 0.0) || source.Degree() < 2)
+	return source;
+    return refine_spans(source, copy, [gap](const ON_BezierCurve &span) {
+	ON_3dPoint a, b;
+	if (!span.GetCV(0, a) || !span.GetCV(span.Degree(), b))
+	    return false;
+	const ON_Line chord(a, b);
+	const double limit = std::max(0.5 * gap, chord.Length() * ON_DEFAULT_ANGLE_TOLERANCE_RADIANS);
+	for (int i = 1; i < span.Degree(); ++i) {
+	    ON_3dPoint p;
+	    if (!span.GetCV(i, p))
+		return false;
+	    if (chord.DistanceTo(p) > limit)
+		return true;
+	}
+	return false;
+    });
+}
+
+
+// At a cusp or across a narrow strip, a reader can cross two nearby
+// arcs by sampling them with different chords. Give each side half the
+// angular budget. Sum the turns along the Bezier control polygon so
+// opposite bends within a higher degree span cannot cancel.
+inline const ON_NurbsCurve &
+export_turning_spans(const ON_NurbsCurve &source, ON_NurbsCurve &copy)
+{
+    if (source.Dimension() != 2 || source.Degree() < 2 || !source.IsRational())
 	return source;
     return refine_spans(source, copy, [](const ON_BezierCurve &arc) {
-	ON_3dPoint a, b, c;
-	if (arc.Weight(0) <= 0.0 || arc.Weight(1) <= 0.0 || arc.Weight(2) <= 0.0 ||
-	    !arc.GetCV(0, a) || !arc.GetCV(1, b) || !arc.GetCV(2, c))
+	ON_3dPoint a;
+	if (arc.Weight(0) <= 0.0 || !arc.GetCV(0, a))
 	    return false;
-	const ON_3dVector first = b - a, last = c - b;
-	return !first.IsTiny() && !last.IsTiny() &&
-	    first.IsParallelTo(last, ON_DEFAULT_ANGLE_TOLERANCE_RADIANS / 2.0) != 1;
+	ON_3dVector previous;
+	double turn = 0.0;
+	for (int i = 1; i < arc.CVCount(); ++i) {
+	    ON_3dPoint b;
+	    if (arc.Weight(i) <= 0.0 || !arc.GetCV(i, b))
+		return false;
+	    ON_3dVector leg = b - a;
+	    if (leg.IsTiny() || !leg.Unitize())
+		return false;
+	    if (i > 1)
+		turn += std::atan2(ON_CrossProduct(previous, leg).Length(), previous * leg);
+	    previous = leg;
+	    a = b;
+	}
+	return turn > ON_DEFAULT_ANGLE_TOLERANCE_RADIANS / 2.0;
     });
 }
 

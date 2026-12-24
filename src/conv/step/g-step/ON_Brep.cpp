@@ -73,16 +73,20 @@
 
 namespace {
 
+ON_3dVector
+outgoing(const ON_BrepEdge &edge, bool at_start)
+{
+    const ON_3dVector tangent = edge.TangentAt(edge.Domain()[at_start ? 0 : 1]);
+    return at_start ? tangent : -tangent;
+}
+
+
 // At a cusp the two outgoing tangents are nearly parallel. Rebuilding
 // the trims on an unbounded STEP plane can then introduce a crossing
 // at the common vertex. Keep the exact finite patch for these loops.
 bool
 needs_bounded_plane(const ON_BrepLoop &loop)
 {
-    const auto outgoing = [](const ON_BrepEdge &edge, bool at_start) {
-	const ON_3dVector tangent = edge.TangentAt(edge.Domain()[at_start ? 0 : 1]);
-	return at_start ? tangent : -tangent;
-    };
     const int count = loop.TrimCount();
     for (int i = 0; i < count; ++i) {
 	const ON_BrepTrim &a = *loop.Trim(i);
@@ -97,6 +101,88 @@ needs_bounded_plane(const ON_BrepLoop &loop)
 	    return true;
     }
     return false;
+}
+
+
+bool
+trim_matches_edge(const ON_BrepTrim &trim, const ON_BrepEdge &edge, double fraction)
+{
+    const ON_3dPoint uv = trim.PointAt(trim.Domain().ParameterAt(fraction));
+    const ON_3dPoint p = trim.Face()->PointAt(uv.x, uv.y);
+    const ON_3dPoint q = edge.PointAt(edge.Domain().ParameterAt(trim.m_bRev3d ? 1.0 - fraction : fraction));
+    return p.DistanceTo(q) <= BREP_SAME_POINT_TOLERANCE;
+}
+
+
+// Keep both surface descriptions only when they track the same
+// master. Check the interior as well as the vertices since a linear
+// trim and a rational edge can have different parameter speeds.
+bool
+matching_spline_trims(const ON_BrepEdge &edge)
+{
+    if (edge.TrimCount() != 2)
+	return false;
+    for (int i : {0, 1}) {
+	const ON_BrepTrim &trim = *edge.Trim(i);
+	if (!ON_NurbsSurface::Cast(trim.SurfaceOf()) ||
+	    (trim.Degree() != 1 && trim.Degree() != edge.Degree()))
+	    return false;
+	const int spans = std::max(trim.SpanCount(), edge.SpanCount());
+	if (spans < 1)
+	    return false;
+	const size_t samples = size_t(spans) * (edge.Degree() + 1);
+	for (size_t j = 0; j <= samples; ++j)
+	    if (!trim_matches_edge(trim, edge, double(j) / samples))
+		return false;
+    }
+    return true;
+}
+
+
+// A short connector between nearly parallel curved sides distinguishes
+// a thin strip from a pointed tip. Reprojecting just one side can cause
+// the imported loop to cross, so preserve the two sides together.
+void
+mark_strip_sides(const ON_BrepLoop &loop, std::vector<bool> &sides, std::vector<double> &gaps)
+{
+    const int count = loop.TrimCount();
+    const ON_Surface *surface = loop.Face() ? loop.Face()->SurfaceOf() : nullptr;
+    const bool planar = ON_PlaneSurface::Cast(surface) != nullptr;
+    if (count < 4 || (!planar && !ON_NurbsSurface::Cast(surface)))
+	return;
+    for (int i = 0; i < count; ++i) {
+	const ON_BrepTrim &a = *loop.Trim(i);
+	const ON_BrepTrim &b = *loop.Trim((i + 2) % count);
+	const ON_BrepEdge *first = a.Edge(), *second = b.Edge();
+	if (!first || !second || first == second || first->Degree() < 2 || second->Degree() < 2 ||
+	    first->IsClosed() || second->IsClosed() ||
+	    a.m_vi[0] == b.m_vi[1] || a.m_vi[1] == b.m_vi[0] ||
+	    a.m_vi[0] == b.m_vi[0] || a.m_vi[1] == b.m_vi[1])
+	    continue;
+	const ON_BrepVertex *from = a.Vertex(1), *to = b.Vertex(0);
+	if (!from || !to)
+	    continue;
+	const double gap = from->Point().DistanceTo(to->Point());
+	if (outgoing(*first, a.m_bRev3d).IsParallelTo(outgoing(*second, !b.m_bRev3d)) != 1)
+	    continue;
+	if (planar) {
+	    // Subdividing a 3D master at a sub-tolerance gap can
+	    // make a projection ambiguous. Require a resolvable gap
+	    // below half an angular sampling step on the shorter side.
+	    const double length = std::min(first->PointAtStart().DistanceTo(first->PointAtEnd()),
+		    second->PointAtStart().DistanceTo(second->PointAtEnd()));
+	    if (gap < BN_TOL_DIST ||
+		gap > length * std::sin(0.5 * ON_DEFAULT_ANGLE_TOLERANCE_RADIANS))
+		continue;
+	    for (const auto *edge : {first, second}) {
+		double &width = gaps.at(edge->EdgeCurveIndexOf());
+		width = width > 0.0 ? std::min(width, gap) : gap;
+	    }
+	} else if (gap <= BN_TOL_DIST && a.Degree() == first->Degree() && b.Degree() == second->Degree() &&
+		matching_spline_trims(*first) && matching_spline_trims(*second)) {
+	    sides[a.m_trim_index] = sides[b.m_trim_index] = true;
+	}
+    }
 }
 
 
@@ -357,24 +443,12 @@ parameter_context(ON_Brep_Info_AP203 *info)
 }
 
 STEPentity *
-export_pcurve(const ON_BrepTrim &trim, bool reversed, const ParameterSpace &space, bool conic_cusp,
+export_pcurve(const ON_BrepTrim &trim, const ParameterSpace &space, bool conic_cusp, bool strip_side,
 	      ON_Brep_Info_AP203 *info)
 {
     ON_NurbsCurve curve;
-    if (!trim.GetNurbForm(curve) || curve.Dimension() != 2)
+    if (!brlcad::step::oriented_pcurve(trim, conic_cusp, curve))
 	return nullptr;
-    // All representations follow curve_3d, even for the opposite face
-    // and for an edge whose topology reverses its underlying curve.
-    if (bool(trim.m_bRev3d) != reversed && !curve.Reverse())
-	return nullptr;
-
-    // Keep both sides synchronized with curve_3d when the planar side
-    // gets extra knots. Reversing a trim can also negate its domain.
-    if (conic_cusp) {
-	const ON_Interval domain = trim.Edge()->ProxyCurveDomain();
-	if (domain != curve.Domain() && !curve.SetDomain(domain.Min(), domain.Max()))
-	    return nullptr;
-    }
 
     const ON_BrepFace *face = trim.Face();
     for (int dir = 0; dir < 2; ++dir) {
@@ -400,8 +474,9 @@ export_pcurve(const ON_BrepTrim &trim, bool reversed, const ParameterSpace &spac
     if (!context)
 	return nullptr;
     ON_NurbsCurve refined;
-    const bool refine = conic_cusp && ON_PlaneSurface::Cast(face->SurfaceOf());
-    STEPentity *spline = ON_NurbsCurve_to_STEP(refine ? export_cusp_spans(curve, refined) : curve, info);
+    const bool refine = (conic_cusp && curve.Degree() == 2 && ON_PlaneSurface::Cast(face->SurfaceOf())) ||
+	(strip_side && curve.Degree() > 2);
+    STEPentity *spline = ON_NurbsCurve_to_STEP(refine ? export_turning_spans(curve, refined) : curve, info);
     if (!spline)
 	return nullptr;
     info->instance_list->Append(spline, completeSE);
@@ -449,10 +524,7 @@ plane_boundary(const ON_BrepLoop &loop, bool bounded)
 	for (int j = 0; j < edge->TrimCount(); ++j) {
 	    const ON_BrepTrim &side = *edge->Trim(j);
 	    for (int end = 0; end < 2; ++end) {
-		const ON_3dPoint uv = side.PointAt(side.Domain()[end]);
-		const ON_3dPoint p = side.Face()->PointAt(uv.x, uv.y);
-		const ON_3dPoint q = edge->PointAt(edge->Domain()[side.m_bRev3d ? 1 - end : end]);
-		if (p.DistanceTo(q) > BREP_SAME_POINT_TOLERANCE)
+		if (!trim_matches_edge(side, *edge, end))
 		    result = PlaneBoundary::KeepMate;
 	    }
 	}
@@ -462,7 +534,8 @@ plane_boundary(const ON_BrepLoop &loop, bool bounded)
 
 STEPentity *
 edge_geometry(const ON_BrepEdge &edge, const std::vector<ParameterSpace> &spaces,
-	      const std::vector<PlaneBoundary> &boundaries, ON_Brep_Info_AP203 *info)
+	      const std::vector<PlaneBoundary> &boundaries, const std::vector<bool> &strip_sides,
+	      ON_Brep_Info_AP203 *info)
 {
     STEPentity *model_curve = info->three_dimensional_curves.at(edge.EdgeCurveIndexOf());
     // STEP permits at most two associated pcurves. A redundant planar
@@ -470,6 +543,8 @@ edge_geometry(const ON_BrepEdge &edge, const std::vector<ParameterSpace> &spaces
     // its 3D master would project exactly.
     if (edge.TrimCount() > 2)
 	return model_curve;
+    const bool paired = edge.TrimCount() == 2 &&
+	(strip_sides[edge.m_ti[0]] || strip_sides[edge.m_ti[1]]);
     const ON_BrepTrim *trims[2];
     int count = 0;
     bool has_plane = false;
@@ -489,7 +564,7 @@ edge_geometry(const ON_BrepEdge &edge, const std::vector<ParameterSpace> &spaces
 		continue;
 	    if (policy == PlaneBoundary::ConicCusp)
 		conic_cusp = true;
-	} else {
+	} else if (!paired) {
 	    // Sampled intersection curves can carry thousands of spans
 	    // with knots unrelated to the 3D master's. Preserve compact
 	    // linear and degree-changing trims on curved supports.
@@ -513,8 +588,8 @@ edge_geometry(const ON_BrepEdge &edge, const std::vector<ParameterSpace> &spaces
 	return nullptr;
     for (int i = 0; i < count; ++i) {
 	const ON_BrepTrim &trim = *trims[i];
-	STEPentity *pc = export_pcurve(trim, edge.ProxyCurveIsReversed(),
-	    spaces.at(trim.Face()->m_si), conic_cusp, info);
+	STEPentity *pc = export_pcurve(trim, spaces.at(trim.Face()->m_si), conic_cusp,
+		strip_sides[trim.m_trim_index], info);
 	if (!pc || !AddEntity(curve, "associated_geometry", pc))
 	    return nullptr;
     }
@@ -699,6 +774,11 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	    info->cartesian_pnts.at(i));
     }
 
+    std::vector<bool> strip_sides(brep->m_T.Count(), false);
+    std::vector<double> gaps(brep->m_C3.Count(), 0.0);
+    for (int i = 0; i < brep->m_L.Count(); ++i)
+	mark_strip_sides(brep->m_L[i], strip_sides, gaps);
+
     // 3D curves
     for (int i = 0; i < brep->m_C3.Count(); ++i) {
 	STEPentity *&geometry = info->three_dimensional_curves.at(i);
@@ -764,8 +844,10 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	ON_NurbsCurve converted;
 	if (!n_curve && curve->GetNurbForm(converted))
 	    n_curve = &converted;
-	if (n_curve)
-	    geometry = ON_NurbsCurve_to_STEP(*n_curve, info);
+	if (n_curve) {
+	    ON_NurbsCurve refined;
+	    geometry = ON_NurbsCurve_to_STEP(brlcad::step::export_strip_spans(*n_curve, refined, gaps[i]), info);
+	}
 	if (!geometry) {
 	    if (diagnostic) *diagnostic = "could not export STEP edge spline";
 	    delete info;
@@ -825,7 +907,7 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 
     // Build curve-on-surface references once both supports are available.
     for (int i = 0; i < brep->m_E.Count(); ++i) {
-	STEPentity *geometry = edge_geometry(brep->m_E[i], spaces, boundaries, info);
+	STEPentity *geometry = edge_geometry(brep->m_E[i], spaces, boundaries, strip_sides, info);
 	if (!geometry || !brlcad::step::SetEntity(info->edge_curves.at(i), "edge_geometry", geometry)) {
 	    if (diagnostic) *diagnostic = "could not export STEP edge geometry";
 	    delete info;
