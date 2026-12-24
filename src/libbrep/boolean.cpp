@@ -5471,6 +5471,40 @@ nearest_boolean_face_boundary_point(
 }
 
 
+// A section that returns to its starting point across a periodic seam
+// must stay open in that chart. On the other face a small gap at the
+// rim makes the splitter traverse one arc twice and omit its complement.
+// Use the end already common to both supports. A short gap alone cannot
+// distinguish this case from a cut across two closely spaced rims.
+static bool
+resolve_seam_return(const ON_Surface *seam, const ON_Curve &span,
+    const ON_Surface *support, ON_Curve &trace, ON_Curve &model, double limit)
+{
+    if (!open_curve_endpoints_span_closed_surface_seam(seam, &span, ON_ZERO_TOLERANCE) ||
+	trace.IsClosed() || (trace.Degree() == 1 && trace.SpanCount() == 1))
+	return true;
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(model.BoundingBox());
+    const auto p = boolean_surface_point_at(seam, span.PointAtStart());
+    const auto q = boolean_surface_point_at(seam, span.PointAtEnd());
+    const auto a = trace.PointAtStart(), b = trace.PointAtEnd();
+    if (!(p.DistanceTo(q) <= roundoff) ||
+	!boolean_parameter_connector_is_pointlike(support, a, b, p, limit))
+	return true;
+
+    const bool keep_start = p.DistanceTo(boolean_surface_point_at(support, a)) <= roundoff;
+    if (!keep_start && !(q.DistanceTo(boolean_surface_point_at(support, b)) <= roundoff))
+	return true;
+
+    // Edits are to the trial curves. Reject the whole repair if either
+    // edit fails or the section would collapse onto a line.
+    const bool closed = keep_start ?
+	trace.SetEndPoint(a) && model.SetEndPoint(model.PointAtStart()) :
+	trace.SetStartPoint(b) && model.SetStartPoint(model.PointAtEnd());
+    return closed && trace.IsClosed() && closed_curve_has_resolved_area(model, limit);
+}
+
+
 /* An SSI fitter can stop within modeling tolerance of a trim boundary.  Snap
  * such endpoints only when one complete side has unique boundary evidence,
  * both surface connectors remain pointlike, and the repaired triplet retains
@@ -5483,7 +5517,7 @@ repair_open_ssi_endpoints_to_face_boundaries(
     const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &second_loops,
     ON_Curve *&model_curve,
     ON_Curve *&first_parameter_curve,
-    ON_Curve *&second_parameter_curve)
+    ON_Curve *&second_parameter_curve, bool full_event)
 {
     if (first_surface == NULL || second_surface == NULL ||
 	model_curve == NULL || first_parameter_curve == NULL ||
@@ -5609,6 +5643,16 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	    return false;
 	}
 	changed = true;
+    }
+
+    if (full_event && first_bounded && second_bounded) {
+	const double limit = std::min({tolerance, boolean_ssi_tolerance, BOOLEAN_REFINED_TRIM_TOL});
+	if (repaired_model->PointAtStart().DistanceTo(repaired_model->PointAtEnd()) <= limit &&
+	    (!resolve_seam_return(first_surface, *repaired_first, second_surface,
+		*repaired_second, *repaired_model, limit) ||
+	     !resolve_seam_return(second_surface, *repaired_second, first_surface,
+		*repaired_first, *repaired_model, limit)))
+	    return false;
     }
 
     int first_orientation = -1;
@@ -8024,7 +8068,7 @@ get_subcurves_inside_faces(
 	if (!preserve_ends) {
 	    repair_open_ssi_endpoints_to_face_boundaries(first_surface,
 		second_surface, face1_loops, face2_loops, subcurve_3d,
-		subcurve_on1, subcurve_on2);
+		subcurve_on1, subcurve_on2, full_event);
 	}
 	if (DEBUG_BREP_BOOLEAN) {
 	    debug_boolean_curve("clipped model curve", subcurve_3d);

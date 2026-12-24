@@ -1455,6 +1455,28 @@ endforeach()
 unset(joint_exit)
 unset(tip_exit)
 
+# The spoke seam ends on the hub rim. Both halves of the section
+# must survive the opposite tangency. Probe each side of the spoke.
+add_brep_boolean_fixture(brep_boolean_seam_return)
+foreach(part forward reverse cut overlap)
+  if(part STREQUAL "cut")
+    set(spoke_range 0.50333704529,3.4)
+  elseif(part STREQUAL "overlap")
+    set(spoke_range 3.4,3.49666295471)
+  else()
+    set(spoke_range 0.50333704529,5.21000008)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_seam_return_spoke_${part} brep_boolean_seam_return ${part}.r
+    --rays 65536 --max-trim-gap 0.00000005 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 0,1.66,-1.12,0,-0.8,0.6,${spoke_range}
+    --require-interval 0,1.54,-1.28,0,-0.8,0.6,${spoke_range}
+  )
+endforeach()
+unset(spoke_range)
+
 # Two thin panels meet at a corner. Separating the lobes closes
 # the loop but can leave a displaced trim. The next curved wall
 # needs the short return as well as the two distinct lobes.
@@ -4446,6 +4468,13 @@ foreach(component IN ITEMS r.lad1 rt_r.lad1)
   set_tests_properties(${test_name} PROPERTIES TIMEOUT 105)
 endforeach()
 
+# A sequence of eight seam returns on one hub. The outer ends
+# intersect a torus. Check the thickness of the first spoke.
+add_exact_corpus_test(tank_car r.val4 seam_return 18 65536 TIMEOUT 120
+  --ray-tolerance 0.000005 --max-trim-gap 0.000005
+  --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 70,-6.33582878113,30.9116549492,1,0,0,1.40400695801,1.90400695801)
+
 # A long union of individually cut parts has no common tool.
 add_exact_corpus_test(tank_car r.sys1 balanced_union 46 65536 TIMEOUT 120
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
@@ -6313,6 +6342,7 @@ cmakefiles(
   brep_boolean_retained_corner.asc
   brep_boolean_rim_knot.asc
   brep_boolean_tangent_joint.asc
+  brep_boolean_seam_return.asc
   brep_boolean_panel_joint.asc
   brep_boolean_round_elbow.asc
   brep_boolean_straight_return.asc
