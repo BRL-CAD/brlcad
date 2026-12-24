@@ -105,7 +105,7 @@ struct Source {
 // planar faces with curved edges must stay on the surface-intersection path.
 static bool
 operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
-    bool flip, const ON_3dPoint &origin, double tol)
+    bool flip, const ON_3dPoint &origin, double tol, bool allow_convex)
 {
     if (!solid.IsSolid())
 	return false;
@@ -161,7 +161,8 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
 	}
 	if (contours.empty())
 	    return false;
-	const auto triangles = manifold::TriangulateIdx(contours);
+	constexpr double automatic_epsilon = -1.0;
+	const auto triangles = manifold::TriangulateIdx(contours, automatic_epsilon, allow_convex);
 	// A polygon with n boundary vertices and h holes has n + 2h - 2
 	// triangles without Steiner points. Partial coverage is unsafe.
 	const size_t holes = contours.size() - 1;
@@ -467,7 +468,7 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 
 bool
 brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
-    op_type operation, const ON_3dPoint &origin, double tol)
+    op_type operation, const ON_3dPoint &origin, double tol, bool allow_convex)
 {
     using namespace planar_boolean;
     // XOR can retain both orientations of one source face.
@@ -476,8 +477,8 @@ brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 
     Mesh left, right;
     std::vector<Source> sources;
-    if (!operand(left, sources, a, false, origin, tol) ||
-	!operand(right, sources, b, operation == BOOLEAN_DIFF, origin, tol))
+    if (!operand(left, sources, a, false, origin, tol, allow_convex) ||
+	!operand(right, sources, b, operation == BOOLEAN_DIFF, origin, tol, allow_convex))
 	return false;
 
     const ContactFrame frame = contact_frame(sources, a.m_F.Count(), origin, tol);

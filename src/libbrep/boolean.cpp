@@ -54733,13 +54733,23 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
     const double planar_tol = boolean_loop_closure_tolerance(roundoff);
     const auto planar_result = [&](ON_Brep &planar) {
-	if (!brep_boolean_planar(planar, *brep1, *brep2, operation, bounds.Center(), planar_tol))
-	    return false;
-	if (!planar.m_F.Count())
-	    return true;
-	BooleanEvaluationScope trial(NULL);
-	return finalize_boolean_output(&planar) == BREP_BOOLEAN_SUCCESS &&
-	    boolean_maximum_trim_gap(planar) <= planar_tol && !boolean_disconnected_fans(planar);
+	// The convex triangulator can put three collinear boundary
+	// vertices in one triangle. Collapsing it can move a diagonal
+	// across a face boundary. If the assembled solid fails validation,
+	// retry the original contours with the general triangulator.
+	for (bool allow_convex : {true, false}) {
+	    if (!brep_boolean_planar(planar, *brep1, *brep2, operation, bounds.Center(),
+		    planar_tol, allow_convex))
+		return false;
+	    if (!planar.m_F.Count())
+		return true;
+	    BooleanEvaluationScope trial(NULL);
+	    if (finalize_boolean_output(&planar) == BREP_BOOLEAN_SUCCESS &&
+		boolean_maximum_trim_gap(planar) <= planar_tol && !boolean_disconnected_fans(planar))
+		return true;
+	    planar.Destroy();
+	}
+	return false;
     };
     bool prefer_planar = strategy == BrepBooleanStrategy::Polyhedral;
     // Preserve the parameterization of intermediate faces in mixed

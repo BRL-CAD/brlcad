@@ -292,8 +292,10 @@ unset(pipe_faces)
 # The top of the intersected pyramids has one vertex a few ulps
 # above the base of the parapet. The first union can look closed
 # even with an internal sheet. Cross the contact with another solid.
+# A single panel also leaves three consecutive collinear vertices
+# on the sloping face. Check both orders of the subsequent union.
 add_brep_boolean_fixture(brep_boolean_flush_parapet)
-foreach(side forward reverse)
+foreach(side forward reverse panel_first panel_last)
   add_brep_boolean_success_case(
     brep_boolean_flush_parapet_${side} brep_boolean_flush_parapet ${side}.r
     --require-trim-closure --check-trim-loops --require-distinct-corners
@@ -4364,7 +4366,7 @@ endforeach()
 # A bore crosses two walls with different private cuts. It is
 # tangent to a third member. Probe the two drilled walls and
 # require a separate edge fan at the tangent point.
-add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore 215 65536 TIMEOUT 90
+add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore 220 65536 TIMEOUT 90
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans
   --require-interval 836,88.9,0,0,0,1,152.4,377.825,390.525,457.2

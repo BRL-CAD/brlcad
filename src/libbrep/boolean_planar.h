@@ -47,7 +47,7 @@ bool brep_boolean_convex(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     op_type operation, double tol);
 
 bool brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
-    op_type operation, const ON_3dPoint &origin, double tol);
+    op_type operation, const ON_3dPoint &origin, double tol, bool allow_convex);
 
 #endif
 
