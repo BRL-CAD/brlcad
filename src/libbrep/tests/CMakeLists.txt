@@ -2653,11 +2653,17 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 10050,0,-1,0,0,1,615,616
 )
 # One face of the shell spans coplanar patches on two disconnected
-# pieces of its neighbour. The union must close in either order.
+# pieces of its neighbour. Either operand may partition a shared patch.
+# Probe both walls along their length and across the hollow section so
+# a different subdivision cannot hide a gap or fill the opening.
 foreach(order joined reversed)
   add_brep_boolean_success_case(
     brep_boolean_spanning_face_${order} brep_boolean_arb_contact ${order}.r
-    --require-faces 34 --require-trim-closure --require-material-match
+    --require-trim-closure --require-material-match --check-trim-loops
+    --require-connected-fans --require-distinct-corners
+    --require-interval 12200,615.5,0,0,0,1,1356.36075576,2370.14727535
+    --require-interval 12200,-615.5,0,0,0,1,1356.36075576,2370.14703803
+    --require-interval 12200,-1000,2200,0,1,0,384.09578572,385.09856601,1614.90167813,1615.90411954
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
   )
 endforeach()
