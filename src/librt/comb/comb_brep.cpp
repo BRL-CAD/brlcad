@@ -2919,11 +2919,14 @@ struct LeafDifference {
 // approximations of the same crossing curves. Lift a complete sequence
 // from one piece only if every other piece in the group shares it.
 // Keep all private cuts local, including their original order.
-static void
+// Report when the retry has exposed a single shared tool, since
+// that plan was unavailable to the original multi-tool grouping.
+static bool
 group_repeated_cuts(const std::vector<const union tree *> &terms,
     std::list<union tree> &path, std::vector<const union tree *> &groups,
-    std::vector<const union tree *> &staged)
+    std::vector<const union tree *> &staged, bool retry)
 {
+    bool single = false;
     std::vector<LeafDifference> pieces;
     pieces.reserve(terms.size());
     for (const auto *term : terms)
@@ -2939,7 +2942,10 @@ group_repeated_cuts(const std::vector<const union tree *> &terms,
 	const auto &a = pieces[begin].tools;
 	const auto &b = pieces[end].tools;
 	const auto &tools = a.size() <= b.size() ? a : b;
-	if (tools.size() < 2)
+	// A single shared bore can be buried under a private cut.
+	// Only lift it on retry, since moving a successful joint
+	// can change the split of a neighboring face.
+	if (tools.empty() || (tools.size() == 1 && (!retry || a.size() == b.size())))
 	    continue;
 
 	bool crossed = false;
@@ -2954,6 +2960,7 @@ group_repeated_cuts(const std::vector<const union tree *> &terms,
 	    continue;
 
 	end = begin + bases.size();
+	single = single || tools.size() == 1;
 	groups.back() = cut_joined_terms(bases, tools, path);
 	if (!crossed) {
 	    staged.back() = groups.back();
@@ -2968,6 +2975,7 @@ group_repeated_cuts(const std::vector<const union tree *> &terms,
 	    bases[i] = pieces[begin + i].without(first, path, crossed);
 	staged.back() = cut_joined_terms(bases, first, path);
     }
+    return single;
 }
 
 
@@ -2993,7 +3001,7 @@ factor_clipped_union(std::vector<const union tree *> &terms,
     union tree &result, std::list<union tree> &path, const union tree *&alternate, bool grouped)
 {
     std::vector<const union tree *> groups, staged;
-    group_repeated_cuts(terms, path, groups, staged);
+    group_repeated_cuts(terms, path, groups, staged, false);
     // Keep successful prefixes intact. Only change the initial plan
     // for crossing cuts or a cut group spanning the entire union.
     if (groups != staged || (groups.size() == 1 && terms.size() > 1)) {
@@ -3038,6 +3046,27 @@ factor_clipped_union(std::vector<const union tree *> &terms,
 }
 
 
+static void
+group_adjacent_polyhedra(std::vector<const union tree *> &terms,
+    const db_i *dbip, std::list<union tree> &path)
+{
+    size_t count = 0;
+    bool last_planar = false;
+    for (const union tree *term : terms) {
+	const bool planar = polyhedral_expression(term, dbip);
+	if (planar && last_planar) {
+	    path.emplace_back();
+	    borrow_binary_operands(path.back(), OP_UNION, terms[count - 1], term);
+	    terms[count - 1] = &path.back();
+	} else {
+	    terms[count++] = term;
+	}
+	last_planar = planar;
+    }
+    terms.resize(count);
+}
+
+
 // A cut distributes over a union and can move past a mask or another
 // cut on the same solid. Look only down the left side of each term.
 // Lifting a tool out of the right side of a difference would instead
@@ -3066,16 +3095,10 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
     if (tools.empty())
 	return nullptr;
 
-    const auto append = [&path](int op, const union tree *left, const union tree *right) {
-	path.emplace_back();
-	borrow_binary_operands(path.back(), op, left, right);
-	return &path.back();
-    };
     // Join adjacent polyhedra before intersecting a curved wall.
     // Keep the remaining operations in their original order, including
     // the transforms on each mask and on each shared cutter.
     std::vector<const union tree *> groups;
-    bool last_planar = false;
     for (auto term : terms) {
 	std::vector<const union tree *> keep;
 	for (; cut_or_clip(term); term = term->tr_b.tb_left) {
@@ -3086,15 +3109,14 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
 	}
 	if (!term)
 	    return nullptr;
-	for (auto it = keep.rbegin(); it != keep.rend(); ++it)
-	    term = append((*it)->tr_op, term, (*it)->tr_b.tb_right);
-	const bool planar = polyhedral_expression(term, dbip);
-	if (planar && last_planar)
-	    groups.back() = append(OP_UNION, groups.back(), term);
-	else
-	    groups.push_back(term);
-	last_planar = planar;
+	for (auto it = keep.rbegin(); it != keep.rend(); ++it) {
+	    path.emplace_back();
+	    borrow_binary_operands(path.back(), (*it)->tr_op, term, (*it)->tr_b.tb_right);
+	    term = &path.back();
+	}
+	groups.push_back(term);
     }
+    group_adjacent_polyhedra(groups, dbip, path);
     if (groups.size() == terms.size())
 	return nullptr;
 
@@ -3259,7 +3281,12 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
     // The common cutters must not reach the wall. A group with
     // crossing cuts has already had an alternate plan.
     std::vector<const union tree *> groups, staged;
-    group_repeated_cuts(terms, path, groups, staged);
+    if (group_repeated_cuts(terms, path, groups, staged, true)) {
+	// Finish adjacent planar pieces before attaching them to the
+	// drilled joint. Otherwise each piece can split the same seam.
+	group_adjacent_polyhedra(groups, dbip, path);
+	return join_union_terms(groups, path);
+    }
     if (groups != staged || groups.size() < 2 || groups.back() == terms.back() ||
 	groups[groups.size() - 2]->tr_op != OP_DB_LEAF)
 	return nullptr;

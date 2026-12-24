@@ -4084,6 +4084,20 @@ foreach(component r.tank8 r.tank9)
     --require-distinct-corners --require-connected-fans)
 endforeach()
 
+# A plate and an elliptical lug share the first bore. The second
+# bore only cuts the plate and its extension. Probe all three spans
+# through the lug and the continuous bar across the planar joint.
+add_exact_corpus_test(tank_car r.sus3 shared_bore 62 65536 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 40,0.75,12,1,0,0,8.04130138,10.20123655,12.25456605,15.95924793,17.79931276,21.00027466
+  --require-interval 60,0.5,13,1,0,0,5.00027466,13.00027466)
+add_exact_corpus_test(tank_car br.sus3 shared_bore 62 65536 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval -40,0.75,12,-1,0,0,8.04023327,10.20016844,12.25349793,15.95817982,17.79824465,20.99920654
+  --require-interval -60,0.5,13,-1,0,0,4.99920654,12.99920654)
+
 # Explicitly requested air regions have geometry on both sides of the
 # comparison.  Default ray prep used to discard the CSG reference.
 add_exact_corpus_test(m35 r11 air 6 16384 --require-trim-closure)
