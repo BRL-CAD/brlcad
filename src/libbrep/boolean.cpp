@@ -38945,6 +38945,18 @@ project_boolean_edge_to_source_edge(
      * direction.  Unwrap each sample to the nearest periodic representative,
      * and retain only intervals which can be shifted wholly into [0,1]. */
     if (source_edge.IsClosed()) {
+	// A trim lift can land just across the seam from its own
+	// vertex. Anchor a shared corner to the seam before unwrapping
+	// so the adjacent arcs agree on which period each one covers.
+	const ON_BrepVertex *seam = source_edge.Vertex(0);
+	if (seam && seam == source_edge.Vertex(1)) {
+	    if (edge.Vertex(0) == seam &&
+		edge.PointAtStart().DistanceTo(source_edge.PointAtStart()) <= tolerance)
+		normalized_parameters.front() = 0.0;
+	    if (edge.Vertex(1) == seam &&
+		edge.PointAtEnd().DistanceTo(source_edge.PointAtEnd()) <= tolerance)
+		normalized_parameters.back() = 1.0;
+	}
 	for (size_t parameter = 1; parameter < normalized_parameters.size();
 	     ++parameter)
 	{

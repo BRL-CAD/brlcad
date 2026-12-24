@@ -1998,6 +1998,16 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# The bead splits the rim at a different seam from the shaft.
+# Probe half a millimeter below the rim through the three spans.
+add_brep_boolean_fixture(brep_boolean_beaded_rim)
+add_brep_boolean_success_case(
+  brep_boolean_beaded_rim brep_boolean_beaded_rim full.r
+  --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-faces 8 --require-material-match --ray-tolerance 0.000005
+  --require-interval 120,-31.5,2,1,0,0,5.903856317,10.685093491,11.05572809,28.94427191,29.314906509,34.096143683
+)
+
 # A cap cut lands close to the midpoint knot of a circular rim.
 # Splitting the rim at that knot leaves a gap of 0.00000627 mm
 # in the loop. Both intersection orders must use the original cut.
@@ -6007,6 +6017,7 @@ cmakefiles(
   brep_boolean_strip_tip.asc
   brep_boolean_strip_winding.asc
   brep_boolean_windshield.asc
+  brep_boolean_beaded_rim.asc
   brep_boolean_annular_rim_knot.asc
   brep_boolean_clip_return.asc
   brep_boolean_tapered_notch.asc
