@@ -14606,16 +14606,16 @@ struct Section {
     ON_3dVector normal;
     double cross_length;
     ON_Interval range;
-    bool equal_cylinders = false;
+    bool common_supports = false;
 
     double lower_margin(const Profile &p) const
     {
-	return equal_cylinders ? 0.0 : range.Min() - (p.offset - p.radius);
+	return common_supports ? 0.0 : range.Min() - (p.offset - p.radius);
     }
 
     double upper_margin(const Profile &p) const
     {
-	return equal_cylinders ? 0.0 : (p.offset + p.radius) - range.Max();
+	return common_supports ? 0.0 : (p.offset + p.radius) - range.Max();
     }
 
     // Recovering the distance to a support from 1 +/- cos(angle)
@@ -14626,7 +14626,7 @@ struct Section {
     {
 	const double s = std::sin(0.5 * angle);
 	const double c = std::cos(0.5 * angle);
-	const double width = equal_cylinders ? 2.0 * p.radius : range.Length();
+	const double width = common_supports ? 2.0 * p.radius : range.Length();
 	const double below = lower_margin(p) + width * s * s;
 	const double above = upper_margin(p) + width * c * c;
 	return p.generator(below, above, fraction);
@@ -14685,7 +14685,7 @@ struct Section {
     bool branch(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit, double roundoff)
     {
 	std::vector<double> cuts = {0.0, ON_PI};
-	if (equal_cylinders && !rim_cuts(cuts, roundoff))
+	if (common_supports && !rim_cuts(cuts, roundoff))
 	    return false;
 	for (const Profile *p : {&first, &second}) {
 	    if (p->side * p->y >= 0.0)
@@ -14706,7 +14706,7 @@ struct Section {
 		continue;
 	    generator(first, span.Mid(), first.reference);
 	    generator(second, span.Mid(), second.reference);
-	    if (equal_cylinders) {
+	    if (common_supports) {
 		const auto mid = sample(span.Mid());
 		if (!first.surface->Domain(1).Includes(mid.uv1.y, true) ||
 		    !second.surface->Domain(1).Includes(mid.uv2.y, true))
@@ -14758,11 +14758,19 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
     const double near_gap = std::fabs(delta - offset);
     const double far_gap = delta + offset;
     const double turn_tolerance = std::max(INTERSECTION_TOL, tolerance);
-    cut.equal_cylinders = far_gap <= roundoff && roundoff < tolerance &&
+    const bool same_radius = delta <= roundoff && roundoff < tolerance &&
 	cut.first.circular(cut.first.ruling / cut.first.ruling.Length(), roundoff) &&
 	cut.second.circular(cut.second.ruling / cut.second.ruling.Length(), roundoff);
-    if (!cut.equal_cylinders) {
-	if (near_gap > default_overlap_tolerance(turn_tolerance) ||
+    cut.common_supports = same_radius && far_gap <= roundoff;
+    if (!cut.common_supports) {
+	// A tangent step spanning the axis offset misses a circular
+	// profile by r - sqrt(r*r - offset*offset). If that sagitta
+	// is unresolved, track the two turns independently even when
+	// their support planes are outside the overlap tolerance.
+	const double radius = std::min(cut.first.radius, cut.second.radius);
+	const bool shallow = same_radius && radius > turn_tolerance &&
+	    offset*offset <= turn_tolerance * (2.0 * radius - turn_tolerance);
+	if ((!shallow && near_gap > default_overlap_tolerance(turn_tolerance)) ||
 	    (far_gap <= turn_tolerance && near_gap <= 2.0 * roundoff))
 	    return false;
 	// For other profiles leave double contact and common end

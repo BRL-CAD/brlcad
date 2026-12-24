@@ -699,6 +699,17 @@ foreach(part difference outside)
   )
 endforeach()
 
+# The axes miss by 0.0042 mm. The first ray runs 0.002 mm inside
+# the post but outside the cutter. The second passes through the
+# center of the post and exits the cutter at sqrt(25^2 - 0.0042^2).
+add_brep_boolean_success_case(
+  brep_boolean_crossed_cylinders_skew brep_boolean_crossed_cylinders skew.r
+  --require-faces 6 --require-trim-closure --require-material-match
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --ray-tolerance 0.000005 --require-interval -19.9984,14.9988,10,0,0,-1,10,210
+  --require-interval 0,0,10,0,0,-1,34.9999996472,210
+)
+
 # A seam close to the turn used to exhaust analytic subdivision.
 # Probe midway through the 0.000032 mm wall left by the offset bore.
 add_brep_boolean_success_case(
