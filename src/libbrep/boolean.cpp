@@ -56150,6 +56150,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const bool missing_junction = operation == BOOLEAN_UNION &&
 		error > BOOLEAN_REFINED_SSI_TOL && error <= INTERSECTION_TOL &&
 		boolean_missing_junction(*evaluated_brep, missing_side);
+	    const double endpoint_limit = prefer_planar && operation == BOOLEAN_UNION ?
+		BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL;
 	    // Scaling separates an inset plane from a curved body's cap,
 	    // but endpoint repair can still move a clipped section back
 	    // onto the cap. Check closure at the trim precision used by
@@ -56158,11 +56160,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const double split_limit = (evidence.inset_clip || evidence.caps.diverging) ?
 		BOOLEAN_REFINED_TRIM_TOL :
 		missing_junction ? BOOLEAN_REFINED_SSI_TOL :
-		offset_side ? side_limit : INTERSECTION_TOL;
-	    // Closure can hide a new displacement below the modeling limit.
-	    // Keep inherited defects from forcing the same refinement again.
-	    const bool new_endpoint_gap = !open_split && error > INTERSECTION_TOL &&
-		boolean_has_new_trim_gaps(*brep1, *brep2, *evaluated_brep, INTERSECTION_TOL);
+		offset_side ? side_limit : endpoint_limit;
+	    // Sewing can move an entire trim within modeling tolerance
+	    // on a thin panel. Refine only newly introduced gaps.
+	    const bool new_endpoint_gap = !open_split && error > endpoint_limit &&
+		boolean_has_new_trim_gaps(*brep1, *brep2, *evaluated_brep, endpoint_limit);
 	    const bool split = error > split_limit &&
 		(new_endpoint_gap || missing_junction || evidence.inset_clip || evidence.caps.diverging ||
 		refine_split || evidence.sewn_rim ||
