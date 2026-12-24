@@ -15535,7 +15535,10 @@ equatorial_cap_sections(const ON_BrepFace &face, const ON_NurbsSurface &wall,
     const double taper = std::max(std::fabs(da), std::fabs(db));
     const double width = drift + taper;
     const double limit = 2.0 * width / (h*h);
-    if (2.0 * lower * height <= tolerance * (h*h + width*width) ||
+    // The cap root was factored out, so a small positive second
+    // root is unambiguous even within the intersection tolerance.
+    // Require separation above the uncertainty of the shared rim.
+    if (2.0 * lower * height <= tol * (h*h + width*width) ||
 	(1.0 - limit) * height <= tolerance)
 	return false;
 

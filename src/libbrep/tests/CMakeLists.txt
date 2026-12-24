@@ -599,9 +599,13 @@ unset(meridian_faces)
 # The oblique taper shares the equator and crosses the sphere a
 # second time. An axial ray should see the two pieces meet at the
 # pole, even with the two longitude seams a quarter turn apart.
-foreach(part lean socket)
+foreach(part lean socket close)
   if(part STREQUAL "lean")
     set(axial_interval 40,200)
+  elseif(part STREQUAL "close")
+    # At the seam the transverse cut is less than a micron from
+    # the cap. The subtraction must still remove the whole pole.
+    set(axial_interval 30,210)
   else()
     set(axial_interval 10,40)
   endif()
