@@ -2629,6 +2629,65 @@ check_coaxial_elliptical_revolution_events(bool offset_seam)
 }
 
 
+// Fitting the same circular wall at different inclinations can round
+// its radius either up or down. A smaller wall cuts two real latitudes
+// even when its radial clearance is below the section tolerance.
+static int
+check_sphere_rim_sections()
+{
+    const double radius = 10.0;
+    const ON_3dPoint center(1000.0, 0.0, -100.0);
+    for (double slope : {1.0, 2.0}) {
+	const ON_Plane frame(center, ON_3dVector(slope, -1.0, 0.0), -ON_3dVector::ZAxis);
+	ON_Sphere ball(center, radius);
+	ball.plane = frame;
+	std::unique_ptr<ON_RevSurface> sphere(ball.RevSurfaceForm(false));
+	if (!sphere || !sphere->IsValid())
+	    return 1;
+	for (bool tangent : {true, false}) {
+	    const double r = tangent ? radius : radius - SSI_INTERSECTION_TOLERANCE / 2.0;
+	    const double height = std::sqrt((radius - r) * (radius + r));
+	    ON_Plane base(frame);
+	    base.SetOrigin(center - radius * frame.zaxis);
+	    ON_NurbsSurface wall;
+	    if (!ON_Cylinder(ON_Circle(base, r), 2.0 * radius).GetNurbForm(wall))
+		return 1;
+	    const int expected = tangent ? 1 : 2;
+	    for (int order : {0, 1}) {
+		const ON_Surface *a = sphere.get(), *b = &wall;
+		if (order)
+		    std::swap(a, b);
+		ON_ClassArray<ON_SSX_EVENT> events;
+		brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+		const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE);
+		brlcad::ClearIntersectionWorkBudget();
+		if (count != expected || events.Count() != expected) {
+		    bu_log("Sphere rim returned %d of %d circles (slope %g, order %d)\n",
+			count, expected, slope, order);
+		    return 1;
+		}
+		int above = 0;
+		for (int i = 0; i < count; ++i) {
+		    const auto &event = events[i];
+		    const auto type = tangent ? ON_SSX_EVENT::ssx_tangent : ON_SSX_EVENT::ssx_transverse;
+		    if (event.m_type != type || !valid_ssi_curve("model", event.m_curve3d) ||
+			!valid_ssi_curve("first", event.m_curveA) || !valid_ssi_curve("second", event.m_curveB) ||
+			!event.m_curve3d->IsClosed() || !coherent_ssi_event(event, a, b))
+			return 1;
+		    const double level = frame.DistanceTo(event.m_curve3d->PointAtStart());
+		    if (std::fabs(std::fabs(level) - height) > SSI_INTERSECTION_TOLERANCE)
+			return 1;
+		    above += level > 0.0;
+		}
+		if (!tangent && above != 1)
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_sphere_cylinder_events()
 {
@@ -5370,7 +5429,7 @@ main(int, char *argv[])
 	check_coaxial_conics() +
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
-	check_sphere_cylinder_events() +
+	check_sphere_cylinder_events() + check_sphere_rim_sections() +
 	check_cylinder_joint() + check_cylinder_seam_branches() +
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +

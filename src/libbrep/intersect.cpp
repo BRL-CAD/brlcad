@@ -10331,14 +10331,22 @@ angle_near(double angle, double reference)
 // radius, even when a transverse cut reaches the same circle.
 static bool
 arc_section_parameters(const ON_ArcCurve &profile, const ON_Plane &plane,
-    const ON_Interval &range, std::vector<double> &parameters)
+    const ON_Interval &range, std::vector<double> &parameters,
+    double radial_roundoff = 0.0)
 {
     const ON_Arc &arc = profile.m_arc;
     const ON_3dVector normal = plane.Normal();
     const double x = normal * arc.plane.xaxis;
     const double y = normal * arc.plane.yaxis;
     const double r = arc.Radius() * std::hypot(x, y);
-    const double d = plane.DistanceTo(arc.Center());
+    double d = plane.DistanceTo(arc.Center());
+    // Fitting a cylinder and projecting its radius onto the meridian
+    // can put an equatorial contact on either side of a double root.
+    // Use the terms of this projection, not the model-wide tolerance,
+    // to distinguish roundoff from a resolvable pair of sections.
+    if (radial_roundoff > 0.0 && std::fabs(std::fabs(d) - r) <=
+	std::min(radial_roundoff, homogeneous_plane_roundoff(plane, ON_4dPoint(arc.Center()))))
+	d = std::copysign(r, d);
     if (!(r > ON_ZERO_TOLERANCE) || !(std::fabs(d) <= r))
 	return false;
 
@@ -18394,7 +18402,8 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	// Near the outer equator the radial plane can cut a circular
 	// profile twice within the tolerance band of a single tangency.
 	std::vector<double> parameters;
-	const bool circular = arc && arc_section_parameters(*arc, radial_plane, range, parameters);
+	const bool circular = arc && arc_section_parameters(*arc, radial_plane, range,
+	    parameters, identity_tolerance);
 	std::vector<double> tangencies;
 	const bool quadratic = !circular && quadratic_meridian_roots(*revolution->m_curve,
 	    radial_plane, identity_tolerance, parameters, tangencies);

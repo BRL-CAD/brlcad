@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed false splits at tangent B-Rep circles - Cliff Yapp
 * fixed B-Rep cuts turning around pipe ends - Cliff Yapp
 * fixed shared bores in B-Rep assemblies with pockets - Cliff Yapp
 * separated B-Rep corners touching a circular seam - Cliff Yapp
