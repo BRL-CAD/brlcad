@@ -134,7 +134,7 @@ if(BRLCAD_ENABLE_TCL)
   )
   set_property(INSTALL "${BIN_DIR}/$<TARGET_FILE_NAME:mged>" PROPERTY CPACK_DESKTOP_SHORTCUTS "MGED ${BRLCAD_VERSION}")
 else(BRLCAD_ENABLE_TCL)
-  cmakefiles(${MGED_SOURCES})
+  cmakefiles(${MGED_SOURCES} tests/mged_startup_test.c)
 endif(BRLCAD_ENABLE_TCL)
 
 brlcad_addexec(cad_boundp cad_boundp.c "libbu;${M_LIBRARY}")
