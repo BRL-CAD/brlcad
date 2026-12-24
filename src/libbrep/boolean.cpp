@@ -48549,7 +48549,7 @@ struct BooleanEvaluationEvidence {
     bool sewn_rim = false;
     BooleanCapContacts caps;
     bool inset_clip = false;
-    bool separated_section = false;
+    bool reclip_section = false;
     bool separated_corner = false;
     bool separated_contact = false;
     bool naked_cycle = false;
@@ -52968,6 +52968,50 @@ struct BooleanAssembly {
     const ON_ClassArray<SharedSSICurve> &shared_curves;
     const std::vector<BooleanPreservedComponent> &preserved_components;
 
+    // Two straight traces can cross while staying inside the contact
+    // band for their entire shared extent. Treating them as overlapping
+    // can hide a second cut on the adjacent face. Test both sides of
+    // every shared section, independent of which edge failed first.
+    bool CrossedContact(const SharedSSICurve &cut) const
+    {
+	if (!cut.m_curve || cut.m_curve->Degree() != 1 || cut.m_curve->SpanCount() != 1)
+	    return false;
+	const ON_Line line(cut.m_curve->PointAtStart(), cut.m_curve->PointAtEnd());
+	for (int side : {0, 1}) {
+	    const ON_Brep *body;
+	    int index;
+	    if (!boolean_global_face_reference(brep1, brep2, cut.m_face_index[side], body, index))
+		continue;
+	    const auto &face = body->m_F[index];
+	    AffinePlanarSurface map;
+	    if (!affine_planar_surface_mapping(face.SurfaceOf(), map))
+		continue;
+	    const auto normal = ON_CrossProduct(map.SupportingPlane().zaxis, line.Tangent());
+	    for (int i = 0; i < face.LoopCount(); ++i) {
+		const auto &loop = *face.Loop(i);
+		for (int j = 0; j < loop.TrimCount(); ++j) {
+		    const auto &trim = *loop.Trim(j);
+		    if (trim.Degree() != 1 || trim.SpanCount() != 1)
+			continue;
+		    const ON_Line rim = boolean_trim_chord(trim);
+		    double u, v;
+		    if (!rim.ClosestPointTo(line.from, &u) || !rim.ClosestPointTo(line.to, &v))
+			continue;
+		    const double start = std::max(0.0, std::min(u, v));
+		    const double end = std::min(1.0, std::max(u, v));
+		    if (start >= end)
+			continue;
+		    const double a = normal * (rim.PointAt(start) - line.from);
+		    const double b = normal * (rim.PointAt(end) - line.from);
+		    if (a * b < 0.0 && std::min(fabs(a), fabs(b)) > BOOLEAN_REFINED_TRIM_TOL &&
+			std::max(fabs(a), fabs(b)) <= INTERSECTION_TOL)
+			return true;
+		}
+	    }
+	}
+	return false;
+    }
+
     // A boundary repair can move the ends of one cut to different
     // rims. Both traces must still describe the same two points in
     // model space, even when they run in opposite directions.
@@ -55181,15 +55225,18 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	boolean_failure_info->output_naked_edges && !boolean_failure_info->output_nonmanifold_edges) {
 	// A closed section has no ends to inspect. Its surviving face
 	// can also carry an open cut whose traces ended on different
-	// rims. Keep the normal recovery for diagnosed open sections.
+	// rims. A shallow crossing can lose a mate anywhere on the
+	// exposed boundary, so inspect the complete set of sections.
 	const auto &failure = *boolean_failure_info;
+	const bool open = operation == BOOLEAN_UNION &&
+	    failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE;
 	for (int i = 0; i < shared_curves.Count(); ++i) {
 	    const SharedSSICurve &cut = shared_curves[i];
 	    const bool adjacent = failure.reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE &&
 		(cut.m_face_index[0] == failure.face_index || cut.m_face_index[1] == failure.face_index);
-	    if ((adjacent || failure.reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE) &&
-		SeparatedEnds(cut)) {
-		evidence->separated_section = true;
+	    const bool inspect_ends = adjacent || failure.reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE;
+	    if ((inspect_ends && SeparatedEnds(cut)) || (open && CrossedContact(cut))) {
+		evidence->reclip_section = true;
 		break;
 	    }
 	}
@@ -56087,7 +56134,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// ownership tests for that loop.
 	const bool reclip_contact = missing_mate && evidence.separated_contact && !evidence.naked_cycle;
 	const bool refine_rims = operation == BOOLEAN_UNION &&
-	    (evidence.separated_section || rim_pair || reclip_contact ||
+	    (evidence.reclip_section || rim_pair || reclip_contact ||
 	     (open_section && (evidence.separated_corner ||
 			       (evidence.displaced_trim && failure->ambiguous_edge_matches))));
 	bool lost_contact = false;

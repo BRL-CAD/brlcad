@@ -289,6 +289,22 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# The arch is tangent to the wall at one end and leans past
+# it at the other. Probe the projecting lip near both ends and
+# the narrow overlap where the arch meets the back of the wall.
+add_brep_boolean_fixture(brep_boolean_leaning_arch)
+foreach(side first last)
+  add_brep_boolean_success_case(
+    brep_boolean_leaning_arch_${side} brep_boolean_leaning_arch ${side}.r
+    --require-material-match --ray-tolerance 0.000005
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-interval 0,4000,3000.5,1,0,0,1200,1252.42301213038,4000.00033791654,4600.00017922334
+    --require-interval 0,6500,3000.1,1,0,0,1200,1252.08308329131,4000.00002769291,4600.00001521185
+    --require-interval 4627.7803294097175,4898.410444246108,3741.2007298709054,-0.2778032940971714,0.880636072379233,-0.3838039054168663,100,1932.22786247748
+    --require-interval 4091,6599,-1,0,0,1,1,7001
+  )
+endforeach()
+
 # The front and rear cuts can be evaluated separately. The inner
 # shell of the middle cutter must stay with its enclosing shell
 # so that the material between 4000 and 5000 survives.
@@ -6225,6 +6241,7 @@ cmakefiles(
   brep_boolean_planar_step.asc
   brep_boolean_offset_walls.asc
   brep_boolean_split_corner.asc
+  brep_boolean_leaning_arch.asc
   brep_boolean_remote_cut.asc
   brep_boolean_return_clearance.asc
   brep_boolean_tapered_rib.asc
