@@ -2477,16 +2477,13 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
 # The fitted planar trim ends short at both corners. A notch
-# splits the rim, leaving the model curve short as well.
+# splits the rim, leaving the model curve short as well. Splitting
+# a face at the rim is valid if its trims close and its fan connects.
 foreach(layout fitted parted)
-  if(layout STREQUAL "fitted")
-    set(rim_faces 6)
-  else()
-    set(rim_faces 7)
-  endif()
   add_brep_boolean_success_case(
     brep_boolean_${layout}_corner brep_boolean_trim_ends ${layout}.r
-    --require-faces ${rim_faces} --max-trim-gap 0.000005 --require-material-match
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+    --max-trim-gap 0.000005 --require-material-match
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
   )
 endforeach()
@@ -2616,9 +2613,11 @@ add_brep_boolean_success_case(
 # spurious overlap on the final union unbalances the corner.
 # The first ray follows both steps along the cap. The second crosses
 # the thin return at the other end, which can disappear independently.
+# The number of faces depends on how the common rim is subdivided.
 add_brep_boolean_success_case(
   brep_boolean_wall_corner brep_boolean_trim_ends wall_corner.r
-  --require-faces 56 --require-trim-closure --require-material-match
+  --require-trim-closure --require-material-match --check-trim-loops
+  --require-distinct-corners --require-connected-fans
   --require-interval 15400,-337.89286742096425,1402.2306507549886,1,0,0,79.366984003,94.91796875,100.319733692,110.468953497,219.366984003,229.516203808,234.91796875,250.468953497
   --require-interval 15400,-302.7181038169332,1341.4061021650425,1,0,0,234.519985210408,234.91796875
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 240
@@ -2994,7 +2993,8 @@ add_brep_boolean_success_case(
 add_brep_boolean_fixture(brep_boolean_split_corner)
 add_brep_boolean_success_case(
   brep_boolean_split_corner brep_boolean_split_corner corner.r
-  --require-faces 18 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8920,110.25,2178.96731,1,0,0,1.190948486330,1.191502666697
   --require-interval 8920,110.28,2178.96731,1,0,0,1.190948486330,1.191205384908,1.191406250000,1.191502666697
