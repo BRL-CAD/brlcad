@@ -763,7 +763,8 @@ if(BRLCAD_ENABLE_STEP)
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/tests/step_enum_schemas.cmake
       )
     endif()
-    if(STEPCODE_LAZY_FOUND AND TARGET mged)
+    # mged is configured after conv, so its target cannot be tested for here.
+    if(STEPCODE_LAZY_FOUND AND BRLCAD_ENABLE_TCL AND "mged" IN_LIST active_dirs)
       foreach(_schema ap214 ap242e1 ap242e2 ap242e3 ap242e4)
         if(TARGET step-schema-${_schema})
           brlcad_add_test(
