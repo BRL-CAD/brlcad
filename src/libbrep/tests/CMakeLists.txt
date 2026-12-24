@@ -289,6 +289,22 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# Four cuts cross the tapered pipe end. Two turn from the other
+# pipe's wall onto its cap. Probe the taper alone, the merged walls
+# and the two separate walls on each side of the bore.
+add_brep_boolean_fixture(brep_boolean_pipe_corner)
+foreach(part taper taperreverse)
+  add_brep_boolean_success_case(
+    brep_boolean_pipe_corner_${part} brep_boolean_pipe_corner ${part}.r
+    --require-faces 12 --require-trim-closure --check-trim-loops
+    --require-connected-fans --require-distinct-corners
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 0.5,-1,-12,0,0,1,2.0401748092,3.0457654793,20.9542345207,21.9598251908
+    --require-interval 0.5,1,-12,0,0,1,2.0079239315,3.0457654793,20.9542345207,21.9920760685
+    --require-interval 0.5,6,-12,0,0,1,2.0004950618,3.0005500718,3.9876272034,5.2785183292,18.7214816708,20.0123727966,20.9994499282,21.9995049382
+  )
+endforeach()
+
 # A shallow notch can disappear without opening the solid. A ray
 # through the notch should meet only the opposite wall of the pipe.
 add_brep_boolean_fixture(brep_boolean_pipe_notch)
@@ -6127,6 +6143,7 @@ cmakefiles(
   brep_boolean_polar_rim.asc
   brep_boolean_meridian_cap.asc
   brep_boolean_pipe_rim.asc
+  brep_boolean_pipe_corner.asc
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc
   brep_boolean_isolated_shells.asc

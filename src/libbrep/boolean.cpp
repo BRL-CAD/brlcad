@@ -11825,6 +11825,34 @@ certify_boolean_projected_curve(ON_NurbsCurve &curve,
     double tolerance, std::vector<ON_2dPoint> &controls);
 
 
+// After sorting one rim in its trim direction, the other must
+// have one wrap in the opposite direction. The seams can differ.
+template <typename Arm, typename Position>
+static bool
+opposite_rim_order(const std::vector<Arm> &arms, Position position)
+{
+    size_t wraps = 0;
+    auto previous = position(arms.back());
+    for (const auto &arm : arms) {
+	auto current = position(arm);
+	if (previous < current)
+	    ++wraps;
+	previous = current;
+    }
+    return wraps == 1;
+}
+
+
+static bool
+monotone_cut(const ON_Curve &curve, double tolerance, std::vector<ON_2dPoint> &controls)
+{
+    ON_NurbsCurve nurbs;
+    return curve.GetNurbForm(nurbs) > 0 &&
+	certify_boolean_projected_curve(nurbs, curve.PointAtStart(), curve.PointAtEnd(),
+	    tolerance, controls);
+}
+
+
 // Disjoint cuts across an annulus must visit the two oriented rims in
 // opposite cyclic order.  Closing every other sector then uses each cut
 // once, and the intervening sectors are left for the face splitter.
@@ -11858,11 +11886,8 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 	// a separation test.  Keep the original curve for the split.
 	CutBound bound = {ON_Line(endpoint.m_hit.m_point, outside.m_hit.m_point), 0.0};
 	if (!curve->IsLinear(ON_ZERO_TOLERANCE)) {
-	    ON_NurbsCurve nurbs;
 	    std::vector<ON_2dPoint> controls;
-	    if (curve->GetNurbForm(nurbs) <= 0 ||
-		!certify_boolean_projected_curve(nurbs, curve->PointAtStart(),
-		    curve->PointAtEnd(), tolerance, controls))
+	    if (!monotone_cut(*curve, tolerance, controls))
 		return false;
 	    for (const auto &point : controls)
 		bound.radius = std::max(bound.radius,
@@ -11888,15 +11913,7 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 	return inner[a] < inner[b];
     });
 
-    // The two loop seams can differ, so allow one wrap around the outer rim.
-    int wraps = 0;
-    int previous = crossing.back();
-    for (int index : crossing) {
-	if (outer[previous] < outer[index])
-	    ++wraps;
-	previous = index;
-    }
-    if (wraps != 1)
+    if (!opposite_rim_order(crossing, [&outer](int i) { return outer[i]; }))
 	return false;
     order.swap(crossing);
     return true;
@@ -12213,8 +12230,9 @@ certify_cut_chain(const LinkedCurve &cut, int source, const ON_Surface *surface,
 // Two cuts can run from a hole to the outer rim in the same
 // direction. They still form a partition, but a directed cycle
 // cannot use both. Several holes can also share the outer rim.
-// Pair neighboring hits only when every affected hole has two
-// arms and their UV bounds rule out crossings.
+// Require disjoint UV bounds and two arms per affected hole.
+// A single planar annulus can also have more arms when the cuts
+// turn around cutter edges. Verify both rim orders in that case.
 static void
 close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face, int source, const ON_Brep *brep1, const ON_Brep *brep2)
@@ -12230,6 +12248,8 @@ close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
 	ON_BoundingBox bounds;
     };
     const ON_Surface *surface = face->m_face->SurfaceOf();
+    const bool annulus = face->m_innerloop.size() == 1 && surface->IsPlanar();
+    bool compound = false;
     std::vector<Arm> arms;
     std::vector<size_t> counts(face->m_innerloop.size(), 0);
     double tolerance = 0.0;
@@ -12247,8 +12267,9 @@ close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
 	    !outer_cut_endpoints(chain, face, point_tol, arm.outer, arm.inner,
 		LoopCut::BoundaryCycle) || arm.inner.m_on_outer_loop)
 	    return;
-	if (++counts[arm.inner.m_inner_loop_index] > 2)
+	if (!annulus && ++counts[arm.inner.m_inner_loop_index] > 2)
 	    return;
+	compound = compound || chain.m_ssi_curves.Count() > 1;
 	arm.bounds = curve->BoundingBox();
 	if (!arm.bounds.IsValid())
 	    return;
@@ -12258,6 +12279,11 @@ close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
 	tolerance = std::max(tolerance, point_tol);
     }
     if (arms.size() < 2 || arms.size() % 2)
+	return;
+    const bool sectors = annulus && arms.size() > 2;
+    // The single-section case already has a tighter separation
+    // test based on chord bounds in order_annular_cuts.
+    if (sectors && !compound)
 	return;
     // Leave an already directed pair to the cycle walk.
     if (arms.size() == 2 && arms[0].outer.m_at_start != arms[1].outer.m_at_start)
@@ -12272,8 +12298,20 @@ close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
     std::sort(arms.begin(), arms.end(), [](const Arm &a, const Arm &b) {
 	return a.outer.position() < b.outer.position();
     });
+    if (sectors) {
+	if (!opposite_rim_order(arms, [](const Arm &arm) { return arm.inner.position(); }))
+	    return;
+	for (const auto &arm : arms) {
+	    std::vector<ON_2dPoint> controls;
+	    if (!monotone_cut(*curves[arm.index].Curve(), tolerance, controls))
+		return;
+	}
+    }
     std::vector<BooleanOuterInnerLoopPair> pairs;
-    for (size_t i = 0; i < arms.size(); ++i) {
+    // On one annulus every other sector uses all arms exactly once.
+    // With separate holes, search for adjacent hits on the same hole.
+    const size_t stride = sectors ? 2 : 1;
+    for (size_t i = 0; i < arms.size(); i += stride) {
 	// The closing portion of the rim runs from the second arm
 	// to the first. Include the interval across the loop seam.
 	const Arm &second = arms[i];
