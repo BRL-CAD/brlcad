@@ -55619,6 +55619,8 @@ static int
 retry_sphere_section(ON_Brep *result, const ON_Brep *first, const ON_Brep *second,
     op_type operation, brep_boolean_failure_info *failure)
 {
+    if (first->m_F.Count() != 1 && second->m_F.Count() != 1)
+	return BREP_BOOLEAN_INDETERMINATE;
     const ON_Brep *body, *peer;
     int body_face, peer_face;
     if (!boolean_global_face_reference(first, second, failure->face_index,
@@ -55631,9 +55633,10 @@ retry_sphere_section(ON_Brep *result, const ON_Brep *first, const ON_Brep *secon
 	peer_face = body_face;
     }
 
+    const bool rim = failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE;
     ON_Brep sphere;
     if (!brep_boolean_reorient_sphere(sphere, *body, peer->m_F[peer_face],
-	    boolean_coordinate_roundoff_tolerance(body->BoundingBox())))
+	    boolean_coordinate_roundoff_tolerance(body->BoundingBox()), rim))
 	return BREP_BOOLEAN_INDETERMINATE;
 
     BooleanEvaluationScope retry(failure);
@@ -56226,6 +56229,13 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation, scale);
 	    }
 	}
+	// A tangency along a cylinder end can leave a closed wall rim
+	// facing several open arcs on the sphere. Align their seams if
+	// the original charts could not supply both uses of the edge.
+	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
+	    status = retry_sphere_section(evaluated_brep, brep1, brep2, operation, failure);
+
 	// Two lobes meeting at a single corner can be separated using
 	// their incident edges alone. Resolve that topology before a
 	// finer intersection changes unrelated cuts on the same faces.

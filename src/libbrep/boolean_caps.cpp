@@ -347,30 +347,76 @@ brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
 }
 
 
+// The unmatched section may be on the cap or a neighboring face.
+// Look for a natural cylinder end tangent to the sphere all the way
+// around the equator. The axial seam supplies a common vertex even
+// if earlier cuts have divided the rim into several arcs.
+static bool
+sphere_rim_frame(ON_Plane &frame, const BrepSpheroid &shape, const ON_Brep &peer, double tol)
+{
+    for (int i = 0; i < peer.m_F.Count(); ++i) {
+	const ON_Surface *side = peer.m_F[i].SurfaceOf();
+	ON_Cylinder wall;
+	if (!side || !side->IsCylinder(&wall, tol) || !wall.IsValid() ||
+	    fabs(wall.circle.radius - shape.radial_radius) > tol)
+	    continue;
+	const ON_3dVector axis = wall.Axis();
+	if (ON_CrossProduct(shape.center - wall.Center(), axis).Length() > tol)
+	    continue;
+	const bool closed_u = side->IsClosed(0);
+	if (!closed_u && !side->IsClosed(1))
+	    continue;
+	const int height = closed_u ? 1 : 0;
+	ON_2dPoint uv(side->Domain(0).Min(), side->Domain(1).Min());
+	const ON_3dPoint first = side->PointAt(uv.x, uv.y);
+	uv[height] = side->Domain(height).Max();
+	const ON_3dPoint last = side->PointAt(uv.x, uv.y);
+	const double a = (first - shape.center) * axis;
+	const double b = (last - shape.center) * axis;
+	const bool at_start = fabs(a) <= tol;
+	if (at_start == (fabs(b) <= tol))
+	    continue;
+	const ON_3dVector radial = (at_start ? first : last) - shape.center;
+	if (fabs(radial.Length() - shape.radial_radius) > tol)
+	    continue;
+	const ON_3dVector inward = (at_start ? b : a) > 0.0 ? axis : -axis;
+	frame = ON_Plane(shape.center, radial, ON_CrossProduct(inward, radial));
+	return frame.IsValid();
+    }
+    return false;
+}
+
+
 bool
 brep_boolean_reorient_sphere(ON_Brep &out, const ON_Brep &body,
-    const ON_BrepFace &peer, double roundoff)
+    const ON_BrepFace &peer, double roundoff, bool align_rim)
 {
     // A complete outward sphere has no trim-dependent choice of seam.
     // Require a circular meridian at coordinate precision before changing
     // the frame. An ellipsoid cannot be reoriented this way.
     spheroid_clip::Boundary shape, inner;
-    ON_Cylinder cylinder;
-    if (body.m_F.Count() != 1 || !peer.IsCylinder(&cylinder, roundoff) ||
-	!cylinder.IsValid() || !spheroid_clip::boundaries(body, shape, inner, roundoff) ||
+    if (body.m_F.Count() != 1 || !spheroid_clip::boundaries(body, shape, inner, roundoff) ||
 	!shape.spherical(roundoff))
 	return false;
 
-    // The original seam can graze the section where the sphere meets
-    // the cylinder along a generator. Face the seam radially outward
-    // and keep the poles away from the generator.
-    const ON_3dVector axis = cylinder.Axis();
-    ON_3dVector radial = shape.center - cylinder.circle.Center();
-    radial -= axis * (axis * radial);
-    if (!radial.Unitize())
-	return false;
     ON_Sphere sphere(shape.center, shape.radial_radius);
-    sphere.plane = ON_Plane(shape.center, radial, axis);
+    if (align_rim) {
+	if (!sphere_rim_frame(sphere.plane, shape, *peer.Brep(), roundoff))
+	    return false;
+    } else {
+	// The original seam can graze the section where the sphere meets
+	// the cylinder along a generator. Face the seam radially outward
+	// and keep the poles away from the generator.
+	ON_Cylinder cylinder;
+	if (!peer.IsCylinder(&cylinder, roundoff) || !cylinder.IsValid())
+	    return false;
+	const ON_3dVector axis = cylinder.Axis();
+	ON_3dVector radial = shape.center - cylinder.circle.Center();
+	radial -= axis * (axis * radial);
+	if (!radial.Unitize())
+	    return false;
+	sphere.plane = ON_Plane(shape.center, radial, axis);
+    }
     return sphere.IsValid() && ON_BrepSphere(sphere, &out) &&
 	out.IsValid() && out.IsSolid();
 }

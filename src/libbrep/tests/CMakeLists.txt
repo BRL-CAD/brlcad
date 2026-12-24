@@ -305,6 +305,18 @@ foreach(part taper taperreverse)
   )
 endforeach()
 
+# The sphere touches the outer rim along its equator and cuts
+# the bore farther in. Probe both walls and the ball between them.
+foreach(part cap capreverse)
+  add_brep_boolean_success_case(
+    brep_boolean_pipe_corner_${part} brep_boolean_pipe_corner ${part}.r
+    --require-faces 5 --require-trim-closure --check-trim-loops
+    --require-connected-fans --require-distinct-corners
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 0.8,8,-12,0,0,1,2,3,6.0535725011,17.9464274989,21,22
+  )
+endforeach()
+
 # A shallow notch can disappear without opening the solid. A ray
 # through the notch should meet only the opposite wall of the pipe.
 add_brep_boolean_fixture(brep_boolean_pipe_notch)
@@ -4172,6 +4184,13 @@ add_exact_corpus_test(traffic_light overlight_base.r polar_section 8 65536 TIMEO
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans
   --require-interval 5100,2200,-78,0,1,0,116.543468344,215.622975136,234.025546807,234.242511561,745.757488439,863.456531656)
+
+# The first union cuts the pipe rim into arcs. Its tangent contact
+# with the ball must still use the common equator and seam.
+add_exact_corpus_test(traffic_light post.r sphere_rim 26 65536 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 5150,30,-200,0,0,1,53.0541563560,57.6771074306,64.3890378535,135.6109621465,142.3228925694,146.9458436440)
 
 # Named subassemblies hide the planar operands. Use a common subdivision
 # through repeated unions, including the narrow cuts in the walkway.

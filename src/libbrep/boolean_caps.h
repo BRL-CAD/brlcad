@@ -44,7 +44,7 @@ std::unique_ptr<ON_Brep> brep_boolean_align_cylinder_end(const ON_Brep &full,
     const ON_Brep &peer, double tol);
 
 bool brep_boolean_reorient_sphere(ON_Brep &out, const ON_Brep &body,
-    const ON_BrepFace &peer, double roundoff);
+    const ON_BrepFace &peer, double roundoff, bool align_rim);
 
 bool brep_boolean_convex_planes(const ON_Brep &solid,
     std::vector<ON_Plane> &planes, double tol);
