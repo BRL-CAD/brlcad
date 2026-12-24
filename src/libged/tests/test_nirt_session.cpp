@@ -305,8 +305,13 @@ quoted_path(const char *dir, const char *name)
 static void
 check_diff_load_quoted(struct ged *gedp, const char *data_dir)
 {
+    char temp_path[MAXPATHLEN] = {0};
+    FILE *temp = bu_temp_file(temp_path, MAXPATHLEN);
+    check(temp != NULL, "could not create temporary diff input path");
+    std::fclose(temp);
+
     const std::string source = std::string(data_dir) + "/diff_synthetic_left.json";
-    const std::string copy = std::string(gedp->dbip->dbi_filename) + ".diff shots.json";
+    const std::string copy = std::string(temp_path) + ".diff shots.json";
     std::ifstream in(source, std::ios::binary);
     std::ofstream out(copy, std::ios::binary);
     out << in.rdbuf();

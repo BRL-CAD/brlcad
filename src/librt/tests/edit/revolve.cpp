@@ -60,39 +60,6 @@
 #define ECMD_REVOLVE_SET_SKT  40014
 
 
-/* Prep rejects sketches without curve segments, so it needs a real profile
- * rather than the single-vertex sketch used by the edit checks. */
-static int
-make_profile_sketch(struct rt_wdb *wdbp, const char *name)
-{
-    const point2d_t profile[] = {{1.0, 0.0}, {2.0, 0.0}, {1.0, 1.0}};
-    const size_t vertex_count = sizeof(profile) / sizeof(profile[0]);
-
-    struct rt_sketch_internal *skt;
-    BU_ALLOC(skt, struct rt_sketch_internal);
-    skt->magic = RT_SKETCH_INTERNAL_MAGIC;
-    VSET(skt->V, 0, 0, 0);
-    VSET(skt->u_vec, 1, 0, 0);
-    VSET(skt->v_vec, 0, 1, 0);
-    skt->vert_count = vertex_count;
-    skt->verts = (point2d_t *)bu_calloc(vertex_count, sizeof(point2d_t), "profile vertices");
-    skt->curve.count = vertex_count;
-    skt->curve.reverse = (int *)bu_calloc(vertex_count, sizeof(int), "profile reverse flags");
-    skt->curve.segment = (void **)bu_calloc(vertex_count, sizeof(void *), "profile segments");
-    for (size_t i = 0; i < vertex_count; ++i) {
-	V2MOVE(skt->verts[i], profile[i]);
-
-	struct line_seg *line;
-	BU_ALLOC(line, struct line_seg);
-	line->magic = CURVE_LSEG_MAGIC;
-	line->start = (int)i;
-	line->end = (int)((i + 1) % vertex_count);
-	skt->curve.segment[i] = line;
-    }
-
-    return wdb_export(wdbp, name, (void *)skt, ID_SKETCH, 1.0);
-}
-
 static struct directory *
 make_revolve(struct rt_wdb *wdbp, const char *name, const char *sketch_name)
 {
@@ -142,8 +109,7 @@ rt_edit_test_revolve(void)
 
     struct rt_wdb *wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
     if (edit_test_make_sketch(wdbp, "unit_sketch", 1.0) != 0 ||
-	edit_test_make_sketch(wdbp, "my_sketch", 2.0) != 0 ||
-	make_profile_sketch(wdbp, "profile_sketch") != 0)
+	edit_test_make_sketch(wdbp, "my_sketch", 2.0) != 0)
 	bu_exit(1, "ERROR: Unable to create revolve sketch fixtures\n");
     struct directory *dp = make_revolve(wdbp, "revolve", "unit_sketch");
 
@@ -381,7 +347,7 @@ rt_edit_test_revolve(void)
     rt_db_free_internal(&moved);
 
     struct directory *prepared_dp =
-	make_revolve(wdbp, "prepared_revolve", "profile_sketch");
+	make_revolve(wdbp, "prepared_revolve", "unit_sketch");
     struct rt_db_internal prepared_ip;
     RT_DB_INTERNAL_INIT(&prepared_ip);
     if (rt_db_get_internal(&prepared_ip, prepared_dp, dbip, NULL) != ID_REVOLVE)
