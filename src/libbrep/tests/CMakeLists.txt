@@ -710,6 +710,14 @@ add_brep_boolean_success_case(
   --require-interval 0,0,10,0,0,-1,34.9999996472,210
 )
 
+# Both cylinders touch at the ends of the common diameter. The
+# intersection can pass every ray with two edge cycles at a vertex.
+add_brep_boolean_success_case(
+  brep_boolean_crossed_cylinders_lens brep_boolean_crossed_cylinders lens.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+)
+
 # A seam close to the turn used to exhaust analytic subdivision.
 # Probe midway through the 0.000032 mm wall left by the offset bore.
 add_brep_boolean_success_case(

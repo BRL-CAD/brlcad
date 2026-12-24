@@ -52950,7 +52950,22 @@ move_outer_path(ON_Brep &brep, int loop, const std::vector<int> &path)
 }
 
 
-// A planar remainder can consist of two lobes touching at one point.
+// A closed surface can visit a vertex on opposite sides of the seam.
+// Only reconnect visits to the same point in the parameter domain.
+static bool
+touching_outer_corners(const ON_BrepTrim &a, const ON_BrepTrim &b)
+{
+    const auto *loop = a.Loop();
+    if (loop->m_type != ON_BrepLoop::outer || loop->TrimCount() < 4 ||
+	loop->Face()->LoopCount() != 1)
+	return false;
+    const auto p = a.PointAtStart(), q = b.PointAtStart();
+    const double scale = std::max({1.0, p.MaximumCoordinate(), q.MaximumCoordinate()});
+    return p.DistanceTo(q) <= boolean_uv_roundoff(scale, ON_ZERO_TOLERANCE);
+}
+
+
+// A remainder can consist of two lobes touching at one point.
 // Reconnect the two visits only when each lobe bounds a positive face
 // and the incident edge cycles join into a single manifold vertex.
 static void
@@ -52964,10 +52979,16 @@ split_touching_outer_loops(ON_Brep &candidate, std::pair<int, int> visits, doubl
 	const auto &b = trial.m_T[visits.second];
 	const auto &loop = *a.Loop();
 	const auto &vertex = trial.m_V[a.m_vi[0]];
+	// Sewing can place the vertex on a different face's trim. When
+	// both visits agree in this chart, test every incident model
+	// edge against their common lift before accepting the split.
+	const auto lift = boolean_lifted_trim_endpoint(a, false);
+	const bool planar = boolean_open_plane(a);
+	const auto point = planar ? vertex.Point() : lift;
 	if (loop.m_type != ON_BrepLoop::outer || loop.Face()->LoopCount() != 1 ||
-	    !boolean_open_plane(a) ||
-	    boolean_lifted_trim_endpoint(a, false).DistanceTo(vertex.Point()) > roundoff ||
-	    boolean_lifted_trim_endpoint(b, false).DistanceTo(vertex.Point()) > roundoff)
+	    (!planar && !touching_outer_corners(a, b)) ||
+	    lift.DistanceTo(vertex.Point()) > (planar ? roundoff : BN_TOL_DIST) ||
+	    boolean_lifted_trim_endpoint(b, false).DistanceTo(point) > roundoff)
 	    return;
 	const int first = loop.m_ti.Search(visits.first);
 	const int last = loop.m_ti.Search(visits.second);
@@ -52979,10 +53000,11 @@ split_touching_outer_loops(ON_Brep &candidate, std::pair<int, int> visits, doubl
 	    boolean_loop_direction(*b.Loop()) != LOOP_DIRECTION_CCW)
 	    return;
 	std::vector<int> edges;
-	if (!boolean_corner_fan(trial, visits.first, vertex.Point(), edges, roundoff, true) ||
+	if (!boolean_corner_fan(trial, visits.first, point, edges, roundoff, true) ||
 	    edges.size() != static_cast<size_t>(vertex.EdgeCount()))
 	    return;
-    } while (boolean_pinched_planar_loop(trial, &visits));
+    } while (boolean_pinched_planar_loop(trial, &visits) ||
+	    boolean_repeated_loop_vertex(trial, &visits, touching_outer_corners));
     if (validate_boolean_solid_partition(trial))
 	candidate = trial;
 }
@@ -55584,10 +55606,15 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 
 	const auto finish = [&](int result) {
-	    if (result == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION)
+	    if (result != BREP_BOOLEAN_SUCCESS)
+		return result;
+	    std::pair<int, int> visits;
+	    if (boolean_repeated_loop_vertex(*evaluated_brep, &visits, touching_outer_corners))
+		split_touching_outer_loops(*evaluated_brep, visits,
+		    boolean_coordinate_roundoff_tolerance(evaluated_brep->BoundingBox()));
+	    if (operation == BOOLEAN_UNION)
 		brep_boolean_normalize_union(*evaluated_brep);
-	    if (result == BREP_BOOLEAN_SUCCESS)
-		align_planar_fans(*evaluated_brep);
+	    align_planar_fans(*evaluated_brep);
 	    return result;
 	};
 	BooleanTrimMeasurements measurements(*brep1, *brep2);

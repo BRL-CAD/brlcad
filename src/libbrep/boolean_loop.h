@@ -1205,10 +1205,9 @@ boolean_first_reversed_loop(const ON_Brep &brep)
 }
 
 
-// Stitching can close a narrow planar strip by folding both sides
-// onto one vertex. OpenNURBS accepts that pinched loop.
+template <typename Match>
 static inline bool
-boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = nullptr)
+boolean_repeated_loop_vertex(const ON_Brep &brep, std::pair<int, int> *visits, Match match)
 {
     std::vector<int> previous(brep.m_V.Count(), -1);
     for (int i = 0; i < brep.m_L.Count(); ++i) {
@@ -1220,9 +1219,7 @@ boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = n
 		trim.m_vi[0] >= brep.m_V.Count())
 		continue;
 	    int &prior = previous[trim.m_vi[0]];
-	    if (prior >= 0 && brep.m_T[prior].m_li == i) {
-		if (!trim.SurfaceOf() || !trim.SurfaceOf()->IsPlanar())
-		    break;
+	    if (prior >= 0 && brep.m_T[prior].m_li == i && match(brep.m_T[prior], trim)) {
 		if (visits)
 		    *visits = {prior, trim.m_trim_index};
 		return true;
@@ -1231,6 +1228,17 @@ boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = n
 	}
     }
     return false;
+}
+
+
+// Stitching can close a narrow planar strip by folding both sides
+// onto one vertex. OpenNURBS accepts that pinched loop.
+static inline bool
+boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = nullptr)
+{
+    return boolean_repeated_loop_vertex(brep, visits, [](const ON_BrepTrim &, const ON_BrepTrim &trim) {
+	return trim.SurfaceOf() && trim.SurfaceOf()->IsPlanar();
+    });
 }
 
 
