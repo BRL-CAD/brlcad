@@ -3576,13 +3576,24 @@ arb_brep_corners(struct rt_arb_internal *result,
 	    }
 	}
 
-	/* Nearly dependent planes can move an intersection far from
-	 * its corner or beyond a nonincident face.  At an apex all
-	 * incident planes must agree, including any fourth plane. */
-	if (!(DIST_PNT_PNT(result->pt[i], arb->pt[i]) <= tol->dist))
+	/* Prep defines the solid by its planes.  Small offsets on two
+	 * or more faces can put their intersection more than one distance
+	 * tolerance from the stored corner.  In that case require each
+	 * offset to be in tolerance and leave at least half the original
+	 * clearance to every opposite face.  This bounds amplification
+	 * at nearly dependent planes without rejecting an oblique corner. */
+	const double motion = DIST_PNT_PNT(result->pt[i], arb->pt[i]);
+	if (!isfinite(motion))
 	    return 0;
 	for (int j = 0; j < pa->pa_faces; ++j) {
-	    const double dist = DIST_PNT_PLANE(result->pt[i], pa->pa_face[j].peqn);
+	    const fastf_t *plane = pa->pa_face[j].peqn;
+	    if (motion > tol->dist) {
+		const double original = DIST_PNT_PLANE(arb->pt[i], plane);
+		if (incident[i][j] ? fabs(original) > tol->dist : -original <= 2.0 * motion)
+		    return 0;
+	    }
+	    /* At an apex the fourth incident plane must agree too. */
+	    const double dist = DIST_PNT_PLANE(result->pt[i], plane);
 	    if (dist > roundoff || (incident[i][j] && dist < -roundoff))
 		return 0;
 	}

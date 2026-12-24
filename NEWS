@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept oblique ARB corners on their ray planes in B-Reps - Cliff Yapp
 * fixed B-Rep Boolean cuts at equal-radius cylinder joints - Cliff Yapp
 * fixed zero-thickness CLINE conversion to solid B-Reps - Cliff Yapp
 * fixed B-Rep ray preparation on horn tori - Cliff Yapp

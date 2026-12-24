@@ -849,7 +849,9 @@ check_arb_face_planes(int type)
     // The first vertex is the fourth point checked on the bottom
     // face.  Ray prep uses the other three to define the plane z=0.
     struct bn_tol tol = BN_TOL_INIT_TOL;
-    const double offset = tol.dist / 2.0;
+    // On the box the three independent offsets are each in tolerance,
+    // but their combined displacement exceeds one distance tolerance.
+    const double offset = 0.75 * tol.dist;
     struct rt_arb_internal arb = {};
     arb.magic = RT_ARB_INTERNAL_MAGIC;
     VSET(arb.pt[0], 0, 0, offset);
@@ -873,6 +875,8 @@ check_arb_face_planes(int type)
 	VSET(arb.pt[5], 1, 0, 0.5);
 	VSET(arb.pt[6], 1, 0.5, 0.5);
 	VMOVE(arb.pt[7], arb.pt[4]);
+    } else if (type == ARB8) {
+	VSETALL(arb.pt[0], offset);
     }
 
     int issues = 0;
@@ -897,7 +901,9 @@ check_arb_face_planes(int type)
 		origin = true;
     }
     delete brep;
-    if (!origin || !EQUAL(arb.pt[0][Z], offset)) {
+    const double side = type == ARB8 ? offset : 0.0;
+    if (!origin || !EQUAL(arb.pt[0][X], side) || !EQUAL(arb.pt[0][Y], side) ||
+	!EQUAL(arb.pt[0][Z], offset)) {
 	bu_log("ERROR: ARB%d conversion must intersect the ray planes without changing the input\n", type);
 	return 1;
     }
