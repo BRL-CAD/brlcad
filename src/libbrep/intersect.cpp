@@ -15691,6 +15691,18 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
 }
 
 
+// At the seam the side of the arc determines whether to use the
+// start or end of the longitude domain, even when y is exactly zero.
+static double
+half_longitude(const ON_3dVector &w, bool whole, bool back)
+{
+    const double u = quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
+    if (!whole)
+	return 2.0 * u;
+    return back ? 1.0 - u : u;
+}
+
+
 // In unit-sphere coordinates y = 0 contains the longitude seam and
 // both poles. Split transverse sections at that plane so each arc
 // stays on one branch of longitude, including at its endpoints.
@@ -15756,12 +15768,7 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
 	ON_2dPoint uv;
 	if (!mapping.ParametersAt(point, uv))
 	    return {ON_3dPoint::UnsetPoint, {}, {}};
-	double u = ring ? quadrant_fraction(w.x, w.y) :
-	    quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
-	if (!whole)
-	    u *= 2.0;
-	else if (negative_y)
-	    u = 1.0 - u;
+	const double u = ring ? quadrant_fraction(w.x, w.y) : half_longitude(w, whole, negative_y);
 	const ON_3dPoint st(ellipsoid_uv(*shell, w, u));
 	const ON_3dPoint ab(uv);
 	return {point, plane_first ? ab : st, plane_first ? st : ab};
@@ -15774,6 +15781,102 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     if (whole && !ring && !fit.append(pending, ON_Interval(angle, 2.0 * ON_PI - angle),
 	    [&](double t) { return sample(t, true); }))
 	return false;
+    return append_section_events(events, pending);
+}
+
+
+// The centers lie on a principal axis of the ellipsoid. In its
+// normalized coordinates, measure t from the tip nearest the other
+// center. With x = +/- (1-t), both implicit equations are linear in
+// the squares of the remaining coordinates:
+//
+//     y^2 + z^2 = t(2-t)
+//     beta*y^2 + gamma*z^2 = radius^2 - (tip - a*t)^2
+//
+// Solve the two end sections first. Sampling through a tip can miss
+// the narrow turn between the two sides of the intersection.
+static bool
+aligned_spheroid_sections(const ON_Surface *surface, const ON_Surface *other,
+    bool shell_first, ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const auto *shell = ON_NurbsSurface::Cast(surface);
+    bool whole;
+    SpheroidRevolutionGeometry shape;
+    if (!shell || !ellipsoid_quadrants(*shell, whole) ||
+	!spheroid_quadrants(other, tolerance, shape) || shape.pole_side)
+	return false;
+
+    Rail rim;
+    ON_3dVector pole;
+    const double tol = shape.identity_tolerance;
+    if (!ellipsoid_frame(*shell, tol, rim, pole))
+	return false;
+    const double a = rim.a.Length(), b = rim.b.Length(), c = pole.Length();
+    const double radius = shape.radial_radius;
+    const ON_3dVector delta = shape.center - rim.center;
+    const double d = delta.Length();
+    if (std::min({a, b, c}) <= tolerance || d <= radius + tol)
+	return false;
+    const ON_3dVector axis = delta / d;
+    const double tip = a - d;
+    if (tip <= tol || tip >= radius - tol ||
+	ON_CrossProduct(axis, rim.a).Length() > tol ||
+	ON_CrossProduct(shape.axis_direction, rim.b).Length() > tol ||
+	std::fabs(axis * rim.b) > tol || std::fabs(axis * pole) > tol ||
+	std::fabs(pole * shape.axis_direction) > tol)
+	return false;
+
+    // With the tip inside the spheroid and both quadratics concave,
+    // each squared coordinate has exactly one positive root. Use
+    // factored differences at the tip and avoid cancellation for
+    // either sign of the linear term.
+    const double scaled = b * radius / shape.axial_radius;
+    if (a <= scaled + tol || scaled <= c + tol)
+	return false;
+    const double beta = scaled*scaled, gamma = c*c;
+    const double gap = (radius - tip) * (radius + tip);
+    const auto root = [&](double weight) {
+	const double A = a*a - weight, B = a*tip - weight;
+	const double disc = std::sqrt(B*B + A*gap);
+	return B > 0.0 ? (disc + B) / A : gap / (disc - B);
+    };
+    const double lo = root(beta), hi = root(gamma);
+    // Keep both branches beyond the spheroid center, clear of the
+    // rotation seam and poles. Leave other charts to the general SSI.
+    if (!(lo > 0.0 && lo < hi && a*hi < tip - tol) ||
+	axis * shape.radial_direction > tol / radius)
+	return false;
+
+    // A sine parameter cancels the square-root singularity at both
+    // ends. Evaluate the factored quadratics so both charts use the
+    // same zero at the meridian and the same turn at the equator.
+    const double sign = axis * rim.a < 0.0 ? -1.0 : 1.0;
+    const double factor = (hi - lo) / (beta - gamma);
+    const double seed = shape.full_domains[shape.rotation_direction].Mid();
+    const ON_Interval span(-M_PI_2, M_PI_2);
+    const auto sample = [&](double angle, bool back) -> Sample {
+	const double s = std::sin(angle);
+	const double t = lo + (hi - lo)*s*s;
+	const double y = span.Includes(angle, true) ?
+	    std::cos(angle) * std::sqrt(factor * ((a*a - gamma)*t + gap/hi)) : 0.0;
+	const double z = s * std::sqrt(factor * ((a*a - beta)*t + gap/lo));
+	const ON_3dVector w(sign * (1.0 - t), back ? -y : y, z);
+	const ON_3dPoint p = rim.center + w.x*rim.a + w.y*rim.b + w.z*pole;
+	const ON_3dPoint uv(ellipsoid_uv(*shell, w, half_longitude(w, whole, back)));
+	ON_2dPoint st;
+	if (!meridian_surface_parameter(shape, p, seed, tolerance, st))
+	    return {ON_3dPoint::UnsetPoint, {}, {}};
+	return {p, shell_first ? uv : ON_3dPoint(st), shell_first ? ON_3dPoint(st) : uv};
+    };
+    const SectionFit fit(shell_first ? *surface : *other,
+	shell_first ? *other : *surface, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (bool back : {false, true}) {
+	if (back && !whole)
+	    break;
+	if (!fit.append(pending, span, [&](double s) { return sample(s, back); }, 0.5))
+	    return false;
+    }
     return append_section_events(events, pending);
 }
 
@@ -16793,6 +16896,7 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 	return true;
 
     if (cylinder_plane_sections(first, second, events, tolerance, PlaneExtent::SupportingPlane) ||
+	elliptical_sections::aligned_spheroid_sections(surface, rev, rev_second, events, tolerance) ||
 	elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
 	return true;
     if (elliptical_sections::torus_latitudes(first, second,

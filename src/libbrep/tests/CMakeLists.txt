@@ -3217,6 +3217,28 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 2.2006,-10,0.0008,0,1,0,6.535898384862,13.464101615138
 )
 
+# A spheroid extends 0.000003 mm beyond the tip. Probe below and
+# above the turn where a thin second interval of material appears.
+# Exercise the split shell, both ends in sequence and the full shell.
+foreach(part bow ends full)
+  if(part STREQUAL "ends")
+    set(near_tip 44.999996944,175.000003056)
+    set(past_turn 10.000408164,10.000557009,44.999436991,175.000563009,209.999442991,209.999591836)
+  else()
+    set(near_tip 44.999996944,209.999999959)
+    set(past_turn 10.000408164,10.000557009,44.999436991,209.999591836)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_ellipsoid_tip_${part} brep_boolean_ellipsoid_tip ${part}.r
+    --require-material-match --require-trim-closure --check-trim-loops
+    --require-distinct-corners --require-connected-fans --ray-tolerance 0.000005
+    --require-interval 0,-110,0.001,0,1,0,${near_tip}
+    --require-interval 0,-110,0.1,0,1,0,${past_turn}
+  )
+endforeach()
+unset(near_tip)
+unset(past_turn)
+
 # A rib divides the annulus between the dome and the sleeve. The
 # two lobes at each pole need separate outer loops, even though a
 # single loop visiting the pole twice also passes the volume check.
