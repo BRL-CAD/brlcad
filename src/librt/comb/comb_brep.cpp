@@ -694,6 +694,7 @@ struct BooleanConversionState {
     unsigned int repaired_arb_count = 0;
     const union tree *root_tree = NULL;
     const union tree *shell_pair = nullptr;
+    const union tree *planar_group = nullptr;
     std::set<const struct directory *> active_combinations;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
@@ -3838,6 +3839,50 @@ join_planar_halves(const union tree *const *terms, size_t count, std::list<union
 }
 
 
+// A curved attachment between two planar subassemblies can split the
+// very rims needed to join them. Give the planar members a common
+// subdivision, then attach them to the first curved body and preserve
+// the order of the other attachments. Only regroup independent named
+// parts. Primitive and clipped expressions have their own cut orders.
+static const union tree *
+group_named_planes(const std::vector<const union tree *> &terms,
+    const db_i *dbip, std::list<union tree> &path, const union tree *&group)
+{
+    // There must be two planar parts, a body and an attachment.
+    if (terms.size() < 4)
+	return nullptr;
+    for (const auto *term : terms) {
+	if (term->tr_op != OP_DB_LEAF || !term->tr_l.tl_name)
+	    return nullptr;
+	const auto *dp = db_lookup(dbip, term->tr_l.tl_name, LOOKUP_QUIET);
+	if (!dp || dp->d_major_type != DB5_MAJORTYPE_BRLCAD ||
+	    dp->d_minor_type != DB5_MINORTYPE_BRLCAD_COMBINATION)
+	    return nullptr;
+    }
+
+    PolyhedralCombinations catalog;
+    std::vector<const union tree *> planes, curved;
+    bool interrupted = false;
+    size_t previous = 0;
+    for (size_t i = 0; i < terms.size(); ++i) {
+	if (polyhedral_expression(terms[i], dbip, &catalog)) {
+	    interrupted |= !planes.empty() && i != previous + 1;
+	    previous = i;
+	    planes.push_back(terms[i]);
+	} else {
+	    curved.push_back(terms[i]);
+	}
+    }
+    if (!interrupted || curved.size() < 2)
+	return nullptr;
+
+    group = join_planar_halves(planes.data(), planes.size(), path);
+    const auto *body = join_union_terms({curved.front(), group}, path);
+    const auto *attachments = join_planar_halves(curved.data() + 1, curved.size() - 1, path);
+    return join_union_terms({body, attachments}, path);
+}
+
+
 using CutterList = std::vector<const union tree *>;
 
 // A shared bore can be buried under different private pockets.
@@ -5452,6 +5497,14 @@ conv_tree(
 	return BREP_BOOLEAN_INVALID_INPUT;
     }
 
+    if (t == state.planar_group && !state.prefer_planar) {
+	state.prefer_planar = true;
+	const int status = conv_tree(b, t, dbip, tol, regularization, bound,
+	    finite_context, tree_path, model_expansion, state, chain_op);
+	state.prefer_planar = false;
+	return status;
+    }
+
     // Preserve a successful group's parameterization for later curved
     // cuts. If it failed or required perturbation, retry the entire
     // polyhedral union. Repartitioning only the final pair cannot
@@ -5657,6 +5710,9 @@ conv_tree(
 		    ordered || grouped || (t->tr_op == OP_SUBTRACT &&
 			paired_tgc_cuts(first, second, dbip, tol, inner, difference));
 		const union tree *plan = reordered ? &difference : nullptr;
+		const union tree *plane_group = nullptr;
+		if (!plan && whole_union && chain_trial && !state.prefer_planar && !state.planar_group)
+		    plan = group_named_planes(terms, dbip, path, plane_group);
 		while (plan) {
 		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the
@@ -5674,15 +5730,21 @@ conv_tree(
 			trial.shell_pair = &path.front();
 		    if (ordered || clipped)
 			trial.retrying_exact = true;
+		    // The association is fixed, but independent combinations
+		    // still need their own exact retries and local bounds.
+		    if (plane_group)
+			trial.planar_group = plane_group;
 		    trial.capture_failure_snapshot = false;
 		    if (at_root)
 			trial.root_tree = plan;
 		    ON_Brep *candidate = *b;
 		    const int status = conv_tree(&candidate, plan, dbip, tol,
-			NULL, bound, finite_context, tree_path + ".S", model_expansion, trial);
+			NULL, bound, finite_context, tree_path + ".S", model_expansion, trial,
+			plane_group ? OP_UNION : OP_NOP);
 		    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 			trial.root_tree = state.root_tree;
 			trial.shell_pair = state.shell_pair;
+			trial.planar_group = state.planar_group;
 			trial.grouping_cuts = state.grouping_cuts;
 			trial.prefer_planar = state.prefer_planar;
 			trial.retrying_exact = state.retrying_exact;

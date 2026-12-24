@@ -4322,6 +4322,24 @@ add_exact_corpus_test(castle gshaft flush_supports 67 65536 TIMEOUT 150
   --require-interval 4200,0,2900,0,1,0,3000,6800
   --require-interval 2900,0,4900,0,1,0,3000,6800.00193655778)
 
+# Joining the grilles before completing the masonry split the
+# supports under the pillars. Check both pillars and both grilles.
+# The near-cylindrical bars use the bounded taper approximation.
+brlcad_add_test(
+  NAME brep_corpus_castle_gatehouse
+  COMMAND test_brep_corpus
+    --database ${CMAKE_BINARY_DIR}/share/db/castle.g
+    --component gatehouse
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_castle_gatehouse.csv
+    --rays 65536 --timeout-ms 300000 --ray-tolerance 0.000005
+    --require-semantic-pass --require-material-match --require-fidelity approximate
+    --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+    --require-interval 1500,0,2200,0,1,0,3100,6700
+    --require-interval 4350,0,2200,0,1,0,3100,6700
+    --require-interval 2900,0,2200,0,1,0,3530.0000153,3669.9999847,6130.0000153,6269.9999847
+)
+set_tests_properties(brep_corpus_castle_gatehouse PROPERTIES TIMEOUT 315)
+
 # A prior cut trims the cylinder at the opposite end. The first torus
 # overlaps its wall by about 0.0000003 mm. The second fits inside the
 # annulus with clearance on both sides.
