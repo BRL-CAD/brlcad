@@ -40,6 +40,9 @@ bool brep_boolean_spheroids_separated(const ON_Surface *first,
 bool brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
     double tol, bool &inside);
 
+std::unique_ptr<ON_Brep> brep_boolean_align_cylinder_end(const ON_Brep &full,
+    const ON_Brep &peer, double tol);
+
 bool brep_boolean_reorient_sphere(ON_Brep &out, const ON_Brep &body,
     const ON_BrepFace &peer, double roundoff);
 

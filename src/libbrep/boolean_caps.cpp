@@ -128,12 +128,11 @@ boundaries(const ON_Brep &body, Boundary &outer, Boundary &inner, double tol)
 
 
 // A complete lateral surface and two circular ends must describe the
-// same cylinder.  Its infinite extension must contain the entire body.
+// same cylinder. The local X direction points to each rim seam.
 static bool
-cylinder_planes(const ON_Brep &cutter, const Boundary &body,
+capped_cylinder(const ON_Brep &cutter, ON_Cylinder &cylinder,
     std::vector<ON_Plane> &planes, double tol)
 {
-    ON_Cylinder cylinder;
     bool wall = false;
     double cap_radius = 0.0;
     for (int i = 0; i < cutter.m_F.Count(); ++i) {
@@ -162,7 +161,7 @@ cylinder_planes(const ON_Brep &cutter, const Boundary &body,
 	// also aligns the natural edges if an adjacent cylinder is joined.
 	planes.emplace_back(circle.Center(), seam, ON_CrossProduct(normal, seam));
     }
-    if (!wall || planes.size() != 2 || !cutter.IsSolid())
+    if (!wall || planes.size() != 2 || !cutter.IsSolid() || !cylinder.IsValid())
 	return false;
     const ON_3dVector axis = cylinder.Axis();
     const double radius = cylinder.circle.radius;
@@ -175,9 +174,7 @@ cylinder_planes(const ON_Brep &cutter, const Boundary &body,
 	    return false;
     }
     return (planes[0].origin - planes[1].origin) * planes[0].zaxis > tol &&
-	planes[0].zaxis * planes[1].zaxis < 0.0 &&
-	line.DistanceTo(body.center) + std::max(body.axial_radius,
-	    body.radial_radius) <= radius + tol;
+	planes[0].zaxis * planes[1].zaxis < 0.0;
 }
 
 
@@ -268,6 +265,61 @@ close_annulus(ON_Brep &out, double tol)
 } // namespace spheroid_clip
 
 
+// A cylinder ending on the axis of an equal perpendicular cylinder
+// meets the wall at both ends of a diameter of its cap. The two
+// bisector sections turn there. Put the periodic seam at a turn
+// so the rim and wall split at the same vertex on both charts.
+std::unique_ptr<ON_Brep>
+brep_boolean_align_cylinder_end(const ON_Brep &full, const ON_Brep &peer, double tol)
+{
+    ON_Cylinder cylinder;
+    std::vector<ON_Plane> ends;
+    if (!spheroid_clip::capped_cylinder(full, cylinder, ends, tol))
+	return nullptr;
+    const double radius = cylinder.circle.radius;
+    for (int i = 0; i < peer.m_F.Count(); ++i) {
+	const ON_Surface *side = peer.m_F[i].SurfaceOf();
+	ON_Cylinder wall;
+	if (!side || !side->IsClosed(0) || !side->IsCylinder(&wall, tol) ||
+	    !wall.IsValid() || fabs(wall.circle.radius - radius) > tol ||
+	    radius * fabs(cylinder.Axis() * wall.Axis()) > tol)
+	    continue;
+
+	// Both branches must reach the rim. Two cylinders that
+	// end together have only one branch on each side.
+	const double u = side->Domain(0).Min();
+	const ON_Interval height = side->Domain(1);
+	const ON_3dPoint start = side->PointAt(u, height.Min());
+	const ON_3dPoint finish = side->PointAt(u, height.Max());
+	for (const auto &end : ends) {
+	    const double a = (end.origin - start) * wall.Axis();
+	    const double b = (end.origin - finish) * wall.Axis();
+	    if (std::min(a, b) >= -tol || std::max(a, b) <= tol ||
+		ON_CrossProduct(end.origin - wall.Center(), wall.Axis()).Length() > tol)
+		continue;
+	    ON_3dVector radial = ON_CrossProduct(end.zaxis, wall.Axis());
+	    if (!radial.Unitize())
+		continue;
+	    // Choose the nearer end of the diameter. For a quarter turn
+	    // use the cap orientation so roundoff cannot switch ends.
+	    if (radius * fabs(radial * end.xaxis) <= tol)
+		radial = end.yaxis;
+	    else if (radial * end.xaxis < 0.0)
+		radial = -radial;
+	    if (radius * (radial - end.xaxis).Length() <= tol)
+		return nullptr;
+	    std::unique_ptr<ON_Brep> aligned(new ON_Brep);
+	    brep_boolean_append(*aligned, full);
+	    if (!aligned->Rotate(radial * end.yaxis, radial * end.xaxis,
+		    end.zaxis, end.origin) || !aligned->IsValid() || !aligned->IsSolid())
+		return nullptr;
+	    return aligned;
+	}
+    }
+    return nullptr;
+}
+
+
 // Normalizing a spheroid to the unit sphere can stretch distances by
 // at most the reciprocal of its shortest radius. Convert the radial
 // clearance back to a lower bound in model units, allowing for the
@@ -336,7 +388,11 @@ brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
 
     std::vector<ON_Plane> planes;
     if (cutter.m_F.Count() == 3) {
-	if (!cylinder_planes(cutter, outer, planes, tol))
+	// The infinite cylinder must contain the entire spheroid.
+	ON_Cylinder cylinder;
+	if (!capped_cylinder(cutter, cylinder, planes, tol) ||
+	    ON_CrossProduct(outer.center - cylinder.Center(), cylinder.Axis()).Length() +
+		std::max(outer.axial_radius, outer.radial_radius) > cylinder.circle.radius + tol)
 	    return false;
     } else if (!brep_boolean_convex_planes(cutter, planes, tol)) {
 	return false;

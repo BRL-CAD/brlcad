@@ -55427,6 +55427,9 @@ retry_centered_cut(ON_Brep *result, const ON_Brep &first,
 }
 
 
+static constexpr int capped_cylinder_faces = 3;
+
+
 // Near an equator the cylinder and torus stay within the intersection
 // tolerance between two distinct circles. Independent seams split both
 // circles at different vertices. Only a complete ring can be rotated
@@ -55434,7 +55437,6 @@ retry_centered_cut(ON_Brep *result, const ON_Brep &first,
 static std::unique_ptr<ON_Brep>
 align_shallow_torus_section(const ON_Brep &body, const ON_Brep &peer, double &side_tol)
 {
-    constexpr int capped_cylinder_faces = 3;
     ON_Torus ring;
     if (peer.m_F.Count() != capped_cylinder_faces ||
 	!brep_boolean_complete_ring_torus(body, ring) || !peer.IsSolid())
@@ -55615,6 +55617,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    boolean_coordinate_roundoff_tolerance(evaluated_brep->BoundingBox()));
 	    if (operation == BOOLEAN_UNION)
 		brep_boolean_normalize_union(*evaluated_brep);
+	    else if (operation == BOOLEAN_DIFF)
+		separate_disconnected_fans(*evaluated_brep);
 	    align_planar_fans(*evaluated_brep);
 	    return result;
 	};
@@ -55639,6 +55643,23 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	    initialize_boolean_failure_info(failure);
 	    evaluated_brep->Destroy();
+	}
+
+	// The complete cylinder ending on a shared diameter may be
+	// either operand. A previous cut can pin its peer's seam.
+	std::unique_ptr<ON_Brep> aligned_end;
+	if (operation == BOOLEAN_DIFF) {
+	    for (bool right : {true, false}) {
+		const ON_Brep *&full = right ? brep2 : brep1;
+		if (full->m_F.Count() != capped_cylinder_faces)
+		    continue;
+		aligned_end = brep_boolean_align_cylinder_end(*full, right ? *brep1 : *brep2,
+		    boolean_coordinate_roundoff_tolerance(full->BoundingBox()));
+		if (aligned_end) {
+		    full = aligned_end.get();
+		    break;
+		}
+	    }
 	}
 
 	const bool first_is_single = brep1->m_F.Count() == 1;

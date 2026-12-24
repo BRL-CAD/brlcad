@@ -716,6 +716,34 @@ foreach(part difference outside)
   )
 endforeach()
 
+# A blind bore reaches the axis of an equal cylinder. At its two
+# turns the walls and the bore cap must share corners. The first
+# probe crosses a 0.0005 mm lip in the tangent cases. The second
+# ends on the bore cap. Extending the wall separates two edge fans.
+foreach(part tangent rotated deep)
+  if(part STREQUAL "deep")
+    set(top_distance 70)
+  else()
+    set(top_distance 60)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-interval 6,0.1,-50,0,0,1,10,40.0005000125,59.9994999875,${top_distance}
+    --require-interval -12,0,1,1,0,0,2,12
+  )
+endforeach()
+unset(top_distance)
+
+# Reverse the subtraction. The cap now belongs to the minuend.
+add_brep_boolean_success_case(
+  brep_boolean_crossed_cylinders_endcut brep_boolean_crossed_cylinders endcut.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval -12,0,1,1,0,0,22,42 --require-interval -12,6,1,1,0,0,20,42
+)
+
 # The axes miss by 0.0042 mm. The first ray runs 0.002 mm inside
 # the post but outside the cutter. The second passes through the
 # center of the post and exits the cutter at sqrt(25^2 - 0.0042^2).
