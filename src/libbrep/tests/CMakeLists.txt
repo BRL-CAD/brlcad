@@ -121,7 +121,10 @@ function(add_brep_boolean_fixture fixture)
 endfunction()
 
 function(add_brep_boolean_success_case name fixture component)
-  cmake_parse_arguments(CASE "" "TIMEOUT_SECONDS" "" ${ARGN})
+  cmake_parse_arguments(CASE "" "TIMEOUT_SECONDS;FIDELITY" "" ${ARGN})
+  if(NOT CASE_FIDELITY)
+    set(CASE_FIDELITY exact)
+  endif()
   if(NOT CASE_TIMEOUT_SECONDS)
     set(CASE_TIMEOUT_SECONDS 30)
   endif()
@@ -137,7 +140,7 @@ function(add_brep_boolean_success_case name fixture component)
       --rays 16384
       --timeout-ms ${timeout_ms}
       --require-semantic-pass
-      --require-fidelity exact
+      --require-fidelity ${CASE_FIDELITY}
       ${CASE_UNPARSED_ARGUMENTS}
   )
   set_tests_properties(brep_corpus_${name} PROPERTIES TIMEOUT ${test_timeout})
@@ -717,6 +720,24 @@ add_brep_boolean_success_case(
   --require-trim-closure --require-material-match --ray-tolerance 0.000005
   --check-trim-loops --require-connected-fans --require-distinct-corners
 )
+
+# A uniform offset keeps the taper and can leave a closed but
+# incorrect subtraction. Check the inner radius through the picket
+# and the outer cutter radius through the gap in the rail.
+foreach(part grate notch overlap)
+  set(interval "")
+  if(part STREQUAL "grate")
+    set(interval --require-interval 0,-100,-500,0,1,0,75.000008,124.999992)
+  elseif(part STREQUAL "notch")
+    set(interval --require-interval -350,0,0,1,0,0,50,325,375,1100)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
+    FIDELITY approximate TIMEOUT_SECONDS 60
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --check-trim-loops --require-connected-fans --require-distinct-corners ${interval}
+  )
+endforeach()
 
 # A seam close to the turn used to exhaust analytic subdivision.
 # Probe midway through the 0.000032 mm wall left by the offset bore.

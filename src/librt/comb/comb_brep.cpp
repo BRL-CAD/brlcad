@@ -1907,6 +1907,34 @@ arb_vertex_span(const struct rt_arb_internal *arb)
 }
 
 
+// Moving all four radii by the same amount preserves a shallow taper
+// and can lose the same crossings again. Both radii vary linearly, so
+// the smallest and largest end radii bound every intermediate section.
+// Keep the cap planes and the frame used by rt_tgc_brep.
+static bool
+bound_tgc_taper(rt_tgc_internal &cylinder, const rt_tgc_internal &shape, double offset)
+{
+    const double a = MAGNITUDE(shape.a), b = MAGNITUDE(shape.b);
+    const double c = MAGNITUDE(shape.c), d = MAGNITUDE(shape.d);
+    const auto radii = std::minmax({a, b, c, d});
+    const double limit = std::fabs(offset);
+    if (radii.first <= limit || radii.second - radii.first > limit ||
+	(NEAR_EQUAL(a, c, ON_ZERO_TOLERANCE) && NEAR_EQUAL(b, d, ON_ZERO_TOLERANCE)) ||
+	!NEAR_ZERO(VDOT(shape.a, shape.b) / (a * b), ON_ZERO_TOLERANCE) ||
+	!NEAR_EQUAL(VDOT(shape.a, shape.c) / (a * c), 1.0, ON_ZERO_TOLERANCE) ||
+	!NEAR_EQUAL(VDOT(shape.b, shape.d) / (b * d), 1.0, ON_ZERO_TOLERANCE))
+	return false;
+
+    cylinder = shape;
+    const double radius = offset < 0.0 ? radii.first : radii.second;
+    VSCALE(cylinder.a, shape.a, radius / a);
+    VSCALE(cylinder.b, shape.b, radius / b);
+    VMOVE(cylinder.c, cylinder.a);
+    VMOVE(cylinder.d, cylinder.b);
+    return true;
+}
+
+
 // TODO - there are multiple copies of this - need to find a good place for it...
 static int
 single_conversion(
@@ -2244,10 +2272,25 @@ single_conversion(
 	conversion_internal->idb_meth != NULL &&
 	conversion_internal->idb_meth->ft_perturb != NULL)
     {
+	const fastf_t offset = regularization->Factor(*effective_tol, bound,
+	    instance_path, model_expansion);
+	// Try the tight cylinder once. Later retries still need independent
+	// offsets to separate coincident rims or caps.
+	if (conversion_internal->idb_type == ID_TGC &&
+	    EQUAL(regularization->UnitScale(), BREP_BOOLEAN_REGULARIZATION_SCALES[0])) {
+	    rt_tgc_internal cylinder;
+	    const auto *shape = static_cast<const rt_tgc_internal *>(conversion_internal->idb_ptr);
+	    if (bound_tgc_taper(cylinder, *shape, offset)) {
+		rt_db_internal candidate = *conversion_internal;
+		candidate.idb_ptr = &cylinder;
+		return single_conversion(&candidate, brep, dbip, effective_tol, NULL,
+		    bound, finite_context, instance_path, model_expansion, state);
+	    }
+	}
+
 	struct rt_db_internal *perturbed = NULL;
 	const int perturb_result = conversion_internal->idb_meth->ft_perturb(
-	    &perturbed, conversion_internal, 0, regularization->Factor(
-		*effective_tol, bound, instance_path, model_expansion));
+	    &perturbed, conversion_internal, 0, offset);
 	if (perturb_result != BRLCAD_OK || perturbed == NULL) {
 	    if (perturbed != NULL) {
 		rt_db_free_internal(perturbed);
