@@ -318,6 +318,9 @@ check_diff_load_quoted(struct ged *gedp, const char *data_dir)
 	quoted_path(data_dir, "diff_synthetic_right.json");
     check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 8 shots from 2 files",
 	"diff load rejected a quoted file name");
+    /* Windows cannot delete the copy while the session holds it open. */
+    check_result(gedp, nirt_exec(gedp, "diff clear"), BRLCAD_OK, "",
+	"diff clear failed after loading a quoted file name");
     check(bu_file_delete(copy.c_str()), "could not remove diff input copy");
 }
 
