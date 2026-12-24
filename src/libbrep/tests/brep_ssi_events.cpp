@@ -3391,6 +3391,69 @@ make_elliptical_wall(ON_NurbsSurface &wall, const ON_3dPoint &base,
 
 
 static int
+check_tangent_rail_ends()
+{
+    // The near rim just touches the plane. A small drift along the
+    // ruling gives two distinct crossings on the far rim.
+    const double radius = 2200.0;
+    const double height = 3600.0;
+    const double drift = 0.0003;
+    const double reach = sqrt(drift * (2.0 * radius - drift));
+    const ON_2dVector radii(radius, radius);
+    ON_NurbsSurface cylinder, plane;
+    if (!make_elliptical_wall(cylinder, ON_3dPoint::Origin, radii,
+	    ON_3dPoint(drift, 0, height), radii) ||
+	!make_affine_planar_surface(plane, ON_3dPoint(radius, -radius, 0),
+	    ON_3dVector(0, 2.0 * radius, 0), ON_3dVector(0, 0, height)))
+	return 1;
+
+    ON_Brep flat;
+    const auto *face = flat.NewFace(plane);
+    if (!face || !flat.IsValid())
+	return 1;
+    // Exercise the seam and each of its sides as an open end.
+    for (int side : {0, -1, 1}) {
+	ON_NurbsSurface strip(cylinder);
+	if (side && !strip.Trim(0, side < 0 ? ON_Interval(0.5, 1) : ON_Interval(0, 0.5)))
+	    return 1;
+	ON_Brep wall;
+	const auto *round = wall.NewFace(strip);
+	if (!round || !wall.IsValid())
+	    return 1;
+	for (bool reverse : {false, true}) {
+	    const auto *a = reverse ? face : round;
+	    const auto *b = reverse ? round : face;
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!brep_boolean_supporting_sections(*a, *b, events, SSI_INTERSECTION_TOLERANCE) ||
+		events.Count() != (side ? 1 : 2)) {
+		bu_log("Missing rail section at tangent end (side %d, reverse %d)\n", side, reverse);
+		return 1;
+	    }
+	    int balance = 0;
+	    for (int i = 0; i < events.Count(); ++i) {
+		const auto &event = events[i];
+		if (!event.m_curve3d || !event.m_curveA || !event.m_curveB ||
+		    !coherent_ssi_event(event, a, b))
+		    return 1;
+		auto start = event.m_curve3d->PointAtStart();
+		auto end = event.m_curve3d->PointAtEnd();
+		if (start.z > end.z)
+		    std::swap(start, end);
+		const int sign = end.y > 0.0 ? 1 : -1;
+		balance += sign;
+		if (start.DistanceTo(ON_3dPoint(radius, 0, 0)) > SSI_INTERSECTION_TOLERANCE ||
+		    end.DistanceTo(ON_3dPoint(radius, sign * reach, height)) > SSI_INTERSECTION_TOLERANCE)
+		    return 1;
+	    }
+	    if (balance != side)
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_strip_plane_sections(const ON_NurbsSurface &strip, const ON_Surface &flat,
     bool empty_expected)
 {
@@ -5392,7 +5455,7 @@ main(int, char *argv[])
 	check_shared_ruling() + check_ruled_patch_overlap() +
 	check_closed_rail_overlap() + check_straight_rail_overlap() +
 	check_revolution_patch_overlap() + check_section_clearance() +
-	check_thin_plane_extension() + check_open_rail_extension() +
+	check_thin_plane_extension() + check_open_rail_extension() + check_tangent_rail_ends() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_reflected_strips() +

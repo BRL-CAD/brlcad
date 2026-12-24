@@ -8359,10 +8359,15 @@ template <typename SpanControls>
 static bool
 quadratic_plane_breaks(int count, const double *knots, bool closed,
     const ON_Plane &plane, double tolerance, std::vector<double> &roots,
-    std::vector<double> &extrema, std::vector<double> *tangent_knots, SpanControls controls)
+    std::vector<double> &extrema, bool split_tangencies,
+    std::vector<double> *tangencies, SpanControls controls)
 {
     int seam_side = 0, incoming_side = 0;
-    bool incoming_tangent = false;
+    bool incoming_tangent = false, seam_tangent = false;
+    // A rail uses every contact as an interval boundary. A meridian
+    // needs two incident spans to distinguish a tangent from a crossing
+    // and collects those roots separately.
+    auto *tangent_knots = split_tangencies ? &roots : tangencies;
     for (int span = 0; span < count - 2; ++span) {
 	const ON_Interval domain(knots[span + 1], knots[span + 2]);
 	if (!domain.IsIncreasing())
@@ -8395,8 +8400,9 @@ quadratic_plane_breaks(int count, const double *knots, bool closed,
 		return false;
 	    if (at_start) {
 		if (span == 0) {
-		    if (tangent)
+		    if (tangent && !split_tangencies)
 			return false;
+		    seam_tangent = tangent;
 		    seam_side = side;
 		} else {
 		    if (tangent != incoming_tangent ||
@@ -8444,10 +8450,14 @@ quadratic_plane_breaks(int count, const double *knots, bool closed,
 	if (status == 0 && second > 0.0 && second < 1.0)
 	    roots.push_back(domain.ParameterAt(second));
     }
-    if (incoming_tangent)
-	return false;
+    // The seam itself is already a cut. Its incident spans must
+    // approach from the same side at a tangent and opposite sides
+    // at a transverse crossing.
     if (closed)
-	return incoming_side == -seam_side;
+	return incoming_tangent == seam_tangent &&
+	    incoming_side == (seam_tangent ? seam_side : -seam_side);
+    if (incoming_tangent && !split_tangencies)
+	return false;
 
     // An open profile has two distinct ends. Either may lie in
     // the plane with just one incident span to certify the root.
@@ -8466,7 +8476,7 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 {
     return quadratic_plane_breaks(surface.CVCount(profile), surface.m_knot[profile],
 	surface.IsClosed(profile), plane, tolerance, roots, extrema,
-	allow_tangent_knots ? &roots : nullptr,
+	allow_tangent_knots, nullptr,
 	[&](int span, ON_4dPoint *cv) {
 	    ON_BezierSurface patch;
 	    if (!surface.ConvertSpanToBezier(profile ? 0 : span, profile ? span : 0, patch))
@@ -8494,7 +8504,7 @@ quadratic_meridian_roots(const ON_Curve &curve, const ON_Plane &plane,
 	return false;
     std::vector<double> extrema;
     return quadratic_plane_breaks(profile->CVCount(), profile->Knot(), false,
-	plane, roundoff, roots, extrema, &tangencies, [&](int span, ON_4dPoint *cv) {
+	plane, roundoff, roots, extrema, false, &tangencies, [&](int span, ON_4dPoint *cv) {
 	    ON_BezierCurve patch;
 	    if (!profile->ConvertSpanToBezier(span, patch))
 		return false;
