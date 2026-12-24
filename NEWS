@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* separated B-Rep corners touching a circular seam - Cliff Yapp
 * kept holes when joining B-Rep parts along a flat face - Cliff Yapp
 * joined split B-Rep rims at shared seam vertices - Cliff Yapp
 * fixed B-Rep cuts across spheroid seams and around poles - Cliff Yapp

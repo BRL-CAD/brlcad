@@ -50409,6 +50409,7 @@ recover_partial_cap(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b,
 
 // The caller supplies a disposable trial. Keep both trim orientations
 // and both vertex incidence lists consistent when moving an edge.
+// A closed edge occurs twice. Move the end first, then the start.
 static int
 split_boolean_vertex(ON_Brep &brep, int index, const ON_3dPoint &point,
     const std::vector<int> &displaced)
@@ -52949,35 +52950,49 @@ struct BooleanAssembly {
 };
 
 
+enum class BooleanFanWalk { OpenEdges, AllowPole, AllowClosed };
+
+
 // Walk around one corner through its incident faces. At a manifold
 // vertex every edge belongs to one cycle. Sewing two corners together
 // can leave separate cycles even though every edge still has two uses.
 static bool
 boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
-    std::vector<int> &edges, double tolerance, bool allow_pole = false)
+    std::vector<int> &edges, double tolerance, BooleanFanWalk walk = BooleanFanWalk::OpenEdges)
 {
     const int vertex = brep.m_T[start].m_vi[0];
+    std::set<std::pair<int, bool>> closed;
+    bool end = false;
     int ti = start;
     do {
 	const ON_BrepTrim &trim = brep.m_T[ti];
 	const ON_BrepEdge *edge = trim.Edge();
-	if (!edge || edge->TrimCount() != 2 || edge->IsClosed() ||
-	    std::find(edges.begin(), edges.end(), trim.m_ei) != edges.end())
-	    return false;
-	const bool end = trim.m_vi[1] == vertex;
-	if (trim.m_vi[end] != vertex ||
+	if (!edge || edge->TrimCount() != 2 || trim.m_vi[end] != vertex ||
 	    boolean_trim_edge_endpoint(trim, *edge, end).DistanceTo(point) > tolerance)
+	    return false;
+	// At a seam both ends of an edge can have the same vertex.
+	// Keep them distinct when crossing to the other trim. Only
+	// move the edge if both ends belong to the same complete fan.
+	const bool edge_end = end != trim.m_bRev3d;
+	if (edge->IsClosed()) {
+	    if (walk != BooleanFanWalk::AllowClosed || !closed.emplace(trim.m_ei, edge_end).second)
+		return false;
+	} else if (std::find(edges.begin(), edges.end(), trim.m_ei) != edges.end())
 	    return false;
 	edges.push_back(trim.m_ei);
 	const int mate = edge->m_ti[edge->m_ti[0] == ti ? 1 : 0];
-	const bool back = brep.m_T[mate].m_vi[0] == vertex;
-	ti = back ? brep.PrevTrim(mate) : brep.NextTrim(mate);
+	const bool mate_end = edge_end != brep.m_T[mate].m_bRev3d;
+	end = !mate_end;
+	ti = end ? brep.PrevTrim(mate) : brep.NextTrim(mate);
 	// At a pole the intervening trim represents a point, not an edge.
-	if (allow_pole && ti >= 0 && brep.m_T[ti].m_type == ON_BrepTrim::singular)
-	    ti = back ? brep.PrevTrim(ti) : brep.NextTrim(ti);
+	if (walk == BooleanFanWalk::AllowPole && ti >= 0 && brep.m_T[ti].m_type == ON_BrepTrim::singular)
+	    ti = end ? brep.PrevTrim(ti) : brep.NextTrim(ti);
 	if (ti < 0)
 	    return false;
-    } while (ti != start);
+    } while (ti != start || end);
+    for (const auto &use : closed)
+	if (!closed.count({use.first, !use.second}))
+	    return false;
     return true;
 }
 
@@ -53060,7 +53075,7 @@ split_touching_outer_loops(ON_Brep &candidate, std::pair<int, int> visits, doubl
 	    boolean_loop_direction(*b.Loop()) != LOOP_DIRECTION_CCW)
 	    return;
 	std::vector<int> edges;
-	if (!boolean_corner_fan(trial, visits.first, point, edges, roundoff, true) ||
+	if (!boolean_corner_fan(trial, visits.first, point, edges, roundoff, BooleanFanWalk::AllowPole) ||
 	    edges.size() != static_cast<size_t>(vertex.EdgeCount()))
 	    return;
     } while (boolean_pinched_planar_loop(trial, &visits) ||
@@ -53360,14 +53375,15 @@ collect_vertex_fan(const ON_Brep &brep, const ON_BrepVertex &vertex, int seed,
 	return false;
     const int start = trim->m_vi[0] == vertex.m_vertex_index ?
 	trim->m_trim_index : brep.NextTrim(trim->m_trim_index);
-    return start >= 0 && boolean_corner_fan(brep, start, vertex.Point(), fan, BN_TOL_DIST);
+    return start >= 0 && boolean_corner_fan(brep, start, vertex.Point(), fan,
+	BN_TOL_DIST, BooleanFanWalk::AllowClosed);
 }
 
 
 static bool
 boolean_partial_fan(const ON_Brep &brep, const ON_BrepVertex &v, std::vector<int> &fan)
 {
-    // Each cycle needs at least two distinct edges.
+    // Each cycle needs at least two edge ends.
     fan.clear();
     return v.EdgeCount() >= 4 && collect_vertex_fan(brep, v, v.m_ei[0], fan) &&
 	fan.size() < static_cast<size_t>(v.EdgeCount());
@@ -53387,8 +53403,9 @@ boolean_disconnected_fans(const ON_Brep &brep)
 
 
 // Sewing can give disjoint cycles the same vertex even when no
-// individual loop visits it twice. Require complete cycles of open
-// edges. A point contact needs a vertex per cycle, at the same point.
+// individual loop visits it twice. A point contact needs a vertex
+// per cycle, at the same point. A closed edge contributes two ends
+// to both the vertex incidence list and the fan being moved.
 static void
 separate_disconnected_fans(ON_Brep &brep)
 {
@@ -53398,16 +53415,19 @@ separate_disconnected_fans(ON_Brep &brep)
 	std::vector<int> fan;
 	if (!boolean_partial_fan(brep, v, fan))
 	    continue;
-	std::set<int> pending(v.m_ei.Array(), v.m_ei.Array() + v.EdgeCount());
-	for (int edge : fan)
-	    pending.erase(edge);
-	while (!pending.empty()) {
+	std::multiset<int> pending(v.m_ei.Array(), v.m_ei.Array() + v.EdgeCount());
+	for (;;) {
+	    for (int edge : fan) {
+		auto it = pending.find(edge);
+		if (it == pending.end())
+		    return;
+		pending.erase(it);
+	    }
+	    if (pending.empty())
+		break;
 	    fan.clear();
 	    if (!collect_vertex_fan(brep, v, *pending.begin(), fan))
 		return;
-	    for (int edge : fan)
-		if (!pending.erase(edge))
-		    return;
 	    if (!trial)
 		trial.reset(new ON_Brep(brep));
 	    const int other = split_boolean_vertex(*trial, i, v.Point(), fan);

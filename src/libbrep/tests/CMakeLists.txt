@@ -1998,6 +1998,20 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# At the tangent the two ends of the circle meet a seam and
+# a separate pair of straight edges. Reversing the bore changes
+# which end reaches the flange. The side seam misses the contact.
+add_brep_boolean_fixture(brep_boolean_bore_seam)
+foreach(position start end side)
+  add_brep_boolean_success_case(
+    brep_boolean_bore_seam_${position} brep_boolean_bore_seam ${position}.r
+    --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval -1,0,-4,0,0,1,1,3,5,8
+    --require-interval -3,0,1.5,1,0,0,1,7
+  )
+endforeach()
+
 # Each half-round rib reaches the hole in the flange at a tangent.
 # At radius 3 the taper is 1/3 mm thick. The pin extends 1 mm.
 add_brep_boolean_fixture(brep_boolean_bearing_ribs)
@@ -6051,6 +6065,7 @@ cmakefiles(
   brep_boolean_strip_tip.asc
   brep_boolean_strip_winding.asc
   brep_boolean_windshield.asc
+  brep_boolean_bore_seam.asc
   brep_boolean_bearing_ribs.asc
   brep_boolean_beaded_rim.asc
   brep_boolean_annular_rim_knot.asc
