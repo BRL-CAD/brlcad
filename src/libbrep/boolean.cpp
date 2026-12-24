@@ -55717,6 +55717,72 @@ restore_boolean_face_order(brep_boolean_failure_info &diagnostic, int left, int 
 }
 
 
+// A single wall can be clipped by remote cutters at either end.
+// If their common arrangement stays open, split the cutter at its
+// widest empty slab. A cavity cannot straddle this slab without
+// its enclosing shell spanning the same interval.
+static int
+retry_separate_cutters(ON_Brep &result, const ON_Brep &body, const ON_Brep &tool,
+    BrepBooleanStrategy strategy)
+{
+    std::vector<ON_BoundingBox> boxes;
+    std::vector<std::vector<int>> faces;
+    if (!boolean_brep_component_bounding_boxes(&tool, boxes, &faces) || boxes.size() < 2)
+	return BREP_BOOLEAN_INDETERMINATE;
+    double width = boolean_coordinate_roundoff_tolerance(tool.BoundingBox());
+    int direction = -1;
+    double boundary = 0.0;
+    std::vector<std::pair<double, double>> spans;
+    for (int axis = 0; axis < 3; ++axis) {
+	spans.clear();
+	for (const auto &box : boxes)
+	    spans.emplace_back(box.m_min[axis], box.m_max[axis]);
+	std::sort(spans.begin(), spans.end());
+	double end = spans.front().second;
+	for (const auto &span : spans) {
+	    const double gap = span.first - end;
+	    if (gap > width) {
+		width = gap;
+		direction = axis;
+		boundary = end;
+	    }
+	    end = std::max(end, span.second);
+	}
+    }
+    if (direction < 0)
+	return BREP_BOOLEAN_INDETERMINATE;
+
+    std::vector<int> groups[2];
+    for (size_t i = 0; i < boxes.size(); ++i) {
+	auto &group = groups[boxes[i].m_min[direction] > boundary];
+	group.insert(group.end(), faces[i].begin(), faces[i].end());
+    }
+    // Preserve input face order and topology on both sides. The
+    // inner evaluations share the work budget and cannot split the
+    // tool again, even if one of the groups has several shells.
+    ON_Brep intermediate;
+    for (int i = 0; i < 2; ++i) {
+	std::sort(groups[i].begin(), groups[i].end());
+	auto part = duplicate_boolean_shell(tool, groups[i]);
+	if (!part || !part->IsValid() || !part->IsSolid())
+	    return BREP_BOOLEAN_INDETERMINATE;
+
+	brep_boolean_failure_info trial;
+	ON_Brep &output = i ? result : intermediate;
+	const ON_Brep &input = i ? intermediate : body;
+	const int status = boolean_in_order(&output, &input, part.get(), BOOLEAN_DIFF, &trial, strategy);
+	record_boolean_intersection_candidates(trial.intersection_candidates);
+	record_boolean_intersection_events(trial.intersection_events);
+	if (status != BREP_BOOLEAN_SUCCESS)
+	    return status;
+	if (boolean_folded_edge(output) >= 0 || boolean_pinched_planar_loop(output) ||
+	    boolean_has_new_trim_gaps(input, *part, output, BN_TOL_DIST))
+	    return BREP_BOOLEAN_INDETERMINATE;
+    }
+    return BREP_BOOLEAN_SUCCESS;
+}
+
+
 static int
 boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
@@ -56545,6 +56611,27 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		throw;
 	    } catch (const GeometryGenerationError &) {
 		// Retain the original unresolved boundary and its diagnostics.
+	    }
+	}
+	if (retry_ownership && operation == BOOLEAN_DIFF && status == BREP_BOOLEAN_INDETERMINATE &&
+	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH)) {
+	    ON_Brep candidate;
+	    const int split = retry_separate_cutters(candidate, *brep1, *brep2, strategy);
+	    if (split == BREP_BOOLEAN_SUCCESS || split == BREP_BOOLEAN_EMPTY ||
+		split == BREP_BOOLEAN_BUDGET_EXCEEDED || split == BREP_BOOLEAN_INTERNAL_ERROR) {
+		// Intermediate face indices do not refer to the original
+		// operands. Keep the work counts across the entire attempt.
+		const auto previous = *failure;
+		initialize_boolean_failure_info(failure);
+		record_boolean_intersection_candidates(previous.intersection_candidates);
+		record_boolean_intersection_events(previous.intersection_events);
+		if (split == BREP_BOOLEAN_SUCCESS || split == BREP_BOOLEAN_EMPTY) {
+		    *evaluated_brep = candidate;
+		    return split;
+		}
+		status = split;
 	    }
 	}
 	if (status == BREP_BOOLEAN_SUCCESS && folded && retry_ownership) {

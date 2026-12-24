@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep subtraction of widely separated cutters - Cliff Yapp
 * fixed B-Rep conversion of plates with bored sleeves - Cliff Yapp
 * preserved thin steps at cylindrical B-Rep joints - Cliff Yapp
 * fixed B-Rep unions of pipes and spherical joints - Cliff Yapp

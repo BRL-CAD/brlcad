@@ -289,6 +289,17 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# The front and rear cuts can be evaluated separately. The inner
+# shell of the middle cutter must stay with its enclosing shell
+# so that the material between 4000 and 5000 survives.
+add_brep_boolean_fixture(brep_boolean_remote_cut)
+add_brep_boolean_success_case(
+  brep_boolean_remote_cut_cavity brep_boolean_remote_cut cavity.r
+  --require-material-match --ray-tolerance 0.000005
+  --require-trim-closure --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval 8800,8000,10300,0,1,0,720.156259538,3900,4000,5000,5100,6540.000344951
+)
+
 # A shared cut through the plates may reach the sleeve. The wall
 # inside that cut has to survive. The last two cases retain plate
 # material below a short sleeve or beyond its outside diameter.
@@ -4267,6 +4278,18 @@ add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore 215 65536 TIMEOUT 90
   --require-interval 836,88.9,0,0,0,1,152.4,377.825,390.525,457.2
   --require-interval 859,88.9,0,0,0,1,247.65,377.825,390.525,393.7)
 
+# A tangent cylindrical cut shares the long bottom face with a
+# separate cut at the rear. Probe one micron above the tangency
+# and farther up the arc. Also check the transformed assembly.
+add_exact_corpus_test(galileo body remote_cuts 55 65536 TIMEOUT 90
+  --ray-tolerance 0.00000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 8800,8000,10000.001,0,1,0,1997.60000020833,6540.0005625
+  --require-interval 8800,8000,10040,0,1,0,1521.66957027594,6562.5)
+add_exact_corpus_test(galileo Shuttle remote_cuts 101 16384 TIMEOUT 120
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
 # The end sleeves project less than a millionth of a millimeter
 # below the plate. Probe the blind bore, the side walls and all
 # six intervals across the three projecting rims.
@@ -6202,6 +6225,7 @@ cmakefiles(
   brep_boolean_planar_step.asc
   brep_boolean_offset_walls.asc
   brep_boolean_split_corner.asc
+  brep_boolean_remote_cut.asc
   brep_boolean_return_clearance.asc
   brep_boolean_tapered_rib.asc
   brep_boolean_cover_rim.asc
