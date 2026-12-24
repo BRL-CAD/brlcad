@@ -262,7 +262,14 @@ contact_frame(const std::vector<Source> &sources, int split,
 		// The polygon difference then builds a wall too thin
 		// to represent with valid OpenNURBS line segments.
 		const double gap = a.SupportGap(b);
-		if (gap > largest_gap) {
+		// Even with identical supports, a vertex a few ulps
+		// outside the opposite face can leave two internal sheets.
+		// Use the frame for such gaps if no support offset needs
+		// it. Vertices that only overlap cannot open a gap.
+		const double separation = a.normal[axis] > 0.0 ?
+		    b.bounds.m_max[axis] - a.bounds.m_min[axis] :
+		    a.bounds.m_max[axis] - b.bounds.m_min[axis];
+		if (gap > largest_gap || (!flush && separation > 0.0 && separation <= tol)) {
 		    largest_gap = gap;
 		    flush = &a;
 		}

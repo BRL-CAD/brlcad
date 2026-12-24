@@ -289,6 +289,18 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# The top of the intersected pyramids has one vertex a few ulps
+# above the base of the parapet. The first union can look closed
+# even with an internal sheet. Cross the contact with another solid.
+add_brep_boolean_fixture(brep_boolean_flush_parapet)
+foreach(side forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_flush_parapet_${side} brep_boolean_flush_parapet ${side}.r
+    --require-trim-closure --check-trim-loops --require-distinct-corners
+    --require-connected-fans --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The arch is tangent to the wall at one end and leans past
 # it at the other. Probe the projecting lip near both ends and
 # the narrow overlap where the arch meets the back of the wall.
@@ -4304,7 +4316,7 @@ add_exact_corpus_test(traffic_light post.r sphere_rim 26 65536 TIMEOUT 90
 
 # Named subassemblies hide the planar operands. Use a common subdivision
 # through repeated unions, including the narrow cuts in the walkway.
-add_exact_corpus_test(castle tower nested_polyhedra 207 16384
+add_exact_corpus_test(castle tower nested_polyhedra 206 16384
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans)
 add_exact_corpus_test(castle wall repeated_polyhedra 249 16384
@@ -6305,6 +6317,7 @@ cmakefiles(
   brep_boolean_planar_step.asc
   brep_boolean_offset_walls.asc
   brep_boolean_split_corner.asc
+  brep_boolean_flush_parapet.asc
   brep_boolean_leaning_arch.asc
   brep_boolean_remote_cut.asc
   brep_boolean_return_clearance.asc
