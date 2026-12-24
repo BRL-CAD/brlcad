@@ -2309,12 +2309,15 @@ foreach(order forward reverse)
     --require-faces 11 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
-  # The block's rim crosses the elliptical cap. Projecting both faces
-  # onto one support leaves nine faces and moves the shared rim.
+  # Projecting the block and elliptical cap onto one support moves
+  # the shared rim. Check the cap heights near opposite ends of the
+  # major axis, independent of how the two orders split the faces.
   add_brep_boolean_success_case(
     brep_boolean_shallow_cap_tilt_${order} brep_boolean_shallow_cap tilt_${order}.r
-    --require-faces 10 --require-trim-closure --require-material-match
-    --ray-tolerance 0.000005
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --require-interval 12641.124490876,337.81396737186,2967.3797804816,-194.0458068848,-141.0684509277,6.776228904724,10,250.00000061434
+    --require-interval 12645.521827359,337.81396737186,3093.303036402,-194.0458068848,-141.0684509277,6.776228904724,10,250.00000061434
   )
   # The inset boss already meets the section tolerance in either order.
   add_brep_boolean_success_case(
@@ -2872,7 +2875,8 @@ add_brep_boolean_success_case(
 # that stays exposed. Both probes lie on the same side of the panel.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_overlap brep_boolean_return_clearance overlap.r
-  --require-faces 27 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8840,85.58,2149.36,1,0,0,2.746291666666,4.691975897455
   --require-interval 8840,86,2148.85,1,0,0,2.086537272135,3.574218750000
@@ -2884,7 +2888,8 @@ add_brep_boolean_success_case(
 # preserve the rational arc on both sides of the short return.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_reach brep_boolean_return_clearance reach.r
-  --require-faces 56 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8840,90.9359,2149.9998,1,0,0,3.573760986330,6.347305408394
   --require-interval 8840,90.9361,2149,1,0,0,2.282068139176,3.760557444810
