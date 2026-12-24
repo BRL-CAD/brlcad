@@ -1,4 +1,4 @@
-brlcad_regression_test(regress-fastgen "fast4-g;gdiff" EXEC fast4-g)
+brlcad_regression_test(regress-fastgen "fast4-g;gcv;gcv-fastgen4;gdiff;gsh" EXEC fast4-g)
 
 # Test fast4-g on the Business_Jet.fg4 FASTGEN v4 model (i.e. a real world
 # file) under a bounded timeout and verify a non-empty .g is produced.
@@ -14,6 +14,11 @@ distclean(
   "${CMAKE_CURRENT_BINARY_DIR}/fastgen.fast4"
   "${CMAKE_CURRENT_BINARY_DIR}/fastgen_unix.g"
   "${CMAKE_CURRENT_BINARY_DIR}/fastgen_dos.g"
+  "${CMAKE_CURRENT_BINARY_DIR}/fastgen_unix.fast4"
+  "${CMAKE_CURRENT_BINARY_DIR}/fastgen_dos.fast4"
+  "${CMAKE_CURRENT_BINARY_DIR}/fastgen_degenerate.fg4"
+  "${CMAKE_CURRENT_BINARY_DIR}/fastgen_degenerate_fast4-g.g"
+  "${CMAKE_CURRENT_BINARY_DIR}/fastgen_degenerate_gcv.g"
   "${CMAKE_CURRENT_BINARY_DIR}/fastgen-faa.log"
   "${CMAKE_CURRENT_BINARY_DIR}/Business_Jet.g"
 )

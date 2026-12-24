@@ -2213,16 +2213,16 @@ f4_do_section(struct f4g_state *s, int final)
 	bu_strlcpy(s->field, &s->line[16], sizeof(s->field));
 	s->comp_id = atoi(s->field);
 
+	if (s->comp_id > 999) {
+	    bu_log("Illegal component id number %d, changed to 999\n", s->comp_id);
+	    s->comp_id = 999;
+	}
+
 	s->region_id = s->group_id * 1000 + s->comp_id;
 
 	if (skip_region(s, s->region_id)) /* do not process this component */ {
 	    skip_section(s);
 	    return;
-	}
-
-	if (s->comp_id > 999) {
-	    bu_log("Illegal component id number %d, changed to 999\n", s->comp_id);
-	    s->comp_id = 999;
 	}
 
 	bu_strlcpy(s->field, &s->line[24], sizeof(s->field));
@@ -2606,19 +2606,68 @@ make_region_list(struct f4g_state *s, char *str)
 }
 
 
+/* The solids of every component are named before any region is written, so
+ * unlike a database lookup this does not depend on the order in which the
+ * regions are made. */
+static int
+has_solids(struct f4g_state *s, int ident)
+{
+    struct name_tree *ptr = name_root;
+
+    bu_ptbl_reset(s->stack2);
+    while (1) {
+	while (ptr) {
+	    PUSH2(ptr);
+	    ptr = ptr->nleft;
+	}
+	POP2(name_tree, ptr);
+	if (!ptr)
+	    return 0;
+
+	if (ptr->region_id == -ident && ptr->inner == 0)
+	    return 1;
+
+	ptr = ptr->nright;
+    }
+}
+
+
+/* A component can have a HOLE card and a WALL card, each with its own list. */
+static void
+subtract_holes(struct f4g_state *s, struct wmember *region, int region_id, const char *region_name)
+{
+    char hole_name[MAX_LINE_SIZE] = {0};
+
+    for (const struct holes *card = hole_root; card; card = card->next) {
+	if (card->group * 1000 + card->component != region_id)
+	    continue;
+
+	for (const struct hole_list *hole = card->holes; hole; hole = hole->next) {
+	    int hole_id = hole->group * 1000 + hole->component;
+
+	    if (!has_solids(s, hole_id)) {
+		bu_log("WARNING: component %d has no solids to subtract from %s\n", hole_id, region_name);
+		continue;
+	    }
+
+	    snprintf(hole_name, MAX_LINE_SIZE, "solids_%d.s", hole_id);
+	    if (mk_addmember(hole_name, &region->l, NULL, WMOP_SUBTRACT) == (struct wmember *)NULL)
+		bu_log("make_regions: mk_addmember failed to add %s to %s\n", hole_name, region_name);
+	}
+    }
+}
+
+
 static void
 make_regions(struct f4g_state *s)
 {
     struct name_tree *ptr1, *ptr2;
-    struct holes *hptr;
-    struct hole_list *lptr;
     struct compsplt *splt;
     struct wmember region;
     struct wmember solids;
     struct wmember holes;
     char reg_name[MAX_LINE_SIZE] = {0};
     char solids_name[MAX_LINE_SIZE] = {0};
-    char hole_name[MAX_LINE_SIZE] = {0};
     char splt_name[MAX_LINE_SIZE] = {0};
 
     BU_LIST_INIT(&holes.l);
@@ -2676,15 +2725,6 @@ make_regions(struct f4g_state *s)
 	    goto cont1;
 	}
 
-	hptr = hole_root;
-	while (hptr && hptr->group * 1000 + hptr->component != ptr1->region_id)
-	    hptr = hptr->next;
-
-	lptr = NULL;
-	if (hptr != NULL) {
-	    lptr = hptr->holes;
-	}
-
 	splt = compsplt_root;
 	while (splt && splt->ident_to_split != ptr1->region_id)
 	    splt = splt->next;
@@ -2696,6 +2736,7 @@ make_regions(struct f4g_state *s)
 	if (splt) {
 	    vect_t norm;
 	    int found;
+	    const char *split_name;
 
 	    /* make a halfspace */
 	    VSET(norm, 0.0, 0.0, 1.0);
@@ -2710,51 +2751,29 @@ make_regions(struct f4g_state *s)
 	    if (mk_addmember(splt_name, &region.l, NULL, WMOP_INTERSECT) == (struct wmember *)NULL)
 		bu_log("make_regions: mk_addmember failed to add %s to %s\n", splt_name, ptr1->name);
 
-	    while (lptr) {
-		snprintf(hole_name, MAX_LINE_SIZE, "solids_%d.s", (lptr->group * 1000 + lptr->component));
-		if (mk_addmember(hole_name, &region.l, NULL, WMOP_SUBTRACT) == (struct wmember *)NULL)
-		    bu_log("make_regions: mk_addmember failed to add %s to %s\n", hole_name, ptr1->name);
-		lptr = lptr->next;
-	    }
+	    subtract_holes(s, &region, ptr1->region_id, ptr1->name);
 	    MK_REGION(s->fpout, &region, ptr1->name, ptr1->region_id, get_fast4_color(s, ptr1->region_id));
 
 	    /* create new region by subtracting halfspace */
 	    BU_LIST_INIT(&region.l);
-	    lptr = NULL;
-	    if (hptr != NULL) {
-		lptr = hptr->holes;
-	    }
-
 	    if (mk_addmember(solids_name, &region.l, NULL, WMOP_UNION) == (struct wmember *)NULL)
 		bu_log("make_regions: mk_addmember failed to add %s to %s\n", solids_name, ptr1->name);
 
 	    if (mk_addmember(splt_name, &region.l, NULL, WMOP_SUBTRACT) == (struct wmember *)NULL)
 		bu_log("make_regions: mk_addmember failed to add %s to %s\n", splt_name, ptr1->name);
 
-	    while (lptr) {
-		snprintf(hole_name, MAX_LINE_SIZE, "solids_%d.s", (lptr->group * 1000 + lptr->component));
-		if (mk_addmember(hole_name, &region.l, NULL, WMOP_SUBTRACT) == (struct wmember *)NULL)
-		    bu_log("make_regions: mk_addmember failed to add %s to %s\n", hole_name, ptr1->name);
-		lptr = lptr->next;
-	    }
 	    ptr2 = Search_ident(name_root, splt->new_ident, &found);
-	    if (found) {
-		MK_REGION(s->fpout, &region, ptr2->name, splt->new_ident, get_fast4_color(s, splt->new_ident));
-	    } else {
-		sprintf(reg_name, "comp_%d.r", splt->new_ident);
-		MK_REGION(s->fpout, &region, reg_name, splt->new_ident, get_fast4_color(s, splt->new_ident));
-	    }
+	    if (!found)
+		snprintf(reg_name, MAX_LINE_SIZE, "comp_%d.r", splt->new_ident);
+	    split_name = found ? ptr2->name : reg_name;
+	    subtract_holes(s, &region, ptr1->region_id, split_name);
+	    MK_REGION(s->fpout, &region, split_name, splt->new_ident, get_fast4_color(s, splt->new_ident));
 	} else {
 	    BU_LIST_INIT(&region.l);
 	    if (mk_addmember(solids_name, &region.l, NULL, WMOP_UNION) == (struct wmember *)NULL)
 		bu_log("make_regions: mk_addmember failed to add %s to %s\n", solids_name, ptr1->name);
 
-	    while (lptr) {
-		snprintf(hole_name, MAX_LINE_SIZE, "solids_%d.s", (lptr->group * 1000 + lptr->component));
-		if (mk_addmember(hole_name, &region.l, NULL, WMOP_SUBTRACT) == (struct wmember *)NULL)
-		    bu_log("make_regions: mk_addmember failed to add %s to %s\n", hole_name, ptr1->name);
-		lptr = lptr->next;
-	    }
+	    subtract_holes(s, &region, ptr1->region_id, ptr1->name);
 	    MK_REGION(s->fpout, &region, ptr1->name, ptr1->region_id, get_fast4_color(s, ptr1->region_id));
 	}
     cont1:

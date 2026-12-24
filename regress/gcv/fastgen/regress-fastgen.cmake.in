@@ -27,6 +27,14 @@ if(NOT EXISTS "${GDIFF}")
   file(WRITE "${LOGFILE}" "gdiff not found at location \"${GDIFF}\" - aborting\n")
   message(FATAL_ERROR "Unable to find gdiff, aborting.\nSee ${LOGFILE} for more details.")
 endif(NOT EXISTS "${GDIFF}")
+set(GCV "${BDIR}/gcv${EXE_SUFFIX}")
+set(GSH "${BDIR}/gsh${EXE_SUFFIX}")
+foreach(program "${GCV}" "${GSH}")
+  if(NOT EXISTS "${program}")
+    file(WRITE "${LOGFILE}" "\"${program}\" not found - aborting\n")
+    message(FATAL_ERROR "Unable to find ${program}, aborting.\nSee ${LOGFILE} for more details.")
+  endif()
+endforeach()
 
 # Clean up in case we've run before
 set(
@@ -36,8 +44,9 @@ set(
   "${CBDIR}/fastgen.fast4"
   "${CBDIR}/fastgen_unix.fast4"
   "${CBDIR}/fastgen_dos.fast4"
-  "${CBDIR}/fastgen_degenerate.fast4"
-  "${CBDIR}/fastgen_degenerate.g"
+  "${CBDIR}/fastgen_degenerate.fg4"
+  "${CBDIR}/fastgen_degenerate_fast4-g.g"
+  "${CBDIR}/fastgen_degenerate_gcv.g"
 )
 foreach(of ${OUTPUT_FILES})
   execute_process(
@@ -163,11 +172,17 @@ endif(gdiff_result)
 # A component whose faces are all degenerate must be skipped without
 # aborting the conversion of the components that follow it.  The last
 # component gives the highest region id an exact multiple of 1000, which must
-# still fit in the table of series groups.
+# still fit in the table of series groups.  The WALL card subtracts the
+# skipped component and an undefined one, which must both be ignored, and one
+# that is converted after the region it is subtracted from, which must not be.
+# The HOLE card for the same region must be used as well.  Component 1500 is out
+# of range and must be converted as 999.
 file(APPEND "${LOGFILE}" "\nConverting a component with only degenerate faces:\n")
 file(
   WRITE
-  "${CBDIR}/fastgen_degenerate.fast4"
+  "${CBDIR}/fastgen_degenerate.fg4"
+  "WALL    1       2       1       1       9       9       1       3\n"
+  "HOLE    1       2       1       4\n"
   "SECTION 1       1       2\n"
   "GRID    1               0       0       0\n"
   "CTRI    1       1       1       1       1\n"
@@ -179,6 +194,21 @@ file(
   "CTRI    2       1       1       2       4\n"
   "CTRI    3       1       2       3       4\n"
   "CTRI    4       1       1       4       3\n"
+  "SECTION 1       3       2\n"
+  "CTRI    1       1       1       3       2\n"
+  "CTRI    2       1       1       2       4\n"
+  "CTRI    3       1       2       3       4\n"
+  "CTRI    4       1       1       4       3\n"
+  "SECTION 1       4       2\n"
+  "CTRI    1       1       1       3       2\n"
+  "CTRI    2       1       1       2       4\n"
+  "CTRI    3       1       2       3       4\n"
+  "CTRI    4       1       1       4       3\n"
+  "SECTION 1       1500    2\n"
+  "CTRI    1       1       1       3       2\n"
+  "CTRI    2       1       1       2       4\n"
+  "CTRI    3       1       2       3       4\n"
+  "CTRI    4       1       1       4       3\n"
   "SECTION 2       0       2\n"
   "CTRI    1       1       1       3       2\n"
   "CTRI    2       1       1       2       4\n"
@@ -186,22 +216,43 @@ file(
   "CTRI    4       1       1       4       3\n"
   "ENDDATA\n"
 )
-execute_process(
-  COMMAND "${FAST4G}" "${CBDIR}/fastgen_degenerate.fast4" "${CBDIR}/fastgen_degenerate.g"
-  RESULT_VARIABLE fastgen_result
-  OUTPUT_VARIABLE fastgen_log
-  ERROR_VARIABLE fastgen_log
-)
-file(APPEND "${LOGFILE}" "${fastgen_log}")
-if(NOT "${fastgen_result}" STREQUAL "0")
-  file(APPEND "${LOGFILE}" "\nFailure: ${fastgen_result}")
-  message(FATAL_ERROR "[fast4-g] Failure converting degenerate component, see ${LOGFILE} for more info.\n")
-endif()
-file(STRINGS "${CBDIR}/fastgen_degenerate.g" dangling_region REGEX "comp_1001\\.r")
-if(dangling_region)
-  file(APPEND "${LOGFILE}" "\nFailure: skipped component comp_1001.r is still referenced")
-  message(FATAL_ERROR "[fast4-g] Failure, see ${LOGFILE} for more info.\n")
-endif()
+foreach(converter "${FAST4G}" "${GCV}")
+  get_filename_component(converter_name "${converter}" NAME_WE)
+  set(degenerate_g "${CBDIR}/fastgen_degenerate_${converter_name}.g")
+  file(APPEND "${LOGFILE}" "\nUsing ${converter_name}:\n")
+  execute_process(
+    COMMAND "${converter}" "${CBDIR}/fastgen_degenerate.fg4" "${degenerate_g}"
+    RESULT_VARIABLE fastgen_result
+    OUTPUT_VARIABLE fastgen_log
+    ERROR_VARIABLE fastgen_log
+  )
+  file(APPEND "${LOGFILE}" "${fastgen_log}")
+  if(NOT "${fastgen_result}" STREQUAL "0")
+    file(APPEND "${LOGFILE}" "\nFailure: ${fastgen_result}")
+    message(FATAL_ERROR "[${converter_name}] Failure converting degenerate component, see ${LOGFILE} for more info.\n")
+  endif()
+
+  file(STRINGS "${degenerate_g}" dangling_reference REGEX "comp_1001\\.r|solids_(1001|9009)\\.s")
+  if(dangling_reference)
+    file(APPEND "${LOGFILE}" "\nFailure: a component without solids is still referenced")
+    message(FATAL_ERROR "[${converter_name}] Failure, see ${LOGFILE} for more info.\n")
+  endif()
+
+  foreach(expected "comp_1002.r;- solids_1003.s" "comp_1002.r;- solids_1004.s" "comp_1999.r;u solids_1999.s" "comp_2000.r;u solids_2000.s")
+    list(GET expected 0 region)
+    list(GET expected 1 member)
+    execute_process(
+      COMMAND "${GSH}" "${degenerate_g}" l ${region}
+      OUTPUT_VARIABLE region_listing
+      ERROR_VARIABLE region_listing
+    )
+    string(FIND "${region_listing}" "${member}" member_position)
+    if(member_position EQUAL -1)
+      file(APPEND "${LOGFILE}" "\nFailure: expected \"${member}\" in ${region}:\n${region_listing}")
+      message(FATAL_ERROR "[${converter_name}] Failure, see ${LOGFILE} for more info.\n")
+    endif()
+  endforeach()
+endforeach()
 
 # Success - clean up
 foreach(of ${OUTPUT_FILES})
