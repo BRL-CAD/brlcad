@@ -631,6 +631,37 @@ test_bu_vls_unterminated(void)
     return failed;
 }
 
+/* Copying nothing must empty the C string as well as the length, even
+ * when the storage being reused is nibbled. */
+static int
+test_bu_vls_strncpy_empty(void)
+{
+    static const struct {
+	const char *source;
+	size_t n;
+	b_off_t nibble;
+    } cases[] = {
+	{"", 4, 0},
+	{"new", 0, 0},
+	{"", 4, 3}
+    };
+    struct bu_vls value = BU_VLS_INIT_ZERO;
+    int failed = 0;
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+	bu_vls_strcpy(&value, "previous");
+	bu_vls_nibble(&value, cases[i].nibble);
+	bu_vls_strncpy(&value, cases[i].source, cases[i].n);
+	if (bu_vls_strlen(&value) != 0 || !BU_STR_EQUAL(bu_vls_cstr(&value), "")) {
+	    bu_log("bu_vls_strncpy empty case %zu left '%s'\n", i, bu_vls_cstr(&value));
+	    failed = 1;
+	}
+    }
+
+    bu_vls_free(&value);
+    return failed;
+}
+
 static int
 test_bu_vls_detab(int argc, char *argv[])
 {
@@ -812,6 +843,8 @@ main(int argc, char *argv[])
 	    return test_bu_vls_spaces_reuse();
 	case 22:
 	    return test_bu_vls_unterminated();
+	case 23:
+	    return test_bu_vls_strncpy_empty();
     }
 
     bu_log("ERROR: function_num %d is not valid [%s]\n", function_num, argv[0]);
