@@ -131,6 +131,7 @@ struct ON_Brep_CDT_State {
     struct brep_cdt_diagnostic diagnostic;
     std::vector<int> failed_face_indices;
     std::map<int, struct brep_cdt_diagnostic> failed_face_diagnostics;
+    std::set<int> timed_out_faces;
     bool repair_source_valid;
     struct brep_cdt_diagnostic repair_source_diagnostic;
     ON_Brep *orig_brep;

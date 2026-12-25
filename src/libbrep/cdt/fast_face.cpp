@@ -3564,8 +3564,23 @@ fast_reconstruct_paired_periodic_strip(const ON_Surface *surface,
 		boundaries_valid = false;
 		break;
 	    }
-	    boundaries.push_back({trim,
-		0.5 * (start[open_dir] + end[open_dir])});
+	    /* A closed boundary trim starts and ends at the same seam vertex,
+	     * so equal endpoints do not prove it is a constant-open_dir
+	     * isocurve.  Verify interior samples stay on the isocurve before
+	     * replacing the face with a flat periodic rectangle. */
+	    const double open_ref = 0.5 * (start[open_dir] + end[open_dir]);
+	    for (int sample = 1; sample < 16; ++sample) {
+		const ON_2dPoint mid = trim->PointAt(
+		    domain.ParameterAt((double)sample / 16.0));
+		if (!mid.IsValid() ||
+			fabs(mid[open_dir] - open_ref) > isocurve_tolerance) {
+		    boundaries_valid = false;
+		    break;
+		}
+	    }
+	    if (!boundaries_valid)
+		break;
+	    boundaries.push_back({trim, open_ref});
 	}
 	if (!boundaries_valid)
 	    continue;
@@ -5615,6 +5630,8 @@ struct fast_face_chart {
     std::unordered_map<int, BrepTrimPoint *> boundary_points;
     std::unordered_map<int, size_t> mesh_indices;
     size_t boundary_point_count = 0;
+    double u_scale = 1.0;
+    double v_scale = 1.0;
     bool direct = false;
     std::vector<int> cleaned_triangles;
 };
@@ -5932,6 +5949,13 @@ fast_prepare_face_chart(fast_face_chart &chart, fast_face_mesh &mesh,
     trim_index.append_interior(chart.points, on_surf_points, tol->dist);
     trim_index.clear();
 
+    if (metrics.sampling_valid && std::isfinite(metrics.u_scale) &&
+	    std::isfinite(metrics.v_scale) && metrics.u_scale > 0.0 &&
+	    metrics.v_scale > 0.0) {
+	chart.u_scale = metrics.u_scale;
+	chart.v_scale = metrics.v_scale;
+    }
+
     return true;
 }
 
@@ -5942,7 +5966,23 @@ fast_triangulate_face_chart(fast_face_chart &chart,
 	struct bg_triangulation_report *diagnostic)
 {
     const size_t boundary_point_count = chart.boundary_point_count;
-    tri.setPoints(chart.points);
+    /* Scale UV coordinates by the surface's physical U/V arc-length metrics
+     * before Delaunay triangulation so anisotropic parameterizations (such as
+     * radians x millimeters on ON_RevSurface cylinders) do not bias Delaunay
+     * toward long circumferential chords across the curved surface. */
+    const bool use_metric_scale =
+	std::isfinite(chart.u_scale) && std::isfinite(chart.v_scale) &&
+	chart.u_scale > 0.0 && chart.v_scale > 0.0 &&
+	!EQUAL(chart.u_scale, chart.v_scale);
+    std::vector<detria::PointD> metric_points;
+    if (use_metric_scale) {
+	metric_points.reserve(chart.points.size());
+	for (const detria::PointD &pt : chart.points)
+	    metric_points.push_back({pt.x * chart.u_scale, pt.y * chart.v_scale});
+	tri.setPoints(metric_points);
+    } else {
+	tri.setPoints(chart.points);
+    }
     if (!chart.inferred_outlines.empty()) {
 	for (const std::vector<int> &polyline : chart.inferred_outlines)
 	    tri.addPolylineAutoDetectType(polyline);
@@ -6261,6 +6301,61 @@ fast_realize_face_chart(fast_face_mesh &mesh, fast_face_chart &chart,
 	return fast_face_report_set(diagnostic,
 	    BG_TRIANGULATION_POSTCONDITION_FAILED, message);
     }
+
+    /* Record triangle-edge index pairs corresponding to non-seam B-Rep 3-D
+     * edges so shaded-with-edges display can draw exact topological outlines
+     * without interior triangulation clutter or periodic seam lines. */
+    if (chart.direct) {
+	const ON_Brep *brep = face.Brep();
+	auto is_seam_or_singular = [&](int chart_idx) {
+	    if (chart_idx < 0 ||
+		    (size_t)chart_idx >= realized_vertices.size())
+		return true;
+	    const fast_realized_vertex &rv = realized_vertices[(size_t)chart_idx];
+	    if (rv.seam_point || rv.singular_side >= 0)
+		return true;
+	    auto bt_it = chart.boundary_points.find(chart_idx);
+	    if (bt_it != chart.boundary_points.end() && bt_it->second &&
+		    brep && bt_it->second->trim_ind >= 0 &&
+		    bt_it->second->trim_ind < brep->m_T.Count()) {
+		const ON_BrepTrim::TYPE ttype =
+		    brep->m_T[bt_it->second->trim_ind].m_type;
+		if (ttype == ON_BrepTrim::seam ||
+			ttype == ON_BrepTrim::singular)
+		    return true;
+	    }
+	    return false;
+	};
+	auto emit_loop_edges = [&](const std::vector<int> &loop) {
+	    const size_t n = loop.size();
+	    if (n < 2)
+		return;
+	    for (size_t i = 0; i < n; ++i) {
+		const int c0 = loop[i];
+		const int c1 = loop[(i + 1) % n];
+		if (c0 == c1 ||
+			(is_seam_or_singular(c0) && is_seam_or_singular(c1)))
+		    continue;
+		auto m0 = chart.mesh_indices.find(c0);
+		auto m1 = chart.mesh_indices.find(c1);
+		if (m0 == chart.mesh_indices.end() ||
+			m1 == chart.mesh_indices.end() ||
+			m0->second == m1->second)
+		    continue;
+		mesh.feature_edges.push_back((int)m0->second);
+		mesh.feature_edges.push_back((int)m1->second);
+	    }
+	};
+	if (!chart.inferred_outlines.empty()) {
+	    for (const std::vector<int> &poly : chart.inferred_outlines)
+		emit_loop_edges(poly);
+	} else {
+	    emit_loop_edges(chart.outline);
+	    for (const std::vector<int> &hole : chart.holes)
+		emit_loop_edges(hole);
+	}
+    }
+
     fast_face_report_set(diagnostic, BG_TRIANGULATION_OK,
 	"face triangulation completed");
     return true;

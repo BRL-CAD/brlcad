@@ -155,6 +155,7 @@ refine_triangulation(struct ON_Brep_CDT_State *s_cdt, cdt_mesh_t *fmesh,
     const auto time_limit_reached = [&]() {
 	if (!s_cdt->face_deadline || bu_gettime() < s_cdt->face_deadline)
 	    return false;
+	s_cdt->timed_out_faces.insert(fmesh->f_id);
 	const std::string message = "rigorous face triangulation exceeded its " +
 	    std::to_string(s_cdt->max_face_time_ms) +
 	    " ms wall-clock limit during adaptive refinement";
@@ -417,66 +418,10 @@ cdt_rebuild_repair_face(struct ON_Brep_CDT_State *s_cdt, cdt_mesh_t *mesh)
 }
 
 static bool
-do_triangulation(struct ON_Brep_CDT_State *s_cdt, int fi,
-	size_t *resampling_budget = NULL, double relative_scale = 1.0)
+triangulate_face_from_current_points(struct ON_Brep_CDT_State *s_cdt, int fi)
 {
     ON_BrepFace &face = s_cdt->brep->m_F[fi];
-    if (s_cdt->max_face_time_ms > 0) {
-	const int64_t now = bu_gettime();
-	const int64_t max_delta =
-	    std::numeric_limits<int64_t>::max() - now;
-	const int64_t requested = (int64_t)s_cdt->max_face_time_ms;
-	const int64_t delta = requested > max_delta / 1000 ?
-	    max_delta : requested * 1000;
-	s_cdt->face_deadline = now + delta;
-    } else {
-	s_cdt->face_deadline = 0;
-    }
-
-    // Document the min and max segment lengths - used to guide surface sampling
-    int loop_cnt = face.LoopCount();
-    double min_edge_seg_len = DBL_MAX;
-    double max_edge_seg_len = 0;
-    for (int li = 0; li < loop_cnt; li++) {
-	const ON_BrepLoop *loop = face.Loop(li);
-	for (int lti = 0; lti < loop->TrimCount(); lti++) {
-	    ON_BrepTrim *trim = loop->Trim(lti);
-	    ON_BrepEdge *edge = trim->Edge();
-	    if (!edge) continue;
-	    const ON_Curve* crv = edge->EdgeCurveOf();
-	    if (!crv) continue;
-	    std::set<bedge_seg_t *> &epsegs = s_cdt->e2polysegs[edge->m_edge_index];
-	    if (!epsegs.size()) continue;
-	    std::set<bedge_seg_t *>::iterator e_it;
-	    for (e_it = epsegs.begin(); e_it != epsegs.end(); e_it++) {
-		bedge_seg_t *b = *e_it;
-		double seg_dist = b->e_start->DistanceTo(*b->e_end);
-		min_edge_seg_len = (min_edge_seg_len > seg_dist) ? seg_dist : min_edge_seg_len;
-		max_edge_seg_len = (max_edge_seg_len < seg_dist) ? seg_dist : max_edge_seg_len;
-	    }
-	}
-    }
-    (*s_cdt->min_edge_seg_len)[face.m_face_index] = min_edge_seg_len;
-    (*s_cdt->max_edge_seg_len)[face.m_face_index] = max_edge_seg_len;
-
-    // Sample the surface, independent of the trimming curves, to get points that
-    // will tie the mesh to the interior surface.
     cdt_mesh_t *fmesh = &s_cdt->fmeshes[fi];
-    const size_t initial_points = fmesh->m_interior_pnts.size();
-    const size_t additional_points = resampling_budget ? *resampling_budget : 0;
-    if (!GetInteriorPoints(s_cdt, fi, additional_points, relative_scale)) {
-	cdt_diagnostic_set(s_cdt, BREP_CDT_RESULT_REFINEMENT_LIMIT,
-	    BREP_CDT_STAGE_ADAPTIVE_REFINEMENT, face.m_face_index, 0, 1,
-	    "initial surface subdivision exceeded the face point limit");
-	return false;
-    }
-
-    if (resampling_budget) {
-	const size_t added = fmesh->m_interior_pnts.size() - initial_points;
-	if (!added)
-	    return true;
-	*resampling_budget -= added;
-    }
 
     fmesh->brep = s_cdt->brep;
     fmesh->p_cdt = (void *)s_cdt;
@@ -569,6 +514,71 @@ do_triangulation(struct ON_Brep_CDT_State *s_cdt, int fi,
 	}
     }
     return true;
+}
+
+static bool
+do_triangulation(struct ON_Brep_CDT_State *s_cdt, int fi,
+	size_t *resampling_budget = NULL, double relative_scale = 1.0)
+{
+    ON_BrepFace &face = s_cdt->brep->m_F[fi];
+    if (s_cdt->max_face_time_ms > 0) {
+	const int64_t now = bu_gettime();
+	const int64_t max_delta =
+	    std::numeric_limits<int64_t>::max() - now;
+	const int64_t requested = (int64_t)s_cdt->max_face_time_ms;
+	const int64_t delta = requested > max_delta / 1000 ?
+	    max_delta : requested * 1000;
+	s_cdt->face_deadline = now + delta;
+    } else {
+	s_cdt->face_deadline = 0;
+    }
+
+    // Document the min and max segment lengths - used to guide surface sampling
+    int loop_cnt = face.LoopCount();
+    double min_edge_seg_len = DBL_MAX;
+    double max_edge_seg_len = 0;
+    for (int li = 0; li < loop_cnt; li++) {
+	const ON_BrepLoop *loop = face.Loop(li);
+	for (int lti = 0; lti < loop->TrimCount(); lti++) {
+	    ON_BrepTrim *trim = loop->Trim(lti);
+	    ON_BrepEdge *edge = trim->Edge();
+	    if (!edge) continue;
+	    const ON_Curve* crv = edge->EdgeCurveOf();
+	    if (!crv) continue;
+	    std::set<bedge_seg_t *> &epsegs = s_cdt->e2polysegs[edge->m_edge_index];
+	    if (!epsegs.size()) continue;
+	    std::set<bedge_seg_t *>::iterator e_it;
+	    for (e_it = epsegs.begin(); e_it != epsegs.end(); e_it++) {
+		bedge_seg_t *b = *e_it;
+		double seg_dist = b->e_start->DistanceTo(*b->e_end);
+		min_edge_seg_len = (min_edge_seg_len > seg_dist) ? seg_dist : min_edge_seg_len;
+		max_edge_seg_len = (max_edge_seg_len < seg_dist) ? seg_dist : max_edge_seg_len;
+	    }
+	}
+    }
+    (*s_cdt->min_edge_seg_len)[face.m_face_index] = min_edge_seg_len;
+    (*s_cdt->max_edge_seg_len)[face.m_face_index] = max_edge_seg_len;
+
+    // Sample the surface, independent of the trimming curves, to get points that
+    // will tie the mesh to the interior surface.
+    cdt_mesh_t *fmesh = &s_cdt->fmeshes[fi];
+    const size_t initial_points = fmesh->m_interior_pnts.size();
+    const size_t additional_points = resampling_budget ? *resampling_budget : 0;
+    if (!GetInteriorPoints(s_cdt, fi, additional_points, relative_scale)) {
+	cdt_diagnostic_set(s_cdt, BREP_CDT_RESULT_REFINEMENT_LIMIT,
+	    BREP_CDT_STAGE_ADAPTIVE_REFINEMENT, face.m_face_index, 0, 1,
+	    "initial surface subdivision exceeded the face point limit");
+	return false;
+    }
+
+    if (resampling_budget) {
+	const size_t added = fmesh->m_interior_pnts.size() - initial_points;
+	if (!added)
+	    return true;
+	*resampling_budget -= added;
+    }
+
+    return triangulate_face_from_current_points(s_cdt, fi);
 }
 
 static void
@@ -2211,6 +2221,8 @@ refine_failed_shared_chords(struct ON_Brep_CDT_State *s_cdt)
 	 * then rebuild both incident faces from the shared samples. */
 	std::map<std::pair<int, double>, bedge_seg_t *> chords;
 	for (const auto &failed : s_cdt->failed_face_diagnostics) {
+	    if (s_cdt->timed_out_faces.count(failed.first))
+		continue;
 	    cdt_mesh_t &mesh = s_cdt->fmeshes.at(failed.first);
 	    const bool adaptive = failed.second.stage ==
 		BREP_CDT_STAGE_ADAPTIVE_REFINEMENT;
@@ -2237,6 +2249,9 @@ refine_failed_shared_chords(struct ON_Brep_CDT_State *s_cdt)
 	    const ON_BrepTrim &second = s_cdt->brep->m_T[segment->tseg2->trim_ind];
 	    const int first_face = first.Face()->m_face_index;
 	    const int second_face = second.Face()->m_face_index;
+	    if (s_cdt->timed_out_faces.count(first_face) ||
+		    s_cdt->timed_out_faces.count(second_face))
+		continue;
 	    if (split_edge_seg(s_cdt, segment, 1, NULL, 0).empty())
 		continue;
 	    changed_faces.insert(first_face);
@@ -2264,6 +2279,8 @@ retry_deferred_chart_cleanup(struct ON_Brep_CDT_State *state)
     while (failure != state->failed_face_diagnostics.end()) {
 	const auto current = failure++;
 	const int face = current->first;
+	if (state->timed_out_faces.count(face))
+	    continue;
 	if (current->second.stage == BREP_CDT_STAGE_PSLG_VALIDATION &&
 		!state->fmeshes.at(face).crossing_boundary_segments().empty())
 	    (void)triangulate_face(state, face);
@@ -2279,6 +2296,8 @@ refine_folded_face_sampling(struct ON_Brep_CDT_State *state)
     auto failure = state->failed_face_diagnostics.begin();
     while (failure != state->failed_face_diagnostics.end()) {
 	const auto current = failure++;
+	if (state->timed_out_faces.count(current->first))
+	    continue;
 	if (current->second.stage != BREP_CDT_STAGE_ADAPTIVE_REFINEMENT ||
 		current->second.result != BREP_CDT_RESULT_REFINEMENT_LIMIT)
 	    continue;
@@ -2302,7 +2321,7 @@ triangulate_selected_faces(struct ON_Brep_CDT_State *s_cdt,
 {
     const bool all_faces = !face_cnt || !faces;
     const int count = all_faces ? s_cdt->brep->m_F.Count() : face_cnt;
-    const bool refine_shared = all_faces && !s_cdt->max_face_time_ms;
+    const bool refine_shared = all_faces;
     s_cdt->defer_chart_cleanup = refine_shared;
     for (int i = 0; i < count; ++i) {
 	const int face = all_faces ? i : faces[i];
@@ -2397,9 +2416,26 @@ resample_intersecting_faces(struct ON_Brep_CDT_State *state,
 	    continue;
 
 	/* A shared-edge split replaces trim segments. Refresh the query
-	 * indexes before sampling this face again. */
+	 * indexes before sampling this face again.  Resampling is an
+	 * optimistic heuristic on an already-certified face; if the extra
+	 * interior samples cannot be recertified, restore the prior point
+	 * set and certified triangulation so assembled chord refinement can
+	 * still resolve the intersection. */
+	cdt_mesh_t &fmesh = state->fmeshes[face];
+	const std::set<long> saved_interior = fmesh.m_interior_pnts;
+	const std::set<long> saved_refinement = fmesh.m_chart_refinement_pnts;
+	const size_t saved_budget = budget;
+	const int saved_status = state->status;
+	const struct brep_cdt_diagnostic saved_diagnostic = state->diagnostic;
 	if (!finalize_face_rtrees(state, face) ||
 		!do_triangulation(state, face, &budget, relative_scale)) {
+	    fmesh.m_interior_pnts = saved_interior;
+	    fmesh.m_chart_refinement_pnts = saved_refinement;
+	    budget = saved_budget;
+	    state->status = saved_status;
+	    state->diagnostic = saved_diagnostic;
+	    if (triangulate_face_from_current_points(state, face))
+		continue;
 	    state->status = BREP_CDT_FAILED;
 	    cdt_diagnostic_set(state, BREP_CDT_RESULT_GEOMETRIC_FAILED,
 		BREP_CDT_STAGE_GEOMETRIC_VALIDATION, face, 0, 1,
@@ -2465,7 +2501,9 @@ certify_assembled_mesh(struct ON_Brep_CDT_State *s_cdt, int face_successes)
 	const bool have_intersection_faces =
 	    intersection_faces[0] >= 0 && intersection_faces[1] >= 0;
 	const bool can_resample = only_intersection && have_intersection_faces &&
-	    !s_cdt->max_face_time_ms && resampling_budget &&
+	    !s_cdt->timed_out_faces.count(intersection_faces[0]) &&
+	    !s_cdt->timed_out_faces.count(intersection_faces[1]) &&
+	    resampling_budget &&
 	    resampling_rounds < maximum_resampling_rounds;
 
 	/* Trim-proximity filtering can leave periodic charts under-sampled.

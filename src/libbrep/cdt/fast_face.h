@@ -36,6 +36,7 @@ struct fast_face_mesh {
     std::vector<fastf_t> normals;
     std::vector<fastf_t> points;
     std::vector<const void *> sources;
+    std::vector<int> feature_edges;
 
     void clear()
     {
@@ -43,6 +44,7 @@ struct fast_face_mesh {
 	normals.clear();
 	points.clear();
 	sources.clear();
+	feature_edges.clear();
     }
 
     fast_output_size storage() const

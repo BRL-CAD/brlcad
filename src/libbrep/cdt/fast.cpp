@@ -533,8 +533,9 @@ fast_object_triangle_budget(const ON_Brep *brep,
 
 
 static std::vector<size_t>
-fast_face_triangle_budgets(const std::vector<size_t> &working_estimates,
-    size_t object_budget)
+fast_face_triangle_budgets(const ON_Brep *brep, const struct bn_tol *tol,
+    const std::vector<ON_BoundingBox> &boundary_boxes,
+    const std::vector<size_t> &working_estimates, size_t object_budget)
 {
     const size_t face_count = working_estimates.size();
     std::vector<size_t> budgets(face_count, 1);
@@ -544,12 +545,37 @@ fast_face_triangle_budgets(const std::vector<size_t> &working_estimates,
 	std::min((size_t)16, object_budget / face_count));
     const size_t reserved = std::min(object_budget, minimum * face_count);
     const size_t distributable = object_budget - reserved;
+    double max_diag = 0.0;
+    for (size_t face_index = 0; face_index < face_count; ++face_index) {
+	if (face_index < boundary_boxes.size() &&
+		boundary_boxes[face_index].IsValid())
+	    max_diag = std::max(max_diag,
+		boundary_boxes[face_index].Diagonal().Length());
+    }
     std::vector<double> weights(face_count, 1.0);
     double weight_sum = 0.0;
     for (size_t face_index = 0; face_index < face_count; ++face_index) {
-	weights[face_index] = std::sqrt(1.0 +
-	    (double)working_estimates[face_index] /
-	    (1024.0 * 1024.0));
+	const ON_BrepFace &face = brep->m_F[(int)face_index];
+	const ON_Surface *surf = face.SurfaceOf();
+	const bool planar = surf && surf->IsPlanar(NULL, tol->dist);
+	const double loops = (double)std::max(1, face.LoopCount());
+	const double diag_ratio =
+	    (max_diag > ON_ZERO_TOLERANCE &&
+	     face_index < boundary_boxes.size() &&
+	     boundary_boxes[face_index].IsValid()) ?
+	    boundary_boxes[face_index].Diagonal().Length() / max_diag : 0.0;
+	if (planar) {
+	    weights[face_index] = loops;
+	} else {
+	    /* Curved faces with multiple trim loops and large spatial extent
+	     * need a much larger share of the object triangle budget than
+	     * small planar faces, which converge on the initial pass. */
+	    const double size_factor = 8.0 + 16.0 * diag_ratio;
+	    const double loop_factor = 1.0 + 1.5 * loops;
+	    const double work_factor = std::sqrt(1.0 +
+		(double)working_estimates[face_index] / (1024.0 * 1024.0));
+	    weights[face_index] = size_factor * loop_factor * work_factor;
+	}
 	weight_sum += weights[face_index];
     }
     size_t assigned = 0;
@@ -583,6 +609,7 @@ struct fast_cdt_refine_state {
     const struct brep_cdt_fast_options *options;
     double model_diagonal;
     double relative_tolerance;
+    double requested_relative;
     double area_change_tolerance;
     std::vector<fast_cdt_face_result> *results;
     std::vector<fast_face_refinement> *refinement;
@@ -697,7 +724,16 @@ fast_cdt_refine_worker(int UNUSED(cpu), void *data)
 	    continue;
 	}
 	const double area = fast_face_mesh_area(candidate.mesh);
+	/* Binary-bisection trim/surface samplers stay on a flat plateau across
+	 * multiple coarse tolerance halvings (e.g. rel=0.5 -> 0.25 -> 0.125)
+	 * before crossing their first curvature subdivision threshold.  Do not
+	 * declare a curved face area-converged while still far coarser than the
+	 * requested tolerance. */
+	const bool allow_area_convergence =
+	    state->relative_tolerance <=
+	    std::max(state->requested_relative * 2.0, 0.02);
 	if (!state->coarsening && candidate_coverage.covered &&
+		allow_area_convergence &&
 		current.completed() &&
 		!current.skipped_degenerate() &&
 		quality.area > ON_ZERO_TOLERANCE && area > 0.0) {
@@ -707,7 +743,7 @@ fast_cdt_refine_worker(int UNUSED(cpu), void *data)
 		change <= state->area_change_tolerance ?
 		quality.stable_passes + 1 : 0;
 	    quality.area_converged = quality.stable_passes >= 2;
-	} else if (!candidate_coverage.covered) {
+	} else if (!candidate_coverage.covered || !allow_area_convergence) {
 	    quality.stable_passes = 0;
 	    quality.area_converged = false;
 	}
@@ -993,6 +1029,8 @@ brep_cdt_fast_options_default(struct brep_cdt_fast_options *options)
     options->area_change_tolerance =
 	FAST_CDT_DEFAULT_AREA_CHANGE_TOLERANCE;
     options->preserve_pullback_samples = 0;
+    options->feature_edges = NULL;
+    options->feature_edge_cnt = NULL;
 }
 
 static struct brep_cdt_fast_options
@@ -1109,6 +1147,11 @@ fast_assemble_faces(fast_face_mesh &output, struct brep_cdt_fast_report &summary
 	}
 	for (size_t i = 0; i < result.mesh.faces.size(); i++)
 	    all_faces.push_back((int)point_offset + result.mesh.faces[i]);
+	if (options.feature_edges && options.feature_edge_cnt) {
+	    for (size_t i = 0; i < result.mesh.feature_edges.size(); i++)
+		output.feature_edges.push_back(
+		    (int)point_offset + result.mesh.feature_edges[i]);
+	}
 	all_norms.insert(all_norms.end(), result.mesh.normals.begin(),
 	    result.mesh.normals.end());
 	all_pnts.insert(all_pnts.end(), result.mesh.points.begin(), result.mesh.points.end());
@@ -1184,13 +1227,14 @@ brep_cdt_fast_ex(int **faces, int *face_cnt, vect_t **pnt_norms,
 		fast_face_working_estimate(brep->m_F[face_index],
 		    options.max_working_bytes);
     }
-    std::vector<size_t> face_triangle_budgets = adaptive_quality ?
-	fast_face_triangle_budgets(face_working_estimates, triangle_budget) :
-	std::vector<size_t>((size_t)brep_face_count, options.max_triangles);
     std::vector<ON_BoundingBox> face_boundary_boxes = adaptive_quality ?
 	fast_face_boundary_boxes(brep) :
 	std::vector<ON_BoundingBox>((size_t)brep_face_count,
 	    ON_BoundingBox::EmptyBoundingBox);
+    std::vector<size_t> face_triangle_budgets = adaptive_quality ?
+	fast_face_triangle_budgets(brep, tol, face_boundary_boxes,
+	    face_working_estimates, triangle_budget) :
+	std::vector<size_t>((size_t)brep_face_count, options.max_triangles);
     std::vector<double> face_boundary_tolerances(
 	(size_t)brep_face_count, tol->dist);
     if (adaptive_quality) {
@@ -1237,7 +1281,8 @@ brep_cdt_fast_ex(int **faces, int *face_cnt, vect_t **pnt_norms,
 	    !hit_point_limit) {
 	fast_cdt_refine_state refine_state = {
 	    brep, ttol, tol, &options, model_diagonal,
-	    coarse_relative, options.area_change_tolerance, &face_results,
+	    coarse_relative, requested_relative, options.area_change_tolerance,
+	    &face_results,
 	    &refinement, &face_boundary_boxes, &face_boundary_tolerances,
 	    &face_triangle_budgets, &face_working_estimates,
 	    0, false, false, &output_budget, false, false, deadline, &work_budget
@@ -1316,6 +1361,18 @@ brep_cdt_fast_ex(int **faces, int *face_cnt, vect_t **pnt_norms,
     std::copy(all_faces.begin(), all_faces.end(), *faces);
     std::copy(all_norms.begin(), all_norms.end(), (fastf_t *)*pnt_norms);
     std::copy(all_pnts.begin(), all_pnts.end(), (fastf_t *)*pnts);
+    if (options.feature_edges && options.feature_edge_cnt) {
+	*options.feature_edges = NULL;
+	*options.feature_edge_cnt = 0;
+	if (!output.feature_edges.empty() &&
+		output.feature_edges.size() / 2 <= (size_t)INT_MAX) {
+	    *options.feature_edges = (int *)bu_calloc(
+		output.feature_edges.size(), sizeof(int), "feature_edges");
+	    std::copy(output.feature_edges.begin(), output.feature_edges.end(),
+		*options.feature_edges);
+	    *options.feature_edge_cnt = (int)(output.feature_edges.size() / 2);
+	}
+    }
     if (hit_limit)
 	return BREP_CDT_FAST_LIMIT;
     return summary.failed_faces ? BREP_CDT_FAST_PARTIAL : BREP_CDT_FAST_OK;

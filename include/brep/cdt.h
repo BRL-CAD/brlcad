@@ -539,6 +539,10 @@ struct brep_cdt_fast_options {
     /* Retain validated pcurve-repair samples for cross-face mesh assembly.
      * Display callers normally simplify them within the repair tolerance. */
     int preserve_pullback_samples;
+    /* Optional output for triangle-edge index pairs (two ints per segment,
+     * indexing into *pnts) that correspond to non-seam B-Rep 3-D edges. */
+    int **feature_edges;
+    int *feature_edge_cnt;
 };
 
 #define BREP_CDT_FAST_FACE_COMPLETED 0

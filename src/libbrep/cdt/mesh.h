@@ -698,6 +698,8 @@ public:
     std::vector<bedge_seg_t *> folded_boundary_segments();
     const std::vector<bedge_seg_t *> &crossing_boundary_segments() const
 	{ return m_crossing_boundary_segments; }
+    void record_uncovered_boundary_segments(const cdt_face_chart &chart,
+	const std::vector<std::pair<int, int>> &edges);
     bool repair_incorrect_normal_edges();
     bool repair_toleranced_nonmanifold_edges();
 
@@ -858,6 +860,7 @@ private:
 	const std::set<int> &normalized_boundary_vertices, bool result);
     void record_boundary_crossing(const cdt_face_chart &chart,
 	const int crossing[2][2], bool require_shared_midpoint = false);
+    std::set<std::pair<double, double>> active_points_2d() const;
     bool triangulate_face_chart(cdt_face_chart &chart,
 	chart_source &source, bool allow_general_boundary_cleanup);
 

@@ -2311,12 +2311,37 @@ split_edge_seg(struct ON_Brep_CDT_State *s_cdt, bedge_seg_t *bseg,
 	const double edge_length = 0.5 *
 	    (edge_point.DistanceTo(*bseg1->e_start) +
 	     edge_point.DistanceTo(*bseg1->e_end));
+	const ON_Surface *surface = trim->SurfaceOf();
+	if (surface) {
+	    /* Fast path: for well-behaved parameterizations, the trim
+	     * parameter midpoint of the matching half is already close to
+	     * edge_point while the opposite half's midpoint is far away.
+	     * Avoid running the full closest-point + 80-eval global fallback
+	     * on the non-matching half when the separation is unambiguous. */
+	    const ON_2dPoint uv1 = trim->PointAt(
+		0.5 * (first->trim_start + first->trim_end));
+	    const ON_2dPoint uv2 = trim->PointAt(
+		0.5 * (second->trim_start + second->trim_end));
+	    const ON_3dPoint p1 = uv1.IsValid() ?
+		cdt_surface_point(surface, uv1) : ON_3dPoint::UnsetPoint;
+	    const ON_3dPoint p2 = uv2.IsValid() ?
+		cdt_surface_point(surface, uv2) : ON_3dPoint::UnsetPoint;
+	    if (p1.IsValid() && p2.IsValid()) {
+		const double d1 = p1.DistanceTo(edge_point);
+		const double d2 = p2.DistanceTo(edge_point);
+		const double close_limit =
+		    std::max(edge_length * 0.25, ON_ZERO_TOLERANCE);
+		if (d1 <= close_limit && d1 < 0.1 * d2)
+		    return true;
+		if (d2 <= close_limit && d2 < 0.1 * d1)
+		    return false;
+	    }
+	}
 	const auto miss = [&](cpolyedge_t *trim_segment) {
 	    fastf_t trim_parameter = 0.0;
 	    ON_2dPoint uv = get_trim_midpt(&trim_parameter, s_cdt,
 		trim_segment, edge_point, edge_length,
 		edge.m_tolerance);
-	    const ON_Surface *surface = trim->SurfaceOf();
 	    if (!surface || !uv.IsValid())
 		return DBL_MAX;
 	    const ON_3dPoint surface_point = cdt_surface_point(surface, uv);
@@ -3685,6 +3710,7 @@ void
 refine_close_edges(struct ON_Brep_CDT_State *s_cdt)
 {
     ON_Brep* brep = s_cdt->brep;
+    std::set<int> pending_dirty_rtrees;
 
     for (int face_index = 0; face_index < brep->m_F.Count(); face_index++) {
 	ON_BrepFace &face = s_cdt->brep->m_F[face_index];
@@ -3711,6 +3737,14 @@ refine_close_edges(struct ON_Brep_CDT_State *s_cdt)
 		closed_direction);
 	if (cylinder_seam || inconsistent_periodic_image)
 	    continue;
+
+	if (pending_dirty_rtrees.erase(face_index)) {
+	    if (!rebuild_face_rtree_2d(s_cdt, face_index, 0)) {
+		bu_log("Unable to rebuild face %d close-edge RTree\n",
+		    face_index);
+		return;
+	    }
+	}
 
 	std::vector<cpolyedge_t *> ws = cdt_face_polyedges(s_cdt, face_index);
 
@@ -3856,16 +3890,23 @@ refine_close_edges(struct ON_Brep_CDT_State *s_cdt)
 	    split_cnt++;
 
 	    if (split_check) {
-		bool complete_rtrees = true;
+		/* Only face_index's 2D RTree is queried within this loop; defer
+		 * neighbor rebuilds until that neighbor is visited or after the
+		 * pass finishes so shared edges do not rebuild neighbor RTrees
+		 * on every split round. */
+		bool rebuild_current = false;
 		for (int dirty_face : dirty_rtrees) {
-		    if (!rebuild_face_rtree_2d(s_cdt, dirty_face, 0)) {
-			bu_log("Unable to rebuild face %d close-edge RTree\n",
-			    dirty_face);
-			complete_rtrees = false;
-		    }
+		    if (dirty_face == face_index)
+			rebuild_current = true;
+		    else
+			pending_dirty_rtrees.insert(dirty_face);
 		}
-		if (!complete_rtrees)
+		if (rebuild_current &&
+			!rebuild_face_rtree_2d(s_cdt, face_index, 0)) {
+		    bu_log("Unable to rebuild face %d close-edge RTree\n",
+			face_index);
 		    return;
+		}
 		ws = current_trims;
 		for (w_it = ws.begin(); w_it != ws.end(); w_it++) {
 		    // We don't want to zero this status information if this is
@@ -3878,6 +3919,12 @@ refine_close_edges(struct ON_Brep_CDT_State *s_cdt)
 		    }
 		}
 	    }
+	}
+    }
+    for (int dirty_face : pending_dirty_rtrees) {
+	if (!rebuild_face_rtree_2d(s_cdt, dirty_face, 0)) {
+	    bu_log("Unable to rebuild face %d close-edge RTree\n", dirty_face);
+	    return;
 	}
     }
 }
