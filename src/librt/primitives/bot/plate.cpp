@@ -51,6 +51,7 @@
 #include "rt/global.h"
 #include "rt/nmg_conv.h"
 #include "rt/primitives/bot.h"
+#include "bot_openvdb.h"
 
 // TODO - newer Manifold has a way to generate cylinders, added for a regression
 // test related to this code - we may be able to replace edge_cyl with the Manifold
@@ -251,7 +252,7 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
     if (!obot || !bot)
 	return 1;
 
-    if (bot->mode != RT_BOT_PLATE)
+    if (bot->mode != RT_BOT_PLATE && bot->mode != RT_BOT_PLATE_NOCOS)
 	return 1;
 
     // Check for at least 1 non-zero thickness, or there's no volume to define.
@@ -380,6 +381,7 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
 	}
     }
 
+    bool manifold_failed = false;
     std::set<int>::iterator v_it;
     if (!quiet_mode)
 	bu_log("Processing %zd vertices... \n" , verts.size());
@@ -405,19 +407,20 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
 		bu_log("Vertices - manifold boolean op failure\n");
 		std::cerr << e.what() << "\n";
 	    }
-	    return -1;
+	    manifold_failed = true;
+	    break;
 	}
     }
-    if (!quiet_mode)
+    if (!quiet_mode && !manifold_failed)
 	bu_log("Processing %zd vertices... done.\n" , verts.size());
 
     size_t ecnt = 0;
     int64_t start = bu_gettime();
     int64_t elapsed = 0;
     fastf_t seconds = 0.0;
-    if (!quiet_mode)
+    if (!quiet_mode && !manifold_failed)
 	bu_log("Processing %zd edges... \n" , edges.size());
-    for (e_it = edges.begin(); e_it != edges.end(); e_it++) {
+    for (e_it = edges.begin(); !manifold_failed && e_it != edges.end(); e_it++) {
 
 	if (!round_outer_edges) {
 	    if (edges_fcnt[*e_it] == 1)
@@ -468,7 +471,8 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
 		bu_log("Edges - manifold boolean op failure\n");
 		std::cerr << e.what() << "\n";
 	    }
-	    return -1;
+	    manifold_failed = true;
+	    break;
 	}
 
 	ecnt++;
@@ -481,15 +485,15 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
 		bu_log("Processed %zd of %zd edges\n", ecnt, edges.size());
 	}
     }
-    if (!quiet_mode)
+    if (!quiet_mode && !manifold_failed)
 	bu_log("Processing %zd edges... done.\n" , edges.size());
 
     // Now, handle the primary arb faces
     size_t fcnt = 0;
     start = bu_gettime();
-    if (!quiet_mode)
+    if (!quiet_mode && !manifold_failed)
 	bu_log("Processing %zd faces...\n" , bot->num_faces);
-    for (size_t i = 0; i < bot->num_faces; i++) {
+    for (size_t i = 0; !manifold_failed && i < bot->num_faces; i++) {
 	double fthickness = 0.5*bot->thickness[i];
 	if (NEAR_ZERO(fthickness, SMALL_FASTF))
 	    continue;
@@ -578,7 +582,8 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
 		bu_log("Faces - manifold boolean op failure\n");
 		std::cerr << e.what() << "\n";
 	    }
-	    return -1;
+	    manifold_failed = true;
+	    break;
 	}
 	fcnt++;
 	elapsed = bu_gettime() - start;
@@ -590,13 +595,21 @@ rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *input
 		bu_log("Processed %zd of %zd faces\n", fcnt, bot->num_faces);
 	}
     }
-    if (!quiet_mode)
+    if (!quiet_mode && !manifold_failed)
 	bu_log("Processing %zd faces... done.\n" , bot->num_faces);
 
-    if (c.Status() != manifold::Manifold::Error::NoError) {
-	bu_log("Boolean op failure!\n");
-	// TODO - if debugging, re-run to generate specific failure
-	// inputs
+    if (manifold_failed || c.Status() != manifold::Manifold::Error::NoError) {
+	if (!quiet_mode)
+	    bu_log("Plate Manifold boolean op failed; falling back to OpenVDB unsigned-distance dilation\n");
+	struct rt_bot_internal *vdb_bot = rt_bot_openvdb_plate_to_vol(bot, 0.0);
+	if (input_bot != bot) {
+	    rt_bot_internal_free(bot);
+	    bu_free(bot, "bot");
+	}
+	if (vdb_bot) {
+	    *obot = vdb_bot;
+	    return 0;
+	}
 	return -1;
     }
 

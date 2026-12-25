@@ -30,6 +30,7 @@
 #include "rt/geom.h"
 
 struct rt_bot_internal *rt_bot_openvdb_repair(struct rt_bot_internal *bot, double voxel_size);
+struct rt_bot_internal *rt_bot_openvdb_plate_to_vol(struct rt_bot_internal *bot, double voxel_size);
 
 #endif /* LIBRT_BOT_OPENVDB_H */
 

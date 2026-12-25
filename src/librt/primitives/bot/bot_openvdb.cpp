@@ -139,7 +139,8 @@ rt_bot_to_openvdb_sdf(struct rt_bot_internal *bot, double voxel_size)
  * the same isovalue/adaptivity settings.
  * ---------------------------------------------------------------------- */
 static struct rt_bot_internal *
-rt_bot_from_openvdb_sdf(openvdb::FloatGrid::Ptr grid, double adaptivity)
+rt_bot_from_openvdb_sdf(openvdb::FloatGrid::Ptr grid, double adaptivity,
+	double isovalue = 0.0)
 {
     if (!grid)
 	return NULL;
@@ -147,7 +148,7 @@ rt_bot_from_openvdb_sdf(openvdb::FloatGrid::Ptr grid, double adaptivity)
     if (adaptivity < 0.0) adaptivity = 0.0;
     if (adaptivity > 1.0) adaptivity = 1.0;
 
-    openvdb::tools::VolumeToMesh mesher(/*isovalue=*/0.0, adaptivity,
+    openvdb::tools::VolumeToMesh mesher(isovalue, adaptivity,
 					/*relaxDisorientedTriangles=*/true);
     mesher(*grid);
 
@@ -229,6 +230,47 @@ rt_bot_from_openvdb_sdf(openvdb::FloatGrid::Ptr grid, double adaptivity)
 }
 
 
+static struct rt_bot_internal *
+validate_openvdb_bot(struct rt_bot_internal *cand, const char *caller)
+{
+    if (!cand || cand->num_faces == 0) {
+	bu_log("%s: volumeToMesh produced no faces\n", caller);
+	if (cand) {
+	    rt_bot_internal_free(cand);
+	    BU_PUT(cand, struct rt_bot_internal);
+	}
+	return NULL;
+    }
+
+    /* Validate: the result must be manifold. */
+    if (cand->num_vertices > (size_t)std::numeric_limits<int>::max() ||
+	    cand->num_faces > (size_t)std::numeric_limits<int>::max() ||
+	    !bg_trimesh_manifold_accepted((int)cand->num_vertices,
+		(int)cand->num_faces, cand->vertices, cand->faces)) {
+	bu_log("%s: result is not manifold (unexpected)\n", caller);
+	rt_bot_internal_free(cand);
+	BU_PUT(cand, struct rt_bot_internal);
+	return NULL;
+    }
+
+    /* Certification does not determine which side of the surface is outward.
+     * Reuse the BoT orientation check before correcting the winding. */
+    const int inside_out = rt_bot_inside_out(cand);
+    if (inside_out < 0) {
+	bu_log("%s: could not determine result orientation\n", caller);
+	rt_bot_internal_free(cand);
+	BU_PUT(cand, struct rt_bot_internal);
+	return NULL;
+    }
+    if (inside_out > 0) {
+	bu_log("%s: result is inside-out; flipping winding order\n", caller);
+	rt_bot_flip(cand);
+    }
+
+    return cand;
+}
+
+
 /* -----------------------------------------------------------------------
  * bot_openvdb_repair
  *
@@ -252,41 +294,137 @@ rt_bot_openvdb_repair(struct rt_bot_internal *bot, double voxel_size)
 
     /* Full voxel resolution (adaptivity=0) preserves shape best for repair. */
     struct rt_bot_internal *cand = rt_bot_from_openvdb_sdf(grid, 0.0);
-    if (!cand || cand->num_faces == 0) {
-	bu_log("bot_openvdb_repair: volumeToMesh produced no faces\n");
-	if (cand) {
-	    rt_bot_internal_free(cand);
-	    BU_PUT(cand, struct rt_bot_internal);
+    return validate_openvdb_bot(cand, "bot_openvdb_repair");
+}
+
+
+/* -----------------------------------------------------------------------
+ * rt_bot_openvdb_plate_to_vol
+ *
+ * Convert a plate-mode BoT (RT_BOT_PLATE / RT_BOT_PLATE_NOCOS) to a closed
+ * manifold volumetric BoT via an OpenVDB unsigned-distance field dilated by
+ * half the plate thickness.  Used as a fallback when exact per-face Manifold
+ * boolean extrusion fails (e.g. self-intersections on tightly curved sheets).
+ * ---------------------------------------------------------------------- */
+struct rt_bot_internal *
+rt_bot_openvdb_plate_to_vol(struct rt_bot_internal *bot, double voxel_size)
+{
+    if (!bot || !bot->vertices || !bot->faces || !bot->thickness ||
+	    !bot->num_vertices || !bot->num_faces)
+	return NULL;
+
+    if (bot->mode != RT_BOT_PLATE && bot->mode != RT_BOT_PLATE_NOCOS)
+	return NULL;
+
+    for (size_t face = 0; face < bot->num_faces; face++) {
+	for (size_t corner = 0; corner < ELEMENTS_PER_POINT; corner++) {
+	    const int vertex = bot->faces[face * ELEMENTS_PER_POINT + corner];
+	    if (vertex < 0 || static_cast<size_t>(vertex) >= bot->num_vertices)
+		return NULL;
 	}
+    }
+
+    double min_half_t = std::numeric_limits<double>::max();
+    double max_half_t = 0.0;
+    double first_t = -1.0;
+    bool is_uniform = true;
+    for (size_t i = 0; i < bot->num_faces; i++) {
+	const double t = bot->thickness[i];
+	if (t <= VUNITIZE_TOL) {
+	    if (first_t > 0.0)
+		is_uniform = false;
+	    continue;
+	}
+	const double half_t = 0.5 * t;
+	if (first_t < 0.0) {
+	    first_t = t;
+	    if (i > 0)
+		is_uniform = false;
+	} else if (!NEAR_EQUAL(t, first_t, VUNITIZE_TOL)) {
+	    is_uniform = false;
+	}
+	if (half_t < min_half_t)
+	    min_half_t = half_t;
+	if (half_t > max_half_t)
+	    max_half_t = half_t;
+    }
+    if (max_half_t <= SMALL_FASTF)
+	return NULL;
+
+    point_t bbmin = VINIT_ZERO;
+    point_t bbmax = VINIT_ZERO;
+    if (bg_trimesh_aabb(&bbmin, &bbmax, bot->faces, bot->num_faces,
+	    reinterpret_cast<const point_t *>(bot->vertices), bot->num_vertices))
+	return NULL;
+    const double diag = DIST_PNT_PNT(bbmax, bbmin);
+    if (diag <= SMALL_FASTF)
+	return NULL;
+
+    if (voxel_size <= 0.0) {
+	const double area = bg_trimesh_area(bot->faces, bot->num_faces,
+	    reinterpret_cast<const point_t *>(bot->vertices), bot->num_vertices);
+	/* Aim for ~4 voxels across the thinnest plate wall, bounded by
+	 * diag/100 and a total narrow-band voxel budget (~2M voxels). */
+	double target_vs = std::min(min_half_t * 0.5, diag / 100.0);
+	if (target_vs <= SMALL_FASTF)
+	    target_vs = diag / 100.0;
+	if (area > SMALL_FASTF) {
+	    static const double MAX_BAND_VOXELS = 2000000.0;
+	    for (int iter = 0; iter < 8; iter++) {
+		const double band_depth = 2.0 * (max_half_t + 3.0 * target_vs);
+		const double est_voxels = (area * band_depth) /
+		    (target_vs * target_vs * target_vs);
+		if (est_voxels <= MAX_BAND_VOXELS)
+		    break;
+		target_vs *= std::cbrt(est_voxels / MAX_BAND_VOXELS);
+	    }
+	}
+	voxel_size = target_vs;
+    }
+    if (voxel_size <= SMALL_FASTF)
+	return NULL;
+
+    const float ext_band = static_cast<float>(std::ceil(max_half_t / voxel_size)) + 3.0f;
+    const float int_band = 3.0f;
+
+    openvdb::initialize();
+
+    openvdb::math::Transform::Ptr xform =
+	openvdb::math::Transform::createLinearTransform(voxel_size);
+    struct botDataAdapter bda(bot, *xform);
+
+    openvdb::Int32Grid poly_grid;
+    openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToVolume<openvdb::FloatGrid>(
+	bda, *xform, ext_band, int_band,
+	openvdb::tools::UNSIGNED_DISTANCE_FIELD,
+	is_uniform ? nullptr : &poly_grid);
+    if (!grid) {
+	bu_log("bot_openvdb_plate_to_vol: meshToVolume failed\n");
 	return NULL;
     }
 
-    /* Validate: the result must be manifold. */
-    if (cand->num_vertices > (size_t)std::numeric_limits<int>::max() ||
-	    cand->num_faces > (size_t)std::numeric_limits<int>::max() ||
-	    !bg_trimesh_manifold_accepted((int)cand->num_vertices,
-		(int)cand->num_faces, cand->vertices, cand->faces)) {
-	bu_log("bot_openvdb_repair: result is not manifold (unexpected)\n");
-	rt_bot_internal_free(cand);
-	BU_PUT(cand, struct rt_bot_internal);
-	return NULL;
+    struct rt_bot_internal *cand = NULL;
+    if (is_uniform) {
+	cand = rt_bot_from_openvdb_sdf(grid, 0.0, max_half_t);
+    } else {
+	/* Convert unsigned distance + closest-face index into a signed
+	 * distance field offset by each face's local half-thickness. */
+	const float bg_val = grid->background();
+	openvdb::Int32Grid::ConstAccessor poly_acc = poly_grid.getConstAccessor();
+	for (openvdb::FloatGrid::ValueOnIter iter = grid->beginValueOn(); iter; ++iter) {
+	    const int fidx = poly_acc.getValue(iter.getCoord());
+	    if (fidx < 0 || static_cast<size_t>(fidx) >= bot->num_faces ||
+		    bot->thickness[fidx] <= VUNITIZE_TOL) {
+		iter.setValue(bg_val);
+	    } else {
+		iter.setValue(iter.getValue() -
+		    static_cast<float>(0.5 * bot->thickness[fidx]));
+	    }
+	}
+	cand = rt_bot_from_openvdb_sdf(grid, 0.0, 0.0);
     }
 
-    /* Certification does not determine which side of the surface is outward.
-     * Reuse the BoT orientation check before correcting the winding. */
-    const int inside_out = rt_bot_inside_out(cand);
-    if (inside_out < 0) {
-	bu_log("bot_openvdb_repair: could not determine result orientation\n");
-	rt_bot_internal_free(cand);
-	BU_PUT(cand, struct rt_bot_internal);
-	return NULL;
-    }
-    if (inside_out > 0) {
-	bu_log("bot_openvdb_repair: result is inside-out; flipping winding order\n");
-	rt_bot_flip(cand);
-    }
-
-    return cand;
+    return validate_openvdb_bot(cand, "bot_openvdb_plate_to_vol");
 }
 
 
