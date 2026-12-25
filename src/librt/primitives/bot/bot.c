@@ -3839,6 +3839,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 		}
 		if (len <= 0) {
 		    bu_vls_printf(logstr, "Must provide at least one normal.");
+		    if (obj_array) bu_free((char *)obj_array, "obj_array");
 		    return BRLCAD_ERROR;
 		}
 		bot->num_normals = len;
@@ -3909,6 +3910,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 		}
 		if (len <= 0) {
 		    bu_vls_printf(logstr, "Must provide at least one vertex.");
+		    if (obj_array) bu_free((char *)obj_array, "obj_array");
 		    return BRLCAD_ERROR;
 		}
 		bot->num_vertices = len;
@@ -3939,6 +3941,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 		    }
 		    bot->vertices[i*3+2] = atof(v_str);
 		}
+		bu_free((char *)obj_array, "obj_array");
 	    } else {
 		li = atol(&argv[0][1]);
 		if (li < 0 || (size_t)li >= bot->num_vertices) {
@@ -3974,6 +3977,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 		}
 		if (len <= 0) {
 		    bu_vls_printf(logstr, "Must provide at least one face.");
+		    if (obj_array) bu_free((char *)obj_array, "obj_array");
 		    return BRLCAD_ERROR;
 		}
 		bot->num_faces = len;
@@ -4098,6 +4102,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 		}
 		if (len <= 0) {
 		    bu_vls_printf(logstr, "Must provide at least one thickness.");
+		    if (obj_array) bu_free((char *)obj_array, "obj_array");
 		    return BRLCAD_ERROR;
 		}
 		if ((size_t)len > bot->num_faces) {
@@ -4112,6 +4117,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 		for (i = 0; i < (size_t)len; i++) {
 		    bot->thickness[i] = atof(obj_array[i]);
 		}
+		bu_free((char *)obj_array, "obj_array");
 	    } else {
 		li = atol(&argv[0][1]);
 		if (li < 0 || (size_t)li >= bot->num_faces) {
