@@ -24,6 +24,8 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <set>
 #include <string>
@@ -407,10 +409,42 @@ gltf_read(struct gcv_context *context, const struct gcv_opts *UNUSED(gcv_options
 
 
 static int
-gltf_can_read(const char *UNUSED(data))
+gltf_can_read(const char *data)
 {
-    /* FIXME */
-    return 0;
+    FILE *fp;
+    unsigned char buf[4096];
+    size_t nread;
+    size_t i = 0;
+
+    if (!data)
+	return 0;
+
+    fp = fopen(data, "rb");
+    if (!fp)
+	return 0;
+
+    nread = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    if (nread < 4)
+	return 0;
+    buf[nread] = '\0';
+
+    /* Binary glTF files have a 12-byte header starting with "glTF". */
+    if (nread >= 12 && buf[0] == 'g' && buf[1] == 'l' &&
+	    buf[2] == 'T' && buf[3] == 'F')
+	return 1;
+
+    /* JSON glTF starts with '{' after an optional BOM and whitespace, and
+     * includes the required asset object. */
+    if (nread >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF)
+	i = 3;
+    while (i < nread && (buf[i] == ' ' || buf[i] == '\t' ||
+	    buf[i] == '\n' || buf[i] == '\r'))
+	i++;
+    if (i >= nread || buf[i] != '{')
+	return 0;
+
+    return strstr(reinterpret_cast<char *>(buf + i), "\"asset\"") ? 1 : 0;
 }
 
 extern "C"
@@ -420,7 +454,14 @@ extern "C"
 	NULL, NULL, gltf_read
     };
 
-    static const struct gcv_filter * const filters[] = { &gcv_conv_gltf_read, NULL, NULL };
+    static const struct gcv_filter gcv_conv_gltf_read_auto = {
+	"GLTF Reader (auto)", GCV_FILTER_READ, BU_MIME_MODEL_AUTO, gltf_can_read,
+	NULL, NULL, gltf_read
+    };
+
+    static const struct gcv_filter * const filters[] = {
+	&gcv_conv_gltf_read, &gcv_conv_gltf_read_auto, NULL
+    };
 
     const struct gcv_plugin gcv_plugin_info_s = { filters };
 
