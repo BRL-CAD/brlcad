@@ -26,6 +26,7 @@ set(
   cdt/tri_isect.cpp
   debug_plot.cpp
   edit.cpp
+  edit_cv.cpp
   intersect.cpp
   quality.cpp
   tools/tools.cpp

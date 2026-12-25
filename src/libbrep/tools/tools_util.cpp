@@ -227,6 +227,16 @@ ON_Plane_Plot(FILE *pf, ON_Plane &plane)
     pdv_3cont(pf, tip);
 }
 
+extern int brep_translate_scv_manifold(
+        ON_Brep *brep,
+        int surface_index,
+        int i,
+        int j,
+        fastf_t dx,
+        fastf_t dy,
+        fastf_t dz,
+        int continuity);
+
 int
 brep_translate_scv(
         ON_Brep *brep,
@@ -235,45 +245,14 @@ brep_translate_scv(
         int j,
         fastf_t dx,
         fastf_t dy,
-        fastf_t dz)
+        fastf_t dz,
+        int continuity)
 {
-    ON_NurbsSurface *nurbsSurface = NULL;
-    if (surface_index < 0 || surface_index >= brep->m_S.Count()) {
+    if (!brep || surface_index < 0 || surface_index >= brep->m_S.Count()) {
         bu_log("brep_translate_scv: invalid surface index %d\n", surface_index);
         return -1;
     }
-
-    ON_Surface *surface = brep->m_S[surface_index];
-    if (surface) {
-        nurbsSurface = dynamic_cast<ON_NurbsSurface *>(surface);
-    } else {
-        return -1;
-    }
-
-    if (!nurbsSurface)
-        return -2;
-
-    ON_3dPoint point;
-    if (!nurbsSurface->GetCV(i, j, point))
-        return -3;
-
-    point.x += dx;
-    point.y += dy;
-    point.z += dz;
-
-    bool updated;
-    if (nurbsSurface->IsRational()) {
-        const double weight = nurbsSurface->Weight(i, j);
-        updated = nurbsSurface->SetCV(i, j,
-            ON_4dPoint(point.x * weight, point.y * weight,
-                point.z * weight, weight));
-    } else {
-        updated = nurbsSurface->SetCV(i, j, point);
-    }
-    if (!updated)
-        return -3;
-
-    return 0;
+    return brep_translate_scv_manifold(brep, surface_index, i, j, dx, dy, dz, continuity);
 }
 
 const char *

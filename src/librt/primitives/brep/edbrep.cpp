@@ -234,6 +234,16 @@ ecmd_brep_srf_select(struct rt_edit *s)
  * e_inpara     = 3
  */
 static int
+brep_edit_continuity(struct rt_edit *s)
+{
+    const char *cont_opt = rt_edit_get_opt(s, "continuity");
+    if (cont_opt && (bu_strcasecmp(cont_opt, "g1") == 0 ||
+		bu_strcasecmp(cont_opt, "smooth") == 0))
+	return BREP_SCV_CONTINUITY_G1;
+    return BREP_SCV_CONTINUITY_G0;
+}
+
+static int
 ecmd_brep_srf_cv_move(struct rt_edit *s)
 {
     struct rt_brep_internal *bip = (struct rt_brep_internal *)s->es_int.idb_ptr;
@@ -266,7 +276,7 @@ ecmd_brep_srf_cv_move(struct rt_edit *s)
     ON_Brep *brep = bip->brep;
     int surface_index = face->m_si;
     int ret = brep_translate_scv(brep, surface_index, b->srf_cv_i, b->srf_cv_j,
-	    dx, dy, dz);
+	    dx, dy, dz, brep_edit_continuity(s));
     if (ret < 0) {
 	bu_vls_printf(s->log_str,
 		"ECMD_BREP_SRF_CV_MOVE: brep_translate_scv failed\n");
@@ -335,7 +345,7 @@ ecmd_brep_srf_cv_set(struct rt_edit *s)
     fastf_t dz = new_z - cv.z;
 
     int ret = brep_translate_scv(brep, surface_index, b->srf_cv_i, b->srf_cv_j,
-	    dx, dy, dz);
+	    dx, dy, dz, brep_edit_continuity(s));
     if (ret < 0) {
 	bu_vls_printf(s->log_str,
 		"ECMD_BREP_SRF_CV_SET: brep_translate_scv failed\n");
@@ -548,13 +558,22 @@ static const struct rt_edit_cmd_desc brep_cmds[] = {
     }
 };
 
+static const struct rt_edit_opt_desc brep_opts[] = {
+    {
+	"continuity",
+	"Seam Continuity",
+	"Cross-seam continuity mode for CV edits (g0 for local C0 stitching, g1 for bilateral smooth G1 across smooth seams)",
+	RT_EDIT_PARAM_STRING
+    }
+};
+
 static const struct rt_edit_prim_desc brep_prim_desc = {
     "brep",         /* prim_type  */
     "BREP",         /* prim_label */
     3,              /* ncmd       */
     brep_cmds       /* cmds       */,
-    0,                    /* nopt         */
-    NULL,                 /* opts         */
+    1,                    /* nopt         */
+    brep_opts,            /* opts         */
     RT_EDIT_CONTROL_CUSTOM,
     NULL,
     NULL,

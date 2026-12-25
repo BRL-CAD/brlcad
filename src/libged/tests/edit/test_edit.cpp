@@ -5054,6 +5054,82 @@ test_brep_repair_extended(struct ged *gedp)
     }
 }
 
+static void
+test_brep_manifold_cv_move(struct ged *gedp)
+{
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(0, 0, 0), ON_3dPoint(10, 0, 0), ON_3dPoint(10, 10, 0), ON_3dPoint(0, 10, 0),
+	ON_3dPoint(0, 0, 10), ON_3dPoint(10, 0, 10), ON_3dPoint(10, 10, 10), ON_3dPoint(0, 10, 10)
+    };
+
+    /* Helper: convert all faces of a box to cubic NURBS with interior knots so
+     * faces have both interior and boundary-adjacent CVs. */
+    auto make_nurbs_box = [&]() {
+	std::unique_ptr<ON_Brep> b(ON_BrepBox(corners));
+	check_brep_repair(b && b->IsValid(), "Invalid box fixture for manifold CV move");
+	for (int fi = 0; fi < b->m_F.Count(); ++fi) {
+	    std::unique_ptr<ON_NurbsSurface> ns(new ON_NurbsSurface);
+	    check_brep_repair(b->m_F[fi].SurfaceOf()->GetNurbForm(*ns) != 0, "GetNurbForm failed");
+	    ns->IncreaseDegree(0, 2);
+	    ns->IncreaseDegree(1, 2);
+	    ns->InsertKnot(0, ns->Domain(0).Mid(), 1);
+	    ns->InsertKnot(1, ns->Domain(1).Mid(), 1);
+	    const int si = b->AddSurface(ns.release());
+	    b->m_F[fi].m_si = si;
+	    b->m_F[fi].SetProxySurface(b->m_S[si]);
+	}
+	b->CullUnusedSurfaces();
+	check_brep_repair(b->IsValid() && b->IsSolid(), "NURBS box fixture invalid");
+	return b;
+    };
+
+    /* 1. Boundary-adjacent CV move on an analytic planar-neighbor NURBS box */
+    {
+	const char *name = "cv_move_analytic.s";
+	auto b = make_nurbs_box();
+	const int si = b->m_F[0].m_si;
+	const ON_NurbsSurface *ns0 = dynamic_cast<const ON_NurbsSurface *>(b->m_S[si]);
+	check_brep_repair(ns0 != nullptr, "Face 0 is not NURBS");
+	ON_3dPoint before;
+	ns0->GetCV(0, 2, before);
+	check_brep_repair(brep_translate_scv(b.get(), si, 0, 2, 0.0, 0.0, 1.0) == 0,
+	    "Manifold CV move failed on analytic-neighbor box");
+	check_brep_repair(b->IsValid() && b->IsSolid(),
+	    "Analytic-neighbor CV move broke manifold solid validity");
+	const ON_NurbsSurface *ns_after =
+	    dynamic_cast<const ON_NurbsSurface *>(b->m_F[0].SurfaceOf());
+	ON_3dPoint after;
+	check_brep_repair(ns_after && ns_after->GetCV(0, 2, after), "Could not read moved CV");
+	check_brep_repair(NEAR_EQUAL(after.z, before.z + 1.0, BN_TOL_DIST),
+	    "Moved CV did not reach target Z");
+	store_repair_brep(gedp, name, std::move(b));
+    }
+
+    /* 2. Boundary-adjacent CV move against a curved non-analytic neighbor
+     *    (forces Coupled Multi-Surface Deformation + auto-knot refinement). */
+    {
+	const char *name = "cv_move_curved.s";
+	auto b = make_nurbs_box();
+	/* Bow the interior of face 1 so it is genuinely non-planar/non-analytic. */
+	ON_NurbsSurface *ns1 = dynamic_cast<ON_NurbsSurface *>(b->m_S[b->m_F[1].m_si]);
+	check_brep_repair(ns1 != nullptr, "Face 1 is not NURBS");
+	ON_3dPoint mid_cv;
+	ns1->GetCV(2, 2, mid_cv);
+	mid_cv.x += 0.8;
+	mid_cv.y -= 0.8;
+	mid_cv.z += 0.4;
+	ns1->SetCV(2, 2, mid_cv);
+	check_brep_repair(b->IsValid() && b->IsSolid(), "Curved-neighbor fixture invalid");
+
+	const int si0 = b->m_F[0].m_si;
+	check_brep_repair(brep_translate_scv(b.get(), si0, 1, 0, 0.0, 0.0, 0.5) == 0,
+	    "Manifold CV move failed on curved-neighbor solid");
+	check_brep_repair(b->IsValid() && b->IsSolid(),
+	    "Curved-neighbor CV move broke manifold solid validity");
+	store_repair_brep(gedp, name, std::move(b));
+    }
+}
+
 static int
 test_brep_edge_repair()
 {
@@ -5064,6 +5140,7 @@ test_brep_edge_repair()
     test_brep_repair_box(gedp);
     test_brep_repair_cylinder(gedp);
     test_brep_repair_extended(gedp);
+    test_brep_manifold_cv_move(gedp);
     ged_close(gedp);
     check_brep_repair(bu_file_delete(bu_vls_cstr(&path)), "Could not remove test database");
     bu_vls_free(&path);

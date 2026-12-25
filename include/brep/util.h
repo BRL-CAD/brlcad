@@ -348,6 +348,9 @@ public:
     }
 };
 
+#define BREP_SCV_CONTINUITY_G0 0
+#define BREP_SCV_CONTINUITY_G1 1
+
 // Moved from librt - placed here until a better location is found
 BREP_EXPORT int
 brep_translate_scv(
@@ -357,7 +360,8 @@ brep_translate_scv(
         int j,
         fastf_t dx,
         fastf_t dy,
-        fastf_t dz);
+        fastf_t dz,
+        int continuity = BREP_SCV_CONTINUITY_G0);
 
 } /* extern C++ */
 
