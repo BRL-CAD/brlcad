@@ -43,6 +43,8 @@ class tess_opts {
     public:
 	method_options_t method_opts;
 	nmg_opts nmg_options;
+	mdc_opts mdc_mesh_options;
+	vdb_opts vdb_options;
 	mdc_opts mdc_options;
 	spsr_opts spsr_options;
 
@@ -63,7 +65,16 @@ _brep_csg_tessellate(struct rt_bot_internal **obot, struct ged *gedp,
 	struct directory *dp, tess_opts *s);
 
 extern int
-_nmg_tessellate(struct rt_bot_internal **nbot, struct rt_db_internal *intern, tess_opts *s);
+_nmg_tessellate_raw(struct rt_bot_internal **nbot, struct rt_db_internal *intern, tess_opts *s);
+
+extern int
+_nmg_tessellate(struct rt_bot_internal **nbot, struct rt_bot_internal **raw_soup,
+	struct rt_db_internal *intern, tess_opts *s);
+
+extern int
+mdc_soup_mesh(struct rt_bot_internal **output, struct db_i *dbip,
+	const char *object, tess_opts *settings,
+	const struct rt_bot_internal *fallback_soup);
 
 extern int
 mdc_mesh(struct rt_bot_internal **output, struct db_i *dbip,

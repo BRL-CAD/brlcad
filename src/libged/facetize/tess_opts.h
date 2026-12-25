@@ -67,7 +67,7 @@ class method_options_t {
 inline const std::vector<std::string> &
 tess_default_methods()
 {
-    static const std::vector<std::string> methods = {"NMG", "MDC", "SPSR"};
+    static const std::vector<std::string> methods = {"NMG", "MDC_MESH", "VDB", "MDC", "SPSR"};
     return methods;
 }
 
@@ -111,6 +111,7 @@ class nmg_opts : public method_opts {
 	std::string print_options_help() override;
 	int set_var(const std::string &key, const std::string &val) override;
 	void sync(method_options_t &mopts) override;
+	void sync_method(method_options_t &mopts, const std::string &method_name);
 
 	struct bn_tol tol = BN_TOL_INIT_TOL;
 	struct bg_tess_tol ttol = BG_TESS_TOL_INIT_TOL;
@@ -125,6 +126,7 @@ class mdc_opts : public method_opts {
 	std::string print_options_help() override;
 	int set_var(const std::string &key, const std::string &val) override;
 	void sync(method_options_t &mopts) override;
+	void sync_method(method_options_t &mopts, const std::string &method_name);
 
 	fastf_t feature_size = 0.0;
 	long max_rays = ANALYZE_MDC_DEFAULT_MAX_RAYS;
@@ -143,6 +145,7 @@ class spsr_opts : public sample_opts {
 	std::string print_options_help() override;
 	int set_var(const std::string &key, const std::string &val) override;
 	void sync(method_options_t &mopts) override;
+	void sync_method(method_options_t &mopts, const std::string &method_name);
 	void sync(sample_opts &sopts);
 
 	struct bg_3d_spsr_opts s_opts = BG_3D_SPSR_OPTS_DEFAULT;
@@ -151,6 +154,22 @@ class spsr_opts : public sample_opts {
 };
 
 
+class vdb_opts : public method_opts {
+    public:
+	std::string about_method() override;
+	std::string print_options_help() override;
+	int set_var(const std::string &key, const std::string &val) override;
+	void sync(method_options_t &mopts) override;
+	void sync_method(method_options_t &mopts, const std::string &method_name);
+
+	fastf_t voxel_size = 0.0;
+	fastf_t decimate_feature_size = 0.0;
+	fastf_t max_bbox_delta = 0.05;
+	fastf_t min_area_ratio = 0.5;
+	int decimate = 1;
+	int max_time = 30;
+};
+
 #if defined(TESS_OPTS_IMPLEMENTATION)
 
 #include "bu/opt.h"
@@ -158,10 +177,13 @@ class spsr_opts : public sample_opts {
 method_options_t::method_options_t()
 {
     nmg_opts n;
+    vdb_opts vdb;
     mdc_opts mdc;
     spsr_opts s;
 
     max_time[std::string("NMG")] = n.max_time;
+    max_time[std::string("MDC_MESH")] = 10;
+    max_time[std::string("VDB")] = vdb.max_time;
     max_time[std::string("MDC")] = mdc.max_time;
     max_time[std::string("SPSR")] = s.max_time;
     plate_max_time = n.plate_max_time;
@@ -458,10 +480,10 @@ mdc_opts::set_var(const std::string &key, const std::string &val)
 }
 
 void
-mdc_opts::sync(method_options_t &options)
+mdc_opts::sync_method(method_options_t &options, const std::string &method_name)
 {
     invalid_option.clear();
-    auto method = options.options_map.find("MDC");
+    auto method = options.options_map.find(method_name);
     if (method == options.options_map.end())
 	return;
 
@@ -471,6 +493,12 @@ mdc_opts::sync(method_options_t &options)
 	    return;
 	}
     }
+}
+
+void
+mdc_opts::sync(method_options_t &options)
+{
+    sync_method(options, "MDC");
 }
 
 std::string
@@ -670,6 +698,94 @@ void
 spsr_opts::sync(sample_opts &opts)
 {
     sample_opts::sync(opts);
+}
+
+std::string
+vdb_opts::about_method()
+{
+    return std::string(
+	"VDB - Fast per-face B-Rep CDT followed by OpenVDB signed-distance "
+	"level-set reconstruction.  Produces a closed manifold approximation "
+	"for non-manifold B-Reps that cannot be converted directly by NMG/CDT.");
+}
+
+std::string
+vdb_opts::print_options_help()
+{
+    std::string help;
+    help.append("OpenVDB triangle-soup fallback (VDB) options:\n");
+    help.append("  voxel_size=#            : Override SDF voxel size in mm (default: 0, auto-sized with finer retry)\n");
+    help.append("  decimate=0|1            : Decimate reconstructed mesh within voxel tolerance (default: 1)\n");
+    help.append("  decimate_feature_size=# : Override GCT decimation feature size in mm (default: 0, matches voxel_size)\n");
+    help.append("  max_bbox_delta=#        : Max allowed bbox shift fraction of diagonal in auto mode (default: 0.05)\n");
+    help.append("  min_area_ratio=#        : Min allowed output/input surface area ratio in auto mode (default: 0.5)\n");
+    help.append("  max_time=#              : Maximum time in seconds for OpenVDB reconstruction (default: 30)\n");
+    return help;
+}
+
+int
+vdb_opts::set_var(const std::string &key, const std::string &val)
+{
+    const char *value[1] = {val.c_str()};
+    if (key == "voxel_size") {
+	fastf_t parsed = 0.0;
+	if ((!val.empty() && bu_opt_fastf_t(NULL, 1, value, &parsed) < 0) ||
+		parsed < 0.0)
+	    return BRLCAD_ERROR;
+	voxel_size = parsed;
+	return BRLCAD_OK;
+    }
+    if (key == "decimate") {
+	int parsed = 1;
+	if ((!val.empty() && bu_opt_int(NULL, 1, value, &parsed) < 0) ||
+		(parsed != 0 && parsed != 1))
+	    return BRLCAD_ERROR;
+	decimate = parsed;
+	return BRLCAD_OK;
+    }
+    if (key == "decimate_feature_size") {
+	fastf_t parsed = 0.0;
+	if ((!val.empty() && bu_opt_fastf_t(NULL, 1, value, &parsed) < 0) ||
+		parsed < 0.0)
+	    return BRLCAD_ERROR;
+	decimate_feature_size = parsed;
+	return BRLCAD_OK;
+    }
+    if (key == "max_bbox_delta") {
+	fastf_t parsed = 0.05;
+	if ((!val.empty() && bu_opt_fastf_t(NULL, 1, value, &parsed) < 0) ||
+		parsed <= 0.0)
+	    return BRLCAD_ERROR;
+	max_bbox_delta = parsed;
+	return BRLCAD_OK;
+    }
+    if (key == "min_area_ratio") {
+	fastf_t parsed = 0.5;
+	if ((!val.empty() && bu_opt_fastf_t(NULL, 1, value, &parsed) < 0) ||
+		parsed < 0.0 || parsed > 1.0)
+	    return BRLCAD_ERROR;
+	min_area_ratio = parsed;
+	return BRLCAD_OK;
+    }
+    if (key == "max_time") {
+	int parsed = 30;
+	if ((!val.empty() && bu_opt_int(NULL, 1, value, &parsed) < 0) ||
+		parsed < 0)
+	    return BRLCAD_ERROR;
+	max_time = parsed;
+	return BRLCAD_OK;
+    }
+    return BRLCAD_ERROR;
+}
+
+void
+vdb_opts::sync(method_options_t &o)
+{
+    auto o_it = o.options_map.find(std::string("VDB"));
+    if (o_it == o.options_map.end())
+	return;
+    for (const auto &entry : o_it->second)
+	set_var(entry.first, entry.second);
 }
 
 

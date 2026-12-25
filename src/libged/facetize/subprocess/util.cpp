@@ -46,8 +46,8 @@ _tess_facetize_decimate(struct rt_bot_internal *bot, fastf_t feature_size)
 
     BU_ALLOC(nbot, struct rt_bot_internal);
     nbot->magic = RT_BOT_INTERNAL_MAGIC;
-    nbot->mode = RT_BOT_SOLID;
-    nbot->orientation = RT_BOT_UNORIENTED;
+    nbot->mode = bot->mode;
+    nbot->orientation = bot->orientation;
     nbot->thickness = (fastf_t *)NULL;
     nbot->face_mode = (struct bu_bitv *)NULL;
     nbot->num_faces = bot->num_faces;

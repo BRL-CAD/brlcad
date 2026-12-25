@@ -1677,7 +1677,8 @@ _ged_facetize_leaves_tri(struct _ged_facetize_state *s, struct db_i *dbip, struc
 	return BRLCAD_ERROR;
     }
 
-    if (!method_flags.size() && avail_methods.size()) {
+    const bool using_default_methods = method_flags.empty();
+    if (using_default_methods && avail_methods.size()) {
 	for (const std::string &method : tess_default_methods())
 	    if (std::find(avail_methods.begin(), avail_methods.end(), method) !=
 		    avail_methods.end())
@@ -1695,27 +1696,74 @@ _ged_facetize_leaves_tri(struct _ged_facetize_state *s, struct db_i *dbip, struc
 	pq.pop();
     }
 
-    std::vector<struct directory *> bad_dps;
-    while (!dps.empty() && !method_flags.empty()) {
-	std::string method = method_flags.front();
-	method_flags.pop();
-	FacetizePrimitiveSettings settings;
-	settings.methods.push_back(method);
-	std::string method_options = mo->method_optstr(method, dbip);
-	if (!method_options.empty())
-	    settings.method_options.push_back(method_options);
-	settings.cache_directory = lcache;
-	settings.point_limit = s->max_pnts;
+    auto run_method_chain = [&](std::vector<struct directory *> &batch,
+	    const std::vector<std::string> &chain) {
+	std::vector<struct directory *> batch_bad;
+	for (const std::string &method : chain) {
+	    if (batch.empty())
+		break;
+	    if (std::find(avail_methods.begin(), avail_methods.end(), method) ==
+		    avail_methods.end())
+		continue;
+	    FacetizePrimitiveSettings settings;
+	    settings.methods.push_back(method);
+	    std::string m = method;
+	    std::string method_options = mo->method_optstr(m, dbip);
+	    if (!method_options.empty())
+		settings.method_options.push_back(method_options);
+	    settings.cache_directory = lcache;
+	    settings.point_limit = s->max_pnts;
 
-	int error_count = tess_run_inputs(s, bad_dps, dps, tess_exec,
-		bu_vls_cstr(s->wfile), settings, mo->max_time[method],
-		TESS_WORK_ORIGINAL_PRIMITIVE);
-	if (!error_count) {
-	    dps.clear();
-	    break;
+	    batch_bad.clear();
+	    int error_count = tess_run_inputs(s, batch_bad, batch, tess_exec,
+		    bu_vls_cstr(s->wfile), settings, mo->max_time[method],
+		    TESS_WORK_ORIGINAL_PRIMITIVE);
+	    if (!error_count) {
+		batch.clear();
+		break;
+	    }
+	    batch.swap(batch_bad);
 	}
-	dps = bad_dps;
-	bad_dps.clear();
+    };
+
+    std::vector<struct directory *> bad_dps;
+    if (using_default_methods) {
+	/* Run exact NMG/REPAIR on all primitives first, then route remaining
+	 * failures by primitive class: analytic implicits prefer ray-driven
+	 * MDC against exact ft_shot ahead of soup approximations, while
+	 * mesh/B-Rep primitives prefer fast MDC_MESH -> VDB ahead of ray MDC. */
+	run_method_chain(dps, {"NMG"});
+	if (!dps.empty()) {
+	    std::vector<struct directory *> mesh_dps;
+	    std::vector<struct directory *> analytic_dps;
+	    for (struct directory *dp : dps) {
+		switch (dp->d_minor_type) {
+		    case ID_BREP:
+		    case ID_BOT:
+		    case ID_NMG:
+		    case ID_POLY:
+		    case ID_ARS:
+		    case ID_PNTS:
+			mesh_dps.push_back(dp);
+			break;
+		    default:
+			analytic_dps.push_back(dp);
+			break;
+		}
+	    }
+	    run_method_chain(mesh_dps, {"MDC_MESH", "VDB", "MDC", "SPSR"});
+	    run_method_chain(analytic_dps, {"MDC", "MDC_MESH", "VDB", "SPSR"});
+	    dps.clear();
+	    dps.insert(dps.end(), mesh_dps.begin(), mesh_dps.end());
+	    dps.insert(dps.end(), analytic_dps.begin(), analytic_dps.end());
+	}
+    } else {
+	std::vector<std::string> user_chain;
+	while (!method_flags.empty()) {
+	    user_chain.push_back(method_flags.front());
+	    method_flags.pop();
+	}
+	run_method_chain(dps, user_chain);
     }
     for (struct directory *failed_dp : dps)
 	failed_dps.push_back(failed_dp->d_namep);

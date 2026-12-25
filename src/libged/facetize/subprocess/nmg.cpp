@@ -36,7 +36,7 @@
 #include "./tessellate.h"
 
 int
-_nmg_tessellate(struct rt_bot_internal **nbot, struct rt_db_internal *intern, tess_opts *s)
+_nmg_tessellate_raw(struct rt_bot_internal **nbot, struct rt_db_internal *intern, tess_opts *s)
 {
     int status = -1;
     volatile int ret = BRLCAD_ERROR;
@@ -45,15 +45,6 @@ _nmg_tessellate(struct rt_bot_internal **nbot, struct rt_db_internal *intern, te
     if (!nbot || !intern || !intern->idb_meth || !s ||
 	    !intern->idb_meth->ft_tessellate)
 	return BRLCAD_ERROR;
-
-    // TODO - get the nmg debug option from nmg_options and set it
-#if 0
-    if (bu_vls_strlen(&nmg_debug_str)) {
-	long l = std::stol(bu_vls_cstr(&nmg_debug_str), nullptr, 16);
-	nmg_debug |= l;
-    }
-#endif
-
 
     (*nbot) = NULL;
 
@@ -92,19 +83,37 @@ _nmg_tessellate(struct rt_bot_internal **nbot, struct rt_db_internal *intern, te
 	goto nmg_tessellate_cleanup;
     }
 
-    if (!bot_is_manifold(*nbot)) {
-	bu_log("We got an NMG mesh, but it's no good for a Manifold(!?)\n");
-	_tess_facetize_free_bot(*nbot);
-	(*nbot) = NULL;
-	goto nmg_tessellate_cleanup;
-    }
-
     ret = BRLCAD_OK;
 
 nmg_tessellate_cleanup:
     if (m && m->magic == NMG_MODEL_MAGIC)
 	nmg_km(m);
     return ret;
+}
+
+int
+_nmg_tessellate(struct rt_bot_internal **nbot, struct rt_bot_internal **raw_soup,
+	struct rt_db_internal *intern, tess_opts *s)
+{
+    if (raw_soup)
+	*raw_soup = NULL;
+
+    int ret = _nmg_tessellate_raw(nbot, intern, s);
+    if (ret != BRLCAD_OK || !(*nbot))
+	return ret;
+
+    if (!bot_is_manifold(*nbot)) {
+	bu_log("We got an NMG mesh, but it's no good for a Manifold(!?)\n");
+	if (raw_soup) {
+	    *raw_soup = *nbot;
+	} else {
+	    _tess_facetize_free_bot(*nbot);
+	}
+	*nbot = NULL;
+	return BRLCAD_ERROR;
+    }
+
+    return BRLCAD_OK;
 }
 
 // Local Variables:
