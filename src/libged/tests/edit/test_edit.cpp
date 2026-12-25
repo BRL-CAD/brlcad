@@ -4896,6 +4896,165 @@ test_brep_repair_cylinder(struct ged *gedp)
     }
 }
 static int
+run_brep_repair_cmd(struct ged *gedp, const char *name, const char *subcmd,
+	const char *arg1 = nullptr, const char *arg2 = nullptr)
+{
+    const char *argv[] = {"brep", name, "repair", subcmd, arg1, arg2};
+    int argc = 4;
+    if (arg1)
+	argc = arg2 ? 6 : 5;
+    return ged_exec(gedp, argc, argv);
+}
+
+static void
+test_brep_repair_extended(struct ged *gedp)
+{
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0), ON_3dPoint(1, 1, 0), ON_3dPoint(0, 1, 0),
+	ON_3dPoint(0, 0, 1), ON_3dPoint(1, 0, 1), ON_3dPoint(1, 1, 1), ON_3dPoint(0, 1, 1)
+    };
+
+    /* 1. LOOPS: misoriented / misclassified outer loop */
+    {
+	const char *name = "repair_loops.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	check_brep_repair(box && box->IsValid(), "Invalid box fixture for LOOPS");
+	ON_BrepLoop &lp = box->m_L[box->m_F[0].m_li[0]];
+	box->FlipLoop(lp);
+	lp.m_type = ON_BrepLoop::inner;
+	check_brep_repair(!box->IsValid(), "Flipped loop should make box invalid");
+	store_repair_brep(gedp, name, std::move(box));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "LOOPS", "0") == BRLCAD_OK,
+	    "LOOPS repair failed", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	check_brep_repair(fixed->IsValid() && fixed->IsSolid(),
+	    "LOOPS repair did not restore valid solid box");
+    }
+
+    /* 2. PC: drifted 2D trim pcurve rebuilt via pullback */
+    {
+	const char *name = "repair_pc.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	check_brep_repair(box && box->IsValid(), "Invalid box fixture for PC");
+	const int ti = box->m_E[0].m_ti[0];
+	ON_BrepTrim &tr = box->m_T[ti];
+	ON_BezierCurve bad_uv(2, false, 3);
+	bad_uv.SetCV(0, tr.PointAtStart());
+	bad_uv.SetCV(1, tr.PointAt(tr.Domain().Mid()) + ON_3dVector(0.2, 0.2, 0.0));
+	bad_uv.SetCV(2, tr.PointAtEnd());
+	check_brep_repair(tr.ChangeTrimCurve(box->AddTrimCurve(new ON_NurbsCurve(bad_uv))),
+	    "Could not corrupt 2D trim for PC test");
+	store_repair_brep(gedp, name, std::move(box));
+	const std::string tstr = std::to_string(ti);
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "PC", tstr.c_str()) == BRLCAD_OK,
+	    "PC repair failed", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	check_brep_repair(fixed->IsValid() && fixed->IsSolid(),
+	    "PC repair did not restore valid solid box");
+    }
+
+    /* 3. SNAP: localized NURBS boundary CV fit closes a surface seam gap */
+    {
+	const char *name = "repair_snap.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	check_brep_repair(box && box->IsValid(), "Invalid box fixture for SNAP");
+	ON_BrepEdge &e0 = box->m_E[0];
+	const int fi0 = box->m_T[e0.m_ti[0]].FaceIndexOf();
+	ON_BrepFace &f0 = box->m_F[fi0];
+	std::unique_ptr<ON_NurbsSurface> ns0(new ON_NurbsSurface);
+	check_brep_repair(f0.SurfaceOf()->GetNurbForm(*ns0) != 0, "Could not get NURB form for SNAP");
+	for (int i = 0; i < ns0->CVCount(0); ++i) {
+	    for (int j = 0; j < ns0->CVCount(1); ++j) {
+		ON_3dPoint pt;
+		ns0->GetCV(i, j, pt);
+		pt.z += 0.05;
+		ns0->SetCV(i, j, pt);
+	    }
+	}
+	f0.m_si = box->AddSurface(ns0.release());
+	f0.SetProxySurface(box->m_S[f0.m_si]);
+	store_repair_brep(gedp, name, std::move(box));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "SNAP", "0") == BRLCAD_OK,
+	    "SNAP repair failed", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	const ON_BrepTrim &ft0 = fixed->m_T[fixed->m_E[0].m_ti[0]];
+	const ON_BrepTrim &ft1 = fixed->m_T[fixed->m_E[0].m_ti[1]];
+	const ON_3dPoint uv0 = ft0.PointAt(ft0.Domain().Mid());
+	const ON_3dPoint uv1 = ft1.PointAt(ft1.Domain().Mid());
+	const ON_3dPoint p0 = ft0.SurfaceOf()->PointAt(uv0.x, uv0.y);
+	const ON_3dPoint p1 = ft1.SurfaceOf()->PointAt(uv1.x, uv1.y);
+	check_brep_repair(p0.DistanceTo(p1) < 1.0e-3,
+	    "SNAP repair did not close surface seam gap");
+    }
+
+    /* 4. PATCH: Coons patch replaces a corrupted 4-edge face surface */
+    {
+	const char *name = "repair_patch.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	check_brep_repair(box && box->IsValid(), "Invalid box fixture for PATCH");
+	const ON_3dPoint orig_mid = box->m_F[0].SurfaceOf()->PointAt(
+	    box->m_F[0].SurfaceOf()->Domain(0).Mid(),
+	    box->m_F[0].SurfaceOf()->Domain(1).Mid());
+	std::unique_ptr<ON_NurbsSurface> bad_s(new ON_NurbsSurface);
+	check_brep_repair(box->m_F[0].SurfaceOf()->GetNurbForm(*bad_s) != 0, "Could not get NURB form for PATCH");
+	for (int i = 0; i < bad_s->CVCount(0); ++i) {
+	    for (int j = 0; j < bad_s->CVCount(1); ++j) {
+		ON_3dPoint pt;
+		bad_s->GetCV(i, j, pt);
+		pt.z += 0.5;
+		bad_s->SetCV(i, j, pt);
+	    }
+	}
+	box->m_F[0].m_si = box->AddSurface(bad_s.release());
+	box->m_F[0].SetProxySurface(box->m_S[box->m_F[0].m_si]);
+	store_repair_brep(gedp, name, std::move(box));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "PATCH", "0") == BRLCAD_OK,
+	    "PATCH repair failed", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	const ON_Surface *fs = fixed->m_F[0].SurfaceOf();
+	const ON_3dPoint new_mid = fs->PointAt(fs->Domain(0).Mid(), fs->Domain(1).Mid());
+	check_brep_repair(new_mid.DistanceTo(orig_mid) < 1.0e-2,
+	    "PATCH replacement surface drifted from boundary plane");
+    }
+
+    /* 5. FILL: ruled fill face across two naked boundary edges */
+    {
+	const char *name = "repair_fill.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	check_brep_repair(box && box->IsValid(), "Invalid box fixture for FILL");
+	box->DeleteFace(box->m_F[0], true);
+	box->Compact();
+	std::vector<int> naked;
+	for (int i = 0; i < box->m_E.Count(); ++i) {
+	    if (box->m_E[i].m_ti.Count() == 1)
+		naked.push_back(i);
+	}
+	check_brep_repair(naked.size() == 4, "Expected 4 naked edges after deleting 1 box face");
+	/* Pick two opposite naked edges (no shared vertex). */
+	int eA = naked[0], eB = -1;
+	for (size_t i = 1; i < naked.size(); ++i) {
+	    const ON_BrepEdge &a = box->m_E[eA];
+	    const ON_BrepEdge &b = box->m_E[naked[i]];
+	    if (a.m_vi[0] != b.m_vi[0] && a.m_vi[0] != b.m_vi[1] &&
+		    a.m_vi[1] != b.m_vi[0] && a.m_vi[1] != b.m_vi[1]) {
+		eB = naked[i];
+		break;
+	    }
+	}
+	check_brep_repair(eB >= 0, "Could not find opposite naked edges for FILL");
+	const int prev_faces = box->m_F.Count();
+	store_repair_brep(gedp, name, std::move(box));
+	const std::string sA = std::to_string(eA);
+	const std::string sB = std::to_string(eB);
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "FILL", sA.c_str(), sB.c_str()) == BRLCAD_OK,
+	    "FILL repair failed", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	check_brep_repair(fixed->m_F.Count() == prev_faces + 1 && fixed->IsValid(),
+	    "FILL did not add a valid ruled face");
+    }
+}
+
+static int
 test_brep_edge_repair()
 {
     struct bu_vls path = BU_VLS_INIT_ZERO;
@@ -4904,6 +5063,7 @@ test_brep_edge_repair()
     check_brep_repair(gedp && gedp->dbip, "Could not open test database");
     test_brep_repair_box(gedp);
     test_brep_repair_cylinder(gedp);
+    test_brep_repair_extended(gedp);
     ged_close(gedp);
     check_brep_repair(bu_file_delete(bu_vls_cstr(&path)), "Could not remove test database");
     bu_vls_free(&path);
