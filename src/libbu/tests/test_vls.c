@@ -234,19 +234,25 @@ test_bu_vls_strlen(int argc, char *argv[])
 static int
 test_bu_vls_trunc(int argc, char *argv[])
 {
-    char *in_string;
+    const char *in_string;
     int trunc_len;
-    char *expected_out_string;
+    const char *expected_out_string;
     char *actual_out_string;
     struct bu_vls vls = BU_VLS_INIT_ZERO;
 
-    if (argc != 5) {
+    /* CMake won't pass empty strings as test parameters properly;
+     * assume expected_result is supposed to be empty.
+     */
+    if (argc == 4) {
+	expected_out_string = "";
+    } else if (argc == 5) {
+	expected_out_string = argv[4];
+    } else {
 	bu_exit(1, "ERROR: input format is string_to_test trunc_len expected_result[%s]\n", argv[0]);
     }
 
     in_string = argv[2];
     bu_sscanf(argv[3], "%d", &trunc_len);
-    expected_out_string = argv[4];
 
     bu_vls_strcpy(&vls, in_string);
     bu_vls_trunc(&vls, trunc_len);
@@ -725,7 +731,9 @@ test_bu_vls_substr(int argc, char **argv)
 
     bu_vls_substr(&vsubstr, &vsrc, begin, slen);
 
-    if (BU_STR_EQUAL(bu_vls_cstr(&vsubstr), expected_result)) {
+    /* compare the length too: an embedded NUL would hide extra characters */
+    if (BU_STR_EQUAL(bu_vls_cstr(&vsubstr), expected_result)
+	&& bu_vls_strlen(&vsubstr) == strlen(expected_result)) {
 	test_results = BRLCAD_OK;
 	printf("\nbu_vls_substr PASSED");
     } else {
@@ -735,6 +743,7 @@ test_bu_vls_substr(int argc, char **argv)
     printf("\n  Input:    '%s'", bu_vls_cstr(&vsrc));
     printf("\n  Output:   '%s'", bu_vls_cstr(&vsubstr));
     printf("\n  Expected: '%s'", expected_result);
+    printf("\n  Length:   %zu (expected %zu)", bu_vls_strlen(&vsubstr), strlen(expected_result));
 
     bu_vls_free(&vsrc);
     bu_vls_free(&vsubstr);
