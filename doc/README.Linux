@@ -10,8 +10,10 @@ Parallel Builds
 Intel oneAPI (IntelLLVM)
 64-bit Compile
 32-bit Compile
+Alpine Linux
 Arch Linux
 Ubuntu/Debian
+Redhat/Rocky
 PPC64 Linux
 
 Parallel Builds
@@ -92,12 +94,12 @@ BRL-CAD prefix; leave the bext install tree unchanged.
 64-bit Compile (on a platform that defaults to 32-bit)
 --------------
 
-cmake ../brlcad -DBRLCAD_WORD_SIZE=32BIT
+cmake ../brlcad -DBRLCAD_WORD_SIZE=64BIT
 
 32-bit Compile (on a platform that defaults to 64-bit)
 --------------
 
-cmake ../brlcad -DBRLCAD_WORD_SIZE=64BIT
+cmake ../brlcad -DBRLCAD_WORD_SIZE=32BIT
 
 * Note that in both of the above situations you need both a compiler that
 works in the alternate mode and system libraries of the correct type.
@@ -106,7 +108,7 @@ Alpine Linux
 ------------
 
 Alpine is an interesting test platform in that it does not use
-glibc but instead relies on mucl.
+glibc but instead relies on musl.
 
 At a minimum, will need the following packages:
 apk add cmake git gcc g++ make linux-headers
@@ -130,25 +132,26 @@ Users of Ubuntu, Debian, and other similar packaging distributions of
 Linux will need to ensure that a few essentials are in place before
 you will be able to compile BRL-CAD.
 
-Following the build instructions in the INSTALL file.  You will need:
+Following the build instructions in the INSTALL file, you will need:
 
-gcc (8+, e.g. 8.0.3)
-g++ (8+, e.g. 8.0.3)
-make (e.g. gnu make 3.8.0)
-cmake (3.20 or newer)
+  build-essential (gcc/g++ 8+, make)
+  cmake (3.26 or newer)
+  git (2.17 or newer, needed for bundled third-party dependencies)
 
-All three of those have implicit dependencies on other packages.
+On minimal or container installations (such as debian:stable-slim),
+install the base toolchain and X11/OpenGL development headers with:
 
-You will also want to make sure that you have the X11 development
-headers installed:
+  apt-get install build-essential cmake git \
+    xserver-xorg-dev libx11-dev libxi-dev libxext-dev \
+    libfontconfig-dev libglu1-mesa-dev
 
-  apt-get install xserver-xorg-dev libx11-dev libxi-dev libxext-dev
-
-Other development packages needed to build on Debian-based platforms:
-
-  for building the Tcl/Tk libraries:  libfontconfig-dev
-
-  for OpenGL: libglu1-mesa-dev
+Notes for Debian/Ubuntu source builds and containers:
+- Custom install location: By default, Release builds install into
+  /usr/brlcad/rel-X.Y.Z.  Pass -DCMAKE_INSTALL_PREFIX=/opt/brlcad (or
+  /usr/local) to CMake to install elsewhere.
+- Validating the build: Run "make check" rather than "make test"
+  ("make test" includes NOTE: tests that are expected to fail).  In
+  headless environments, use "ctest -E '^NOTE:' -LE '^Benchmark$'".
 
 Note there is a supported Debian package generation script in file
 'sh/make_deb.sh' which can function only on a Debian or Ubuntu system.
