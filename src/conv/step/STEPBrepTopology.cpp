@@ -3415,6 +3415,9 @@ regenerate_collapsed_periodic_boundary(ON_Brep *brep, ON_BrepLoop &loop,
 			<< net_travel << '/' << covered_span << " for period "
 			<< period << " with parameter tolerance "
 			<< maximum_parameter_error << std::endl;
+	    } else if (!have_tangent_alignment && fabs(net_travel) > 0.5 * period) {
+		tangent_alignment = (net_travel > 0.0) ? 1.0 : -1.0;
+		have_tangent_alignment = true;
 	    }
 	}
 	if (!same_locus && wrapper->Verbose())

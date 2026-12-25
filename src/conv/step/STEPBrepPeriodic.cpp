@@ -1704,14 +1704,35 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 	    return reference.IsValid();
 	};
     const bool transverse_pole =
-	surface->IsSingular(open_direction == 0 ? 0 : 1) ||
-	surface->IsSingular(open_direction == 0 ? 2 : 3) ||
+	surface->IsSingular(open_direction == 0 ? 3 : 0) ||
+	surface->IsSingular(open_direction == 0 ? 1 : 2) ||
 	collapsed_transverse_side(0) ||
 	collapsed_transverse_side(1);
 
     if (cap_boundary_proven && cap_boundary_loop >= 0 && transverse_pole) {
 	const int only_loop = cap_boundary_loop;
-	if (regenerate_full_period_chain(only_loop,
+	bool single_trim_native_cap = false;
+	if (only_loop >= 0 && only_loop < brep->m_L.Count()) {
+	    const ON_BrepLoop &cand_loop = brep->m_L[only_loop];
+	    if (cand_loop.TrimCount() == 1) {
+		const ON_BrepTrim *only_trim = cand_loop.Trim(0);
+		const ON_Interval cdom = surface->Domain(closed_direction);
+		const double cperiod = cdom.Length();
+		if (only_trim && cdom.IsIncreasing() && cperiod > ON_ZERO_TOLERANCE) {
+		    const ON_3dPoint ts = only_trim->PointAtStart();
+		    const ON_3dPoint te = only_trim->PointAtEnd();
+		    const double snap_tol = 1.0e-3 * std::max(1.0, cperiod);
+		    if (ts.IsValid() && te.IsValid() &&
+			    fabs(fabs(te[closed_direction] - ts[closed_direction]) - cperiod) <= snap_tol &&
+			    ((fabs(ts[closed_direction] - cdom.Min()) <= snap_tol &&
+			      fabs(te[closed_direction] - cdom.Max()) <= snap_tol) ||
+			     (fabs(ts[closed_direction] - cdom.Max()) <= snap_tol &&
+			      fabs(te[closed_direction] - cdom.Min()) <= snap_tol)))
+			single_trim_native_cap = true;
+		}
+	    }
+	}
+	if (single_trim_native_cap || regenerate_full_period_chain(only_loop,
 		closed_direction, parameter_tolerance)) {
 		ON_BrepLoop &normalized_loop = brep->m_L[only_loop];
 		ON_BrepTrim *first = normalized_loop.Trim(0);
