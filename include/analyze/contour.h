@@ -21,7 +21,15 @@
  * @{ */
 /** @file analyze/contour.h
  *
- * Ray-driven manifold dual contouring of evaluated BRL-CAD geometry.
+ * Adaptive octree manifold dual contouring (MDC) for BRL-CAD geometry.
+ *
+ * Two entry points share the same adaptive octree, QEF vertex placement,
+ * and manifold face construction pipeline:
+ *  - analyze_mdc() interrogates implicit or CSG-evaluated BRL-CAD objects
+ *    via librt raytracing when no triangle representation is available.
+ *  - analyze_mdc_mesh() operates directly on an existing triangle mesh or
+ *    non-manifold triangle soup using BVH ray-triangle queries with
+ *    generalized winding number fallback.
  */
 
 #ifndef ANALYZE_CONTOUR_H
@@ -44,7 +52,7 @@ __BEGIN_DECLS
 #define ANALYZE_MDC_DEFAULT_MAX_TIME 600
 
 struct db_i;
-/** Resource and accuracy controls for analyze_mdc(). */
+/** Resource and accuracy controls for analyze_mdc() and analyze_mdc_mesh(). */
 struct analyze_mdc_params {
     /** Requested maximum finest-cell edge length.  Zero selects an
      * implementation default based on the model bounds. */
@@ -91,7 +99,9 @@ enum analyze_mdc_status {
 };
 
 /**
- * Evaluate @p object with librt and construct an indexed triangle mesh.
+ * Evaluate implicit or CSG BRL-CAD @p object via librt ray interrogation and
+ * construct a closed, oriented manifold triangle mesh.  Use this entry point
+ * when the input geometry is not already available as triangles.
  *
  * On success, the caller owns @p faces and @p vertices and must release them
  * with bu_free().  Failure leaves all outputs empty.
@@ -100,6 +110,23 @@ ANALYZE_EXPORT extern enum analyze_mdc_status
 analyze_mdc(int **faces, size_t *num_faces, point_t **vertices,
 	    size_t *num_vertices, const char *object, struct db_i *dbip,
 	    const struct analyze_mdc_params *params);
+
+/**
+ * Construct a closed, oriented manifold triangle mesh from an existing
+ * triangle mesh or non-manifold triangle soup using adaptive octree manifold
+ * dual contouring driven by fast BVH ray-triangle and generalized winding
+ * number queries.  Prefer this entry point over analyze_mdc() when a triangle
+ * representation is already available.
+ *
+ * On success, the caller owns @p faces and @p vertices and must release them
+ * with bu_free().  Failure leaves all outputs empty.
+ */
+ANALYZE_EXPORT extern enum analyze_mdc_status
+analyze_mdc_mesh(int **faces, size_t *num_faces, point_t **vertices,
+		 size_t *num_vertices, const int *in_faces,
+		 size_t in_num_faces, const point_t *in_vertices,
+		 size_t in_num_vertices,
+		 const struct analyze_mdc_params *params);
 
 __END_DECLS
 

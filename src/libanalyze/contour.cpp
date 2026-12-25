@@ -53,6 +53,9 @@
 #include "bu/env.h"
 #include "bu/log.h"
 #include "bu/malloc.h"
+#include "bu/parallel.h"
+#include "bg/pca.h"
+#include "bg/sat.h"
 #include "bg/trimesh.h"
 #include "raytrace.h"
 #include "rt/func.h"
@@ -160,6 +163,16 @@ static double
 dot(const Vec3 &a, const Vec3 &b)
 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static Vec3
+cross_product(const Vec3 &a, const Vec3 &b)
+{
+    return {{
+	a[1] * b[2] - a[2] * b[1],
+	a[2] * b[0] - a[0] * b[2],
+	a[0] * b[1] - a[1] * b[0]
+    }};
 }
 
 static double
@@ -489,14 +502,483 @@ finalize_line(Line &line, std::vector<Interval> &raw, double tolerance)
     }
 }
 
+class ContourLineSampler {
+public:
+    virtual ~ContourLineSampler() = default;
+    virtual double base_tolerance() const = 0;
+    virtual bool has_exact_box_query() const { return false; }
+    virtual bool box_intersects_surface(const Vec3 & /*bmin*/,
+	    const Vec3 & /*bmax*/) const { return false; }
+    virtual void sample_line(Axis axis, double ray_origin_coord, double u,
+	    double v, double sampling_tol, Line &line) = 0;
+};
+
+class RtLineSampler : public ContourLineSampler {
+public:
+    RtLineSampler(struct rt_i *rtip, struct resource &resource) :
+	m_rtip(rtip), m_resource(resource)
+    {
+    }
+
+    double base_tolerance() const override
+    {
+	return m_rtip->rti_tol.dist;
+    }
+
+    void sample_line(Axis axis, double ray_origin_coord, double u, double v,
+	    double sampling_tol, Line &line) override
+    {
+	RayResult result;
+	struct application ap;
+	RT_APPLICATION_INIT(&ap);
+
+	ap.a_rt_i = m_rtip;
+	ap.a_hit = contour_hit;
+	ap.a_miss = contour_miss;
+	ap.a_overlap = rt_defoverlap;
+	ap.a_logoverlap = rt_silent_logoverlap;
+	ap.a_onehit = 0;
+	ap.a_resource = &m_resource;
+	ap.a_uptr = &result;
+	ap.a_user = static_cast<int>(axis);
+
+	size_t ax = static_cast<size_t>(axis);
+	std::array<size_t, 2> transverse = transverse_axes(axis);
+
+	VSETALL(ap.a_ray.r_pt, 0.0);
+	VSETALL(ap.a_ray.r_dir, 0.0);
+	ap.a_ray.r_pt[ax] = ray_origin_coord;
+	ap.a_ray.r_pt[transverse[0]] = u;
+	ap.a_ray.r_pt[transverse[1]] = v;
+	ap.a_ray.r_dir[ax] = 1.0;
+
+	rt_shootray(&ap);
+	finalize_line(line, result.intervals, sampling_tol);
+    }
+
+private:
+    struct rt_i *m_rtip;
+    struct resource &m_resource;
+};
+
+/* Axis-aligned ray sampler over an arbitrary triangle soup using a flat 3D BVH,
+ * signed-normal crossing counts for overlapping shells, and exact generalized
+ * winding number (Van Oosterom & Strackee solid angle) fallback on inconsistent
+ * rays (cracks, holes, or locally inverted faces). */
+class MeshLineSampler : public ContourLineSampler {
+public:
+    MeshLineSampler(const int *faces, size_t num_faces,
+	    const point_t *vertices, size_t num_vertices,
+	    double base_tol) :
+	m_base_tol(base_tol)
+    {
+	m_tris.reserve(num_faces);
+	Vec3 bmin = {{INFINITY, INFINITY, INFINITY}};
+	Vec3 bmax = {{-INFINITY, -INFINITY, -INFINITY}};
+	for (size_t i = 0; i < num_vertices; i++) {
+	    for (size_t k = 0; k < 3; k++) {
+		bmin[k] = std::min(bmin[k], static_cast<double>(vertices[i][k]));
+		bmax[k] = std::max(bmax[k], static_cast<double>(vertices[i][k]));
+	    }
+	}
+	Vec3 center = (bmin + bmax) * 0.5;
+	double signed_vol6 = 0.0;
+
+	for (size_t f = 0; f < num_faces; f++) {
+	    const int i0 = faces[f * 3 + 0];
+	    const int i1 = faces[f * 3 + 1];
+	    const int i2 = faces[f * 3 + 2];
+	    if (i0 < 0 || i1 < 0 || i2 < 0 ||
+		    static_cast<size_t>(i0) >= num_vertices ||
+		    static_cast<size_t>(i1) >= num_vertices ||
+		    static_cast<size_t>(i2) >= num_vertices)
+		continue;
+
+	    Tri t;
+	    for (size_t k = 0; k < 3; k++) {
+		t.a[k] = vertices[i0][k];
+		t.b[k] = vertices[i1][k];
+		t.c[k] = vertices[i2][k];
+		t.bmin[k] = std::min(t.a[k], std::min(t.b[k], t.c[k]));
+		t.bmax[k] = std::max(t.a[k], std::max(t.b[k], t.c[k]));
+		t.centroid[k] = (t.a[k] + t.b[k] + t.c[k]) / 3.0;
+	    }
+	    Vec3 ab = t.b - t.a;
+	    Vec3 ac = t.c - t.a;
+	    Vec3 cross = {{
+		ab[1] * ac[2] - ab[2] * ac[1],
+		ab[2] * ac[0] - ab[0] * ac[2],
+		ab[0] * ac[1] - ab[1] * ac[0]
+	    }};
+	    t.normal = normalized(cross);
+	    if (magnitude_squared(t.normal) <= NORMAL_LENGTH_TOLERANCE)
+		continue;
+
+	    Vec3 ra = t.a - center;
+	    Vec3 rb = t.b - center;
+	    Vec3 rc = t.c - center;
+	    Vec3 rbc = {{
+		rb[1] * rc[2] - rb[2] * rc[1],
+		rb[2] * rc[0] - rb[0] * rc[2],
+		rb[0] * rc[1] - rb[1] * rc[0]
+	    }};
+	    signed_vol6 += dot(ra, rbc);
+	    m_tris.push_back(t);
+	}
+
+	if (signed_vol6 < 0.0) {
+	    m_orient_sign = -1.0;
+	    for (Tri &t : m_tris)
+		t.normal = t.normal * -1.0;
+	}
+
+	m_order.resize(m_tris.size());
+	for (size_t i = 0; i < m_tris.size(); i++)
+	    m_order[i] = i;
+	if (!m_tris.empty())
+	    build_bvh(0, m_tris.size());
+    }
+
+    size_t triangle_count() const { return m_tris.size(); }
+    size_t gwn_fallback_rays() const { return m_gwn_fallback_rays; }
+
+    double base_tolerance() const override
+    {
+	return m_base_tol;
+    }
+
+    bool has_exact_box_query() const override
+    {
+	return true;
+    }
+
+    bool box_intersects_surface(const Vec3 &bmin, const Vec3 &bmax) const override
+    {
+	if (m_nodes.empty())
+	    return false;
+	std::vector<size_t> stack;
+	stack.reserve(64);
+	stack.push_back(0);
+	while (!stack.empty()) {
+	    const BvhNode &node = m_nodes[stack.back()];
+	    stack.pop_back();
+	    if (node.bmax[0] < bmin[0] || node.bmin[0] > bmax[0] ||
+		    node.bmax[1] < bmin[1] || node.bmin[1] > bmax[1] ||
+		    node.bmax[2] < bmin[2] || node.bmin[2] > bmax[2])
+		continue;
+	    if (node.count > 0) {
+		for (size_t idx = 0; idx < node.count; idx++) {
+		    if (tri_intersects_aabb(m_tris[m_order[node.first + idx]],
+			    bmin, bmax))
+			return true;
+		}
+	    } else {
+		stack.push_back(node.right);
+		stack.push_back(node.left);
+	    }
+	}
+	return false;
+    }
+
+    void sample_line(Axis axis, double /*ray_origin_coord*/, double u, double v,
+	    double sampling_tol, Line &line) override
+    {
+	if (m_nodes.empty())
+	    return;
+
+	const size_t ax = static_cast<size_t>(axis);
+	const std::array<size_t, 2> transverse = transverse_axes(axis);
+	const size_t t0 = transverse[0];
+	const size_t t1 = transverse[1];
+	const double box_eps = sampling_tol * 2.0;
+
+	struct RawHit {
+	    SurfaceHit hit;
+	    int dir = 0; /* +1 entering, -1 exiting */
+	};
+	std::vector<RawHit> raw;
+
+	/* Iterative BVH traversal along the 2D transverse coordinates (u, v). */
+	std::vector<size_t> stack;
+	stack.reserve(64);
+	stack.push_back(0);
+	while (!stack.empty()) {
+	    const BvhNode &node = m_nodes[stack.back()];
+	    stack.pop_back();
+	    if (u < node.bmin[t0] - box_eps || u > node.bmax[t0] + box_eps ||
+		    v < node.bmin[t1] - box_eps || v > node.bmax[t1] + box_eps)
+		continue;
+
+	    if (node.count > 0) {
+		for (size_t idx = 0; idx < node.count; idx++) {
+		    const Tri &tri = m_tris[m_order[node.first + idx]];
+		    if (u < tri.bmin[t0] - box_eps || u > tri.bmax[t0] + box_eps ||
+			    v < tri.bmin[t1] - box_eps || v > tri.bmax[t1] + box_eps)
+			continue;
+
+		    /* Project onto the two orthogonal axes rather than calling
+		     * general 3D bg_isect_tri_line: grid lines are axis-aligned,
+		     * so 2D barycentric coordinates avoid 3D cross products and
+		     * yield the exact crossing coordinate and normal sign directly. */
+		    const double e1x = tri.b[t0] - tri.a[t0];
+		    const double e1y = tri.b[t1] - tri.a[t1];
+		    const double e2x = tri.c[t0] - tri.a[t0];
+		    const double e2y = tri.c[t1] - tri.a[t1];
+		    const double area2 = e1x * e2y - e1y * e2x;
+		    if (std::fabs(area2) <= 1.0e-18)
+			continue;
+
+		    const double dx = u - tri.a[t0];
+		    const double dy = v - tri.a[t1];
+		    const double inv_area2 = 1.0 / area2;
+		    const double w1 = (dx * e2y - dy * e2x) * inv_area2;
+		    const double w2 = (e1x * dy - e1y * dx) * inv_area2;
+		    const double w0 = 1.0 - w1 - w2;
+		    if (w0 < -1.0e-12 || w1 < -1.0e-12 || w2 < -1.0e-12)
+			continue;
+
+		    const double coord = w0 * tri.a[ax] + w1 * tri.b[ax] + w2 * tri.c[ax];
+		    RawHit rh;
+		    rh.hit.coordinate = coord;
+		    rh.hit.point[ax] = coord;
+		    rh.hit.point[t0] = u;
+		    rh.hit.point[t1] = v;
+		    rh.hit.normal = tri.normal;
+		    rh.dir = (tri.normal[ax] < 0.0) ? 1 : -1;
+		    raw.push_back(rh);
+		}
+	    } else {
+		stack.push_back(node.right);
+		stack.push_back(node.left);
+	    }
+	}
+
+	if (raw.empty())
+	    return;
+
+	std::sort(raw.begin(), raw.end(),
+		[](const RawHit &a, const RawHit &b) {
+		    return a.hit.coordinate < b.hit.coordinate;
+		});
+
+	/* Merge duplicate grazing hits on shared triangle edges with the same
+	 * crossing sign. */
+	std::vector<RawHit> hits;
+	hits.reserve(raw.size());
+	for (const RawHit &rh : raw) {
+	    if (!hits.empty() && hits.back().dir == rh.dir &&
+		    std::fabs(rh.hit.coordinate - hits.back().hit.coordinate) <= sampling_tol) {
+		if (std::fabs(rh.hit.normal[ax]) > std::fabs(hits.back().hit.normal[ax]))
+		    hits.back() = rh;
+		continue;
+	    }
+	    hits.push_back(rh);
+	}
+
+	/* Fast path: signed crossing count handles overlapping/self-intersecting
+	 * closed shells without evaluating GWN. */
+	bool signed_consistent = true;
+	int depth = 0;
+	std::vector<Interval> intervals;
+	Interval current;
+	for (const RawHit &rh : hits) {
+	    const int prev_depth = depth;
+	    depth += rh.dir;
+	    if (depth < 0) {
+		signed_consistent = false;
+		break;
+	    }
+	    if (prev_depth == 0 && depth > 0) {
+		current.in = rh.hit;
+	    } else if (prev_depth > 0 && depth == 0) {
+		current.out = rh.hit;
+		if (current.out.coordinate > current.in.coordinate + sampling_tol)
+		    intervals.push_back(current);
+	    }
+	}
+	if (depth != 0)
+	    signed_consistent = false;
+
+	if (!signed_consistent) {
+	    /* Fallback path: evaluate exact Generalized Winding Number at
+	     * segment midpoints between sorted hits to recover clean intervals
+	     * across seam cracks, holes, or locally inverted faces. */
+	    m_gwn_fallback_rays++;
+	    intervals.clear();
+	    std::vector<SurfaceHit> unique_hits;
+	    unique_hits.reserve(hits.size());
+	    for (const RawHit &rh : hits) {
+		if (!unique_hits.empty() &&
+			std::fabs(rh.hit.coordinate - unique_hits.back().coordinate) <= sampling_tol)
+		    continue;
+		unique_hits.push_back(rh.hit);
+	    }
+	    bool in_solid = false;
+	    for (size_t i = 0; i + 1 < unique_hits.size(); i++) {
+		const double mid_coord = 0.5 * (unique_hits[i].coordinate + unique_hits[i + 1].coordinate);
+		Vec3 mid;
+		mid[ax] = mid_coord;
+		mid[t0] = u;
+		mid[t1] = v;
+		const bool seg_inside = winding_number(mid) > 0.5;
+		if (!in_solid && seg_inside) {
+		    current.in = unique_hits[i];
+		    if (current.in.normal[ax] > 0.0)
+			current.in.normal = current.in.normal * -1.0;
+		    in_solid = true;
+		} else if (in_solid && !seg_inside) {
+		    current.out = unique_hits[i];
+		    if (current.out.normal[ax] < 0.0)
+			current.out.normal = current.out.normal * -1.0;
+		    if (current.out.coordinate > current.in.coordinate + sampling_tol)
+			intervals.push_back(current);
+		    in_solid = false;
+		}
+	    }
+	    if (in_solid && !unique_hits.empty()) {
+		current.out = unique_hits.back();
+		if (current.out.normal[ax] < 0.0)
+		    current.out.normal = current.out.normal * -1.0;
+		if (current.out.coordinate > current.in.coordinate + sampling_tol)
+		    intervals.push_back(current);
+	    }
+	}
+
+	finalize_line(line, intervals, sampling_tol);
+    }
+
+private:
+    struct Tri {
+	Vec3 a;
+	Vec3 b;
+	Vec3 c;
+	Vec3 bmin;
+	Vec3 bmax;
+	Vec3 centroid;
+	Vec3 normal;
+    };
+
+    static bool tri_intersects_aabb(const Tri &tri, const Vec3 &bmin,
+	    const Vec3 &bmax)
+    {
+	if (tri.bmax[0] < bmin[0] || tri.bmin[0] > bmax[0] ||
+		tri.bmax[1] < bmin[1] || tri.bmin[1] > bmax[1] ||
+		tri.bmax[2] < bmin[2] || tri.bmin[2] > bmax[2])
+	    return false;
+
+	point_t aabb_center;
+	vect_t aabb_extent;
+	point_t v0, v1, v2;
+	for (size_t k = 0; k < 3; k++) {
+	    aabb_center[k] = 0.5 * (bmin[k] + bmax[k]);
+	    aabb_extent[k] = 0.5 * (bmax[k] - bmin[k]);
+	    v0[k] = tri.a[k];
+	    v1[k] = tri.b[k];
+	    v2[k] = tri.c[k];
+	}
+	return bg_sat_tri_aabb(v0, v1, v2, aabb_center, aabb_extent) != 0;
+    }
+
+    struct BvhNode {
+	Vec3 bmin;
+	Vec3 bmax;
+	size_t left = 0;
+	size_t right = 0;
+	size_t first = 0;
+	size_t count = 0;
+    };
+
+    double m_base_tol = 0.0;
+    double m_orient_sign = 1.0;
+    size_t m_gwn_fallback_rays = 0;
+    std::vector<Tri> m_tris;
+    std::vector<size_t> m_order;
+    std::vector<BvhNode> m_nodes;
+
+    size_t build_bvh(size_t start, size_t end)
+    {
+	const size_t node_idx = m_nodes.size();
+	m_nodes.emplace_back();
+
+	Vec3 bmin = {{INFINITY, INFINITY, INFINITY}};
+	Vec3 bmax = {{-INFINITY, -INFINITY, -INFINITY}};
+	for (size_t i = start; i < end; i++) {
+	    const Tri &t = m_tris[m_order[i]];
+	    for (size_t k = 0; k < 3; k++) {
+		bmin[k] = std::min(bmin[k], t.bmin[k]);
+		bmax[k] = std::max(bmax[k], t.bmax[k]);
+	    }
+	}
+	m_nodes[node_idx].bmin = bmin;
+	m_nodes[node_idx].bmax = bmax;
+
+	const size_t count = end - start;
+	if (count <= 8) {
+	    m_nodes[node_idx].first = start;
+	    m_nodes[node_idx].count = count;
+	    return node_idx;
+	}
+
+	size_t split_axis = 0;
+	double max_span = bmax[0] - bmin[0];
+	for (size_t k = 1; k < 3; k++) {
+	    if (bmax[k] - bmin[k] > max_span) {
+		max_span = bmax[k] - bmin[k];
+		split_axis = k;
+	    }
+	}
+
+	const size_t mid = start + count / 2;
+	std::nth_element(m_order.begin() + static_cast<std::ptrdiff_t>(start),
+		m_order.begin() + static_cast<std::ptrdiff_t>(mid),
+		m_order.begin() + static_cast<std::ptrdiff_t>(end),
+		[this, split_axis](size_t lhs, size_t rhs) {
+		    return m_tris[lhs].centroid[split_axis] <
+			m_tris[rhs].centroid[split_axis];
+		});
+
+	const size_t left = build_bvh(start, mid);
+	const size_t right = build_bvh(mid, end);
+	m_nodes[node_idx].left = left;
+	m_nodes[node_idx].right = right;
+	return node_idx;
+    }
+
+    double winding_number(const Vec3 &p) const
+    {
+	double total_solid_angle = 0.0;
+	for (const Tri &t : m_tris) {
+	    const Vec3 A = t.a - p;
+	    const Vec3 B = t.b - p;
+	    const Vec3 C = t.c - p;
+	    const double la = std::sqrt(magnitude_squared(A));
+	    const double lb = std::sqrt(magnitude_squared(B));
+	    const double lc = std::sqrt(magnitude_squared(C));
+	    if (la <= SMALL_FASTF || lb <= SMALL_FASTF || lc <= SMALL_FASTF)
+		continue;
+	    const Vec3 bxc = {{
+		B[1] * C[2] - B[2] * C[1],
+		B[2] * C[0] - B[0] * C[2],
+		B[0] * C[1] - B[1] * C[0]
+	    }};
+	    const double det = dot(A, bxc);
+	    const double denom = la * lb * lc + dot(A, B) * lc +
+		dot(B, C) * la + dot(C, A) * lb;
+	    total_solid_angle += 2.0 * std::atan2(det, denom);
+	}
+	return m_orient_sign * (total_solid_angle / (4.0 * M_PI));
+    }
+};
+
 class ContourGrid {
 public:
-    ContourGrid(struct rt_i *rtip, const point_t root_min, double root_size,
-	    int target_depth, int max_depth, ContourControl &control,
-	    struct resource &resource) :
-	m_rtip(rtip), m_resource(resource), m_resolution(1 << max_depth),
+    ContourGrid(ContourLineSampler &sampler, const point_t root_min,
+	    double root_size, int target_depth, int max_depth,
+	    ContourControl &control, bool allow_finest_fallback = false) :
+	m_sampler(sampler), m_resolution(1 << max_depth),
 	m_target_size(1 << (max_depth - target_depth)),
-	m_cell_size(root_size / m_resolution), m_control(control)
+	m_cell_size(root_size / m_resolution), m_control(control),
+	m_allow_finest_fallback(allow_finest_fallback)
     {
 	for (size_t i = 0; i < 3; i++)
 	    m_min[i] = root_min[i];
@@ -535,16 +1017,74 @@ public:
 	    bu_log("MDC: %zu finest-depth cell(s) retain high normal "
 		    "variation\n", m_unresolved_normal_cells);
 
-	for (const CellKey &cell : m_active_cells) {
-	    enum analyze_mdc_status status = build_cell(cell, vertices);
+	/* If excess (non-manifold) edges remain and any owning cell is coarser
+	 * than finest depth, split those cells and re-contour to resolve
+	 * 2:1 transition pinches. */
+	for (int repair_round = 0; repair_round < 3; repair_round++) {
+	    vertices.clear();
+	    faces.clear();
+	    m_cells.clear();
+	    std::vector<CellKey> vertex_owner;
+	    std::vector<Vec3> face_hit_points;
+
+	    for (const CellKey &cell : m_active_cells) {
+		const size_t before_verts = vertices.size();
+		enum analyze_mdc_status status = build_cell(cell, vertices);
+		if (status != ANALYZE_MDC_OK)
+		    return status;
+		for (size_t vi = before_verts; vi < vertices.size(); vi++)
+		    vertex_owner.push_back(cell);
+	    }
+	    begin_phase("face construction");
+
+	    enum analyze_mdc_status status = build_faces(vertices, faces,
+		    &face_hit_points, &vertex_owner);
 	    if (status != ANALYZE_MDC_OK)
 		return status;
-	}
-	begin_phase("face construction");
+	    if (vertices.empty() || faces.empty())
+		return ANALYZE_MDC_NO_SURFACE;
 
-	enum analyze_mdc_status status = build_faces(vertices, faces);
-	if (status != ANALYZE_MDC_OK)
-	    return status;
+	    if (!m_allow_finest_fallback)
+		break;
+
+	    std::map<std::pair<int, int>, int> edge_counts;
+	    for (const auto &tri : faces) {
+		for (int e = 0; e < 3; e++) {
+		    int a = tri[e];
+		    int b = tri[(e + 1) % 3];
+		    if (a > b) std::swap(a, b);
+		    edge_counts[{a, b}]++;
+		}
+	    }
+	    std::set<CellKey> cells_to_split;
+	    for (const auto &entry : edge_counts) {
+		if (entry.second <= 2)
+		    continue;
+		const CellKey &ca = vertex_owner[static_cast<size_t>(entry.first.first)];
+		const CellKey &cb = vertex_owner[static_cast<size_t>(entry.first.second)];
+		if (ca.size > 1) cells_to_split.insert(ca);
+		if (cb.size > 1) cells_to_split.insert(cb);
+	    }
+	    if (cells_to_split.empty()) {
+		if (m_allow_finest_fallback)
+		    resolve_excess_edges(vertices, faces, face_hit_points);
+		break;
+	    }
+
+	    for (const CellKey &cell : cells_to_split) {
+		std::vector<CellKey> activated;
+		if (!split_active_leaf(cell, activated))
+		    return m_control.status;
+	    }
+	    size_t rev = 0;
+	    do {
+		rev = m_topology_revision;
+		if (!balance_surface_cells())
+		    return m_control.status;
+		if (!close_surface_cells())
+		    return m_control.status;
+	    } while (rev != m_topology_revision);
+	}
 	if (m_control.params.verbosity && m_proxy_hit_count)
 	    bu_log("MDC: reconstructed %zu near-endpoint crossing sample(s) "
 		    "from adjacent ray hits\n", m_proxy_hit_count);
@@ -629,6 +1169,7 @@ private:
     struct Component {
 	std::vector<int> local_edges;
 	std::vector<SurfaceHit> hits;
+	std::vector<std::pair<Vec3, Vec3>> face_pairs;
     };
 
     struct LeafAnalysis {
@@ -637,13 +1178,13 @@ private:
 	bool normal_refinement = false;
     };
 
-    struct rt_i *m_rtip;
-    struct resource &m_resource;
+    ContourLineSampler &m_sampler;
     Vec3 m_min;
     int m_resolution;
     int m_target_size;
     double m_cell_size;
     ContourControl &m_control;
+    bool m_allow_finest_fallback = false;
     size_t m_unresolved_thickness_cells = 0;
     size_t m_unresolved_topology_cells = 0;
     size_t m_unresolved_normal_cells = 0;
@@ -698,7 +1239,7 @@ private:
 
     double sampling_tolerance() const
     {
-	return std::max(m_rtip->rti_tol.dist,
+	return std::max(m_sampler.base_tolerance(),
 		m_cell_size * EDGE_PARAMETER_TOLERANCE);
     }
 
@@ -707,35 +1248,14 @@ private:
 	if (!m_control.available())
 	    return false;
 
-	RayResult result;
-	struct application ap;
-	RT_APPLICATION_INIT(&ap);
-
-	ap.a_rt_i = m_rtip;
-	ap.a_hit = contour_hit;
-	ap.a_miss = contour_miss;
-	ap.a_overlap = rt_defoverlap;
-	ap.a_logoverlap = rt_silent_logoverlap;
-	ap.a_onehit = 0;
-	ap.a_resource = &m_resource;
-	ap.a_uptr = &result;
-	ap.a_user = static_cast<int>(key.axis);
-
 	size_t axis = static_cast<size_t>(key.axis);
 	std::array<size_t, 2> transverse = transverse_axes(key.axis);
-
-	VSETALL(ap.a_ray.r_pt, 0.0);
-	VSETALL(ap.a_ray.r_dir, 0.0);
-	ap.a_ray.r_pt[axis] = m_min[axis] - m_cell_size;
-	ap.a_ray.r_pt[transverse[0]] = world(transverse[0], key.u2);
-	ap.a_ray.r_pt[transverse[1]] = world(transverse[1], key.v2);
-	ap.a_ray.r_dir[axis] = 1.0;
-
-	rt_shootray(&ap);
+	m_sampler.sample_line(key.axis, m_min[axis] - m_cell_size,
+		world(transverse[0], key.u2),
+		world(transverse[1], key.v2),
+		sampling_tolerance(), line);
 	m_control.ray_count++;
 	report_progress();
-
-	finalize_line(line, result.intervals, sampling_tolerance());
 	return true;
     }
 
@@ -1011,9 +1531,51 @@ private:
 		    std::max(low, std::min(high, sample.hit.coordinate));
 		sample.hit.point[axis] = sample.hit.coordinate;
 		m_proxy_hit_count++;
+	    } else if (m_allow_finest_fallback && edge.size == 1) {
+		/* At finest depth, preserve the sign-change topology defined by
+		 * the shared corner signs so every cell face keeps an even
+		 * crossing count instead of aborting on a sub-cell seam gap. */
+		sample.state = EdgeState::Crossing;
+		if (nearest_hit && nearest_distance <= 4.0 * m_cell_size) {
+		    sample.hit = *nearest_hit;
+		    sample.hit.coordinate =
+			std::max(low, std::min(high, sample.hit.coordinate));
+		    sample.hit.point[axis] = sample.hit.coordinate;
+		} else {
+		    sample.hit.coordinate = 0.5 * (low + high);
+		    std::array<size_t, 2> transverse = transverse_axes(edge.axis);
+		    sample.hit.point[axis] = sample.hit.coordinate;
+		    sample.hit.point[transverse[0]] =
+			world(transverse[0], 2 * (edge.axis == Axis::X ? edge.j : edge.i));
+		    sample.hit.point[transverse[1]] =
+			world(transverse[1], 2 * (edge.axis == Axis::Z ? edge.j : edge.k));
+		    sample.hit.normal = Vec3();
+		    sample.hit.normal[axis] = start_inside ? 1.0 : -1.0;
+		}
+		m_proxy_hit_count++;
 	    } else {
 		sample.state = EdgeState::Ambiguous;
 	    }
+	} else if (m_allow_finest_fallback && edge.size == 1) {
+	    /* Multiple hits on a finest-depth sign-changing edge (e.g. a thin
+	     * sub-cell fold): pick the crossing whose normal agrees with the
+	     * endpoint sign transition and lies closest to the edge midpoint. */
+	    const double mid = 0.5 * (low + high);
+	    const double desired_sign = start_inside ? 1.0 : -1.0;
+	    const SurfaceHit *best = &hits.front();
+	    double best_score = std::numeric_limits<double>::infinity();
+	    for (const SurfaceHit &candidate : hits) {
+		const bool sign_ok = (candidate.normal[axis] * desired_sign) > 0.0;
+		const double score = std::fabs(candidate.coordinate - mid) +
+		    (sign_ok ? 0.0 : m_cell_size);
+		if (score < best_score) {
+		    best_score = score;
+		    best = &candidate;
+		}
+	    }
+	    sample.state = EdgeState::Crossing;
+	    sample.hit = *best;
+	    m_proxy_hit_count++;
 	} else {
 	    sample.state = EdgeState::Ambiguous;
 	}
@@ -1118,6 +1680,44 @@ private:
     bool refine_node(const Node &node,
 	    std::vector<CellKey> *activated = NULL)
     {
+	bool has_tri_hit = false;
+	if (!activated && m_sampler.has_exact_box_query()) {
+	    const double pad = m_cell_size * 0.5;
+	    Vec3 nmin = {{
+		world(0, 2 * node.i) - pad,
+		world(1, 2 * node.j) - pad,
+		world(2, 2 * node.k) - pad
+	    }};
+	    Vec3 nmax = {{
+		world(0, 2 * (node.i + node.size)) + pad,
+		world(1, 2 * (node.j + node.size)) + pad,
+		world(2, 2 * (node.k + node.size)) + pad
+	    }};
+	    has_tri_hit = m_sampler.box_intersects_surface(nmin, nmax);
+	    if (!has_tri_hit)
+		return true;
+	    /* Above target depth, subdivide directly to surface-bearing cells
+	     * without shooting coarse probe rays that could miss thin walls. */
+	    if (node.size > m_target_size) {
+		int child_size = node.size / 2;
+		for (int z_child = 0; z_child < 2; z_child++) {
+		    for (int y_child = 0; y_child < 2; y_child++) {
+			for (int x_child = 0; x_child < 2; x_child++) {
+			    Node child = {
+				node.i + x_child * child_size,
+				node.j + y_child * child_size,
+				node.k + z_child * child_size,
+				child_size
+			    };
+			    if (!refine_node(child, activated))
+				return false;
+			}
+		    }
+		}
+		return true;
+	    }
+	}
+
 	bool edge_evidence = false;
 	bool interior_evidence = false;
 	bool multiple_crossings = false;
@@ -1125,8 +1725,61 @@ private:
 	if (!probe_node(node, edge_evidence, interior_evidence,
 		multiple_crossings, local_thickness))
 	    return false;
-	if (!edge_evidence && !interior_evidence)
+	if (!edge_evidence && !interior_evidence) {
+	    if (activated && m_allow_finest_fallback) {
+		/* During surface closure, a neighbor cell may share a
+		 * sign-changing edge whose ray missed a seam crack.  Check
+		 * corner-sign crossings directly so closure never drops an
+		 * incident leaf. */
+		CellKey cell = {node.i, node.j, node.k, node.size};
+		LeafAnalysis closure_analysis = analyze_leaf(cell);
+		if (m_control.status != ANALYZE_MDC_OK)
+		    return false;
+		if (closure_analysis.has_crossing) {
+		    if (node.size == 1 || !closure_analysis.needs_refinement) {
+			activate_cell(cell, activated);
+			return true;
+		    }
+		    /* Subdivide to resolve the crossing. */
+		    int child_size = node.size / 2;
+		    for (int z_child = 0; z_child < 2; z_child++) {
+			for (int y_child = 0; y_child < 2; y_child++) {
+			    for (int x_child = 0; x_child < 2; x_child++) {
+				Node child = {
+				    node.i + x_child * child_size,
+				    node.j + y_child * child_size,
+				    node.k + z_child * child_size,
+				    child_size
+				};
+				if (!refine_node(child, activated))
+				    return false;
+			    }
+			}
+		    }
+		    return true;
+		}
+	    }
+	    if (!has_tri_hit || node.size <= 1)
+		return true;
+	    /* A triangle genuinely intersects this cell, yet probe rays missed
+	     * it (thin wall between rays): subdivide down to discover it. */
+	    int child_size = node.size / 2;
+	    for (int z_child = 0; z_child < 2; z_child++) {
+		for (int y_child = 0; y_child < 2; y_child++) {
+		    for (int x_child = 0; x_child < 2; x_child++) {
+			Node child = {
+			    node.i + x_child * child_size,
+			    node.j + y_child * child_size,
+			    node.k + z_child * child_size,
+			    child_size
+			};
+			if (!refine_node(child, activated))
+			    return false;
+		    }
+		}
+	    }
 	    return true;
+	}
 
 	CellKey cell = {node.i, node.j, node.k, node.size};
 	LeafAnalysis analysis;
@@ -1161,7 +1814,11 @@ private:
 		m_unresolved_thickness_cells++;
 	    if (analysis.normal_refinement)
 		m_unresolved_normal_cells++;
-	    if (interior_only_surface) {
+	    if (interior_only_surface && !analysis.has_crossing) {
+		if (m_allow_finest_fallback) {
+		    m_unresolved_topology_cells++;
+		    return true;
+		}
 		if (m_control.params.verbosity)
 		    bu_log("MDC: unresolved interior-only surface at maximum "
 			    "depth near cell (%d,%d,%d)\n", node.i, node.j,
@@ -1446,13 +2103,16 @@ private:
     }
 
     Vec3 solve_qef(const std::vector<SurfaceHit> &hits,
+	    const std::vector<std::pair<Vec3, Vec3>> &face_pairs,
 	    const CellKey &cell) const
     {
 	/* Ju, Losasso, Schaefer, and Warren, "Dual Contouring of Hermite
 	 * Data", SIGGRAPH 2002, place a dual vertex by minimizing the planes
-	 * defined by edge-intersection points and normals.  Solving relative to
-	 * the mass point improves conditioning; falling back to that point also
-	 * keeps a poorly constrained solution inside its owning cell. */
+	 * defined by edge-intersection points and normals.  Following Ju and
+	 * Udeshi, "Intersection-Free Contouring on an Octree Grid", PG 2006,
+	 * clamp the QEF solution along [mass, candidate] so it remains inside
+	 * both the owning cell and the star-shaped visibility kernel of the
+	 * cell's face-crossing segments (preventing folded cell triangles). */
 	Vec3 mass;
 	for (const auto &hit : hits)
 	    mass = mass + hit.point;
@@ -1486,11 +2146,41 @@ private:
 
 	if (!finite(candidate))
 	    return mass;
-	for (size_t i = 0; i < 3; i++) {
-	    if (candidate[i] < cell_min[i] || candidate[i] > cell_max[i])
-		return mass;
+
+	const auto valid_kernel_point = [&](const Vec3 &v) -> bool {
+	    for (size_t i = 0; i < 3; i++) {
+		if (v[i] < cell_min[i] || v[i] > cell_max[i])
+		    return false;
+	    }
+	    for (const auto &seg : face_pairs) {
+		const Vec3 ref_n = cross_product(seg.first - mass,
+			seg.second - mass);
+		if (magnitude_squared(ref_n) <= 1.0e-24)
+		    continue;
+		const Vec3 cand_n = cross_product(seg.first - v,
+			seg.second - v);
+		if (dot(cand_n, ref_n) <= 0.0)
+		    return false;
+	    }
+	    return true;
+	};
+
+	if (valid_kernel_point(candidate))
+	    return candidate;
+
+	/* Bisect back toward mass to retain as much sharp-feature placement as
+	 * possible without leaving the cell or folding a crossing fan. */
+	double lo = 0.0;
+	double hi = 1.0;
+	const Vec3 delta = candidate - mass;
+	for (int iter = 0; iter < 6; iter++) {
+	    const double mid = 0.5 * (lo + hi);
+	    if (valid_kernel_point(mass + delta * mid))
+		lo = mid;
+	    else
+		hi = mid;
 	}
-	return candidate;
+	return mass + delta * lo;
     }
 
     enum analyze_mdc_status build_cell(const CellKey &cell,
@@ -1524,6 +2214,7 @@ private:
 	    return ANALYZE_MDC_OK;
 
 	DisjointSet components;
+	std::vector<std::pair<int, int>> face_edge_pairs;
 	for (int face = 0; face < 6; face++) {
 	    int crossings[4] = {};
 	    int count = 0;
@@ -1534,8 +2225,10 @@ private:
 	    }
 
 	    if (count == 2) {
-		components.join(FACE_EDGES[face][crossings[0]],
-			FACE_EDGES[face][crossings[1]]);
+		int ea = FACE_EDGES[face][crossings[0]];
+		int eb = FACE_EDGES[face][crossings[1]];
+		components.join(ea, eb);
+		face_edge_pairs.emplace_back(ea, eb);
 	    } else if (count == 4) {
 		bool center_inside = face_center_inside(cell, face);
 		if (m_control.status != ANALYZE_MDC_OK)
@@ -1546,10 +2239,18 @@ private:
 			    FACE_EDGES[face][1]);
 		    components.join(FACE_EDGES[face][2],
 			    FACE_EDGES[face][3]);
+		    face_edge_pairs.emplace_back(FACE_EDGES[face][0],
+			    FACE_EDGES[face][1]);
+		    face_edge_pairs.emplace_back(FACE_EDGES[face][2],
+			    FACE_EDGES[face][3]);
 		} else {
 		    components.join(FACE_EDGES[face][3],
 			    FACE_EDGES[face][0]);
 		    components.join(FACE_EDGES[face][1],
+			    FACE_EDGES[face][2]);
+		    face_edge_pairs.emplace_back(FACE_EDGES[face][3],
+			    FACE_EDGES[face][0]);
+		    face_edge_pairs.emplace_back(FACE_EDGES[face][1],
 			    FACE_EDGES[face][2]);
 		}
 	    } else if (count != 0) {
@@ -1569,6 +2270,12 @@ private:
 	    grouped[root].local_edges.push_back(edge);
 	    grouped[root].hits.push_back(samples[edge].hit);
 	}
+	for (const auto &pair : face_edge_pairs) {
+	    int root = components.find(pair.first);
+	    grouped[root].face_pairs.emplace_back(
+		    samples[pair.first].hit.point,
+		    samples[pair.second].hit.point);
+	}
 
 	CellData data;
 	for (const auto &entry : grouped) {
@@ -1576,7 +2283,7 @@ private:
 		    static_cast<size_t>(std::numeric_limits<int>::max()))
 		return ANALYZE_MDC_MEMORY_LIMIT;
 	    const Component &component = entry.second;
-	    Vec3 vertex = solve_qef(component.hits, cell);
+	    Vec3 vertex = solve_qef(component.hits, component.face_pairs, cell);
 	    int vertex_index = static_cast<int>(vertices.size());
 	    vertices.push_back(vertex);
 	    for (int local : component.local_edges)
@@ -1732,15 +2439,155 @@ private:
     }
 
     static void add_triangle(std::vector<std::array<int, 3>> &faces,
-	    int a, int b, int c)
+	    int a, int b, int c, std::vector<Vec3> *face_hit_points = NULL,
+	    const Vec3 *hit_pt = NULL)
     {
 	if (a == b || b == c || a == c)
 	    return;
 	faces.push_back({{a, b, c}});
+	if (face_hit_points)
+	    face_hit_points->push_back(hit_pt ? *hit_pt : Vec3());
     }
 
-    enum analyze_mdc_status build_faces(const std::vector<Vec3> &vertices,
-	    std::vector<std::array<int, 3>> &faces)
+    /* Separate non-manifold saddle/pinch edges (where 2k oriented triangles
+     * share a single undirected edge {u,v}) by pairing incoming/outgoing
+     * triangles by nearest Hermite crossing point and splitting each pair
+     * through a dedicated face-crossing midpoint vertex. */
+    static void resolve_excess_edges(std::vector<Vec3> &vertices,
+	    std::vector<std::array<int, 3>> &faces,
+	    std::vector<Vec3> &face_hit_points)
+    {
+	for (int pass = 0; pass < 4; pass++) {
+	    std::map<std::pair<int, int>, std::vector<size_t>> edge_tris;
+	    for (size_t ti = 0; ti < faces.size(); ti++) {
+		const auto &t = faces[ti];
+		for (int e = 0; e < 3; e++) {
+		    int a = t[e];
+		    int b = t[(e + 1) % 3];
+		    if (a > b) std::swap(a, b);
+		    edge_tris[{a, b}].push_back(ti);
+		}
+	    }
+
+	    std::vector<std::pair<int, int>> excess_edges;
+	    for (const auto &entry : edge_tris) {
+		if (entry.second.size() > 2)
+		    excess_edges.push_back(entry.first);
+	    }
+	    if (excess_edges.empty())
+		return;
+
+	    std::vector<bool> retired(faces.size(), false);
+	    std::vector<std::array<int, 3>> new_faces;
+	    std::vector<Vec3> new_hits;
+	    bool changed = false;
+
+	    for (const auto &ekey : excess_edges) {
+		const int u = ekey.first;
+		const int v = ekey.second;
+		struct SideTri {
+		    size_t ti;
+		    int opp;
+		    Vec3 hit;
+		};
+		std::vector<SideTri> fwd; /* directed u -> v */
+		std::vector<SideTri> rev; /* directed v -> u */
+		for (size_t ti : edge_tris[ekey]) {
+		    if (retired[ti])
+			continue;
+		    const auto &t = faces[ti];
+		    for (int e = 0; e < 3; e++) {
+			int a = t[e];
+			int b = t[(e + 1) % 3];
+			int c = t[(e + 2) % 3];
+			if (a == u && b == v) {
+			    fwd.push_back({ti, c, face_hit_points[ti]});
+			    break;
+			}
+			if (a == v && b == u) {
+			    rev.push_back({ti, c, face_hit_points[ti]});
+			    break;
+			}
+		    }
+		}
+		if (fwd.size() < 2 || fwd.size() != rev.size())
+		    continue;
+
+		/* Greedily pair each forward triangle with its nearest reverse
+		 * triangle by Hermite crossing point. */
+		std::vector<bool> rev_used(rev.size(), false);
+		for (size_t fi = 0; fi < fwd.size(); fi++) {
+		    size_t best_ri = rev.size();
+		    double best_d2 = std::numeric_limits<double>::infinity();
+		    for (size_t ri = 0; ri < rev.size(); ri++) {
+			if (rev_used[ri])
+			    continue;
+			const double d2 = magnitude_squared(fwd[fi].hit - rev[ri].hit);
+			if (d2 < best_d2) {
+			    best_d2 = d2;
+			    best_ri = ri;
+			}
+		    }
+		    if (best_ri >= rev.size())
+			continue;
+		    rev_used[best_ri] = true;
+		    retired[fwd[fi].ti] = true;
+		    retired[rev[best_ri].ti] = true;
+
+		    const Vec3 mid = (fwd[fi].hit + rev[best_ri].hit) * 0.5;
+		    const int m_idx = static_cast<int>(vertices.size());
+		    vertices.push_back(mid);
+
+		    /* Split (u, v, opp_f) -> (u, m, opp_f), (m, v, opp_f)
+		     * and   (v, u, opp_r) -> (v, m, opp_r), (m, u, opp_r). */
+		    add_triangle(new_faces, u, m_idx, fwd[fi].opp, &new_hits, &fwd[fi].hit);
+		    add_triangle(new_faces, m_idx, v, fwd[fi].opp, &new_hits, &fwd[fi].hit);
+		    add_triangle(new_faces, v, m_idx, rev[best_ri].opp, &new_hits, &rev[best_ri].hit);
+		    add_triangle(new_faces, m_idx, u, rev[best_ri].opp, &new_hits, &rev[best_ri].hit);
+		    changed = true;
+		}
+	    }
+
+	    if (!changed)
+		return;
+
+	    std::vector<std::array<int, 3>> merged_faces;
+	    std::vector<Vec3> merged_hits;
+	    merged_faces.reserve(faces.size() + new_faces.size());
+	    merged_hits.reserve(faces.size() + new_faces.size());
+	    for (size_t ti = 0; ti < faces.size(); ti++) {
+		if (!retired[ti]) {
+		    merged_faces.push_back(faces[ti]);
+		    merged_hits.push_back(face_hit_points[ti]);
+		}
+	    }
+	    merged_faces.insert(merged_faces.end(), new_faces.begin(), new_faces.end());
+	    merged_hits.insert(merged_hits.end(), new_hits.begin(), new_hits.end());
+	    faces.swap(merged_faces);
+	    face_hit_points.swap(merged_hits);
+	}
+    }
+
+    static bool quad_split_valid(const std::vector<Vec3> &vertices,
+	    int a, int b, int c, int d, const Vec3 &ref_normal)
+    {
+	const Vec3 n1 = cross_product(vertices[b] - vertices[a],
+		vertices[c] - vertices[a]);
+	const Vec3 n2 = cross_product(vertices[c] - vertices[a],
+		vertices[d] - vertices[a]);
+	const double l1 = magnitude_squared(n1);
+	const double l2 = magnitude_squared(n2);
+	if (l1 <= 1.0e-24 || l2 <= 1.0e-24)
+	    return false;
+	if (dot(n1, ref_normal) <= 0.0 || dot(n2, ref_normal) <= 0.0)
+	    return false;
+	return dot(n1, n2) > -0.25 * std::sqrt(l1 * l2);
+    }
+
+    enum analyze_mdc_status build_faces(std::vector<Vec3> &vertices,
+	    std::vector<std::array<int, 3>> &faces,
+	    std::vector<Vec3> *face_hit_points = NULL,
+	    std::vector<CellKey> *vertex_owner = NULL)
     {
 	std::map<AtomicEdge, EdgeSample> crossings;
 	for (const auto &cell : m_cells) {
@@ -1781,16 +2628,58 @@ private:
 	    if (!crossing.second.start_inside)
 		std::swap(quad[1], quad[3]);
 
-	    double diagonal02 = magnitude_squared(
-		    vertices[quad[0]] - vertices[quad[2]]);
-	    double diagonal13 = magnitude_squared(
-		    vertices[quad[1]] - vertices[quad[3]]);
-	    if (diagonal02 <= diagonal13) {
-		add_triangle(faces, quad[0], quad[1], quad[2]);
-		add_triangle(faces, quad[0], quad[2], quad[3]);
+	    const bool four_distinct =
+		quad[0] != quad[1] && quad[1] != quad[2] &&
+		quad[2] != quad[3] && quad[3] != quad[0] &&
+		quad[0] != quad[2] && quad[1] != quad[3];
+	    const Vec3 &hit_normal = crossing.second.hit.normal;
+	    const bool has_normal =
+		magnitude_squared(hit_normal) > NORMAL_LENGTH_TOLERANCE;
+	    bool split02_ok = true;
+	    bool split13_ok = true;
+	    if (four_distinct && has_normal) {
+		split02_ok = quad_split_valid(vertices, quad[0], quad[1],
+			quad[2], quad[3], hit_normal);
+		split13_ok = quad_split_valid(vertices, quad[1], quad[2],
+			quad[3], quad[0], hit_normal);
+	    }
+
+	    if (four_distinct && has_normal && !split02_ok && !split13_ok &&
+		    vertices.size() <
+		    static_cast<size_t>(std::numeric_limits<int>::max())) {
+		/* Neither diagonal avoids folding this twisted quad; split it
+		 * into 4 triangles around the edge's Hermite crossing point
+		 * (Ju & Udeshi 2006), preserving all 4 boundary edges. */
+		const int c_idx = static_cast<int>(vertices.size());
+		vertices.push_back(crossing.second.hit.point);
+		if (vertex_owner)
+		    vertex_owner->push_back({0, 0, 0, 1});
+		add_triangle(faces, quad[0], quad[1], c_idx, face_hit_points,
+			&crossing.second.hit.point);
+		add_triangle(faces, quad[1], quad[2], c_idx, face_hit_points,
+			&crossing.second.hit.point);
+		add_triangle(faces, quad[2], quad[3], c_idx, face_hit_points,
+			&crossing.second.hit.point);
+		add_triangle(faces, quad[3], quad[0], c_idx, face_hit_points,
+			&crossing.second.hit.point);
 	    } else {
-		add_triangle(faces, quad[0], quad[1], quad[3]);
-		add_triangle(faces, quad[1], quad[2], quad[3]);
+		double diagonal02 = magnitude_squared(
+			vertices[quad[0]] - vertices[quad[2]]);
+		double diagonal13 = magnitude_squared(
+			vertices[quad[1]] - vertices[quad[3]]);
+		const bool use_02 = (split02_ok != split13_ok) ?
+		    split02_ok : (diagonal02 <= diagonal13);
+		if (use_02) {
+		    add_triangle(faces, quad[0], quad[1], quad[2],
+			    face_hit_points, &crossing.second.hit.point);
+		    add_triangle(faces, quad[0], quad[2], quad[3],
+			    face_hit_points, &crossing.second.hit.point);
+		} else {
+		    add_triangle(faces, quad[0], quad[1], quad[3],
+			    face_hit_points, &crossing.second.hit.point);
+		    add_triangle(faces, quad[1], quad[2], quad[3],
+			    face_hit_points, &crossing.second.hit.point);
+		}
 	    }
 	}
 	return ANALYZE_MDC_OK;
@@ -1910,6 +2799,27 @@ valid_params(const analyze_mdc_params &params)
 	params.max_depth <= ANALYZE_MDC_MAX_DEPTH;
 }
 
+static void
+copy_mdc_mesh_output(int **faces, size_t *num_faces, point_t **vertices,
+	size_t *num_vertices, const std::vector<Vec3> &mesh_vertices,
+	const std::vector<std::array<int, 3>> &mesh_faces)
+{
+    *vertices = static_cast<point_t *>(bu_calloc(
+	    mesh_vertices.size(), sizeof(point_t), "MDC vertices"));
+    *faces = static_cast<int *>(bu_calloc(
+	    3 * mesh_faces.size(), sizeof(int), "MDC faces"));
+    for (size_t i = 0; i < mesh_vertices.size(); i++) {
+	for (size_t axis = 0; axis < 3; axis++)
+	    (*vertices)[i][axis] = mesh_vertices[i][axis];
+    }
+    for (size_t i = 0; i < mesh_faces.size(); i++) {
+	for (size_t corner = 0; corner < 3; corner++)
+	    (*faces)[3 * i + corner] = mesh_faces[i][corner];
+    }
+    *num_vertices = mesh_vertices.size();
+    *num_faces = mesh_faces.size();
+}
+
 } /* namespace */
 
 
@@ -1977,6 +2887,7 @@ analyze_mdc(int **faces, size_t *num_faces, point_t **vertices,
     if (requested_ray_ceiling)
 	characterization_rays = std::min(characterization_rays,
 		requested_ray_ceiling / CHARACTERIZATION_RAY_DIVISOR);
+    int64_t crofton_us = 0;
     if (characterization_rays >= CHARACTERIZATION_MIN_RAYS) {
 	struct rt_crofton_params crofton_params = {};
 	crofton_params.n_rays = characterization_rays;
@@ -1986,8 +2897,10 @@ analyze_mdc(int **faces, size_t *num_faces, point_t **vertices,
 		    1000.0 * params.max_time *
 		    CHARACTERIZATION_TIME_FRACTION);
 	struct rt_crofton_result samples = RT_CROFTON_RESULT_INIT;
+	const int64_t crofton_start = bu_gettime();
 	int sample_status = rt_crofton_collect(&samples, rtip,
 		&crofton_params, 0, rtip->mdl_min, rtip->mdl_max);
+	crofton_us = bu_gettime() - crofton_start;
 	control.ray_count += samples.ray_count;
 	characterization_rays = samples.ray_count;
 	if (sample_status > 0)
@@ -1995,6 +2908,44 @@ analyze_mdc(int **faces, size_t *num_faces, point_t **vertices,
 	rt_crofton_result_free(&samples);
     } else {
 	characterization_rays = 0;
+    }
+
+    /* When a wall-clock time limit is active and the caller did not pin an
+     * explicit feature_size, scale initial_depth (and local refinement cap)
+     * to the single-threaded ray rate measured during Crofton characterization
+     * so slow primitives (e.g. NURBS B-Reps) produce a bounded coarse mesh
+     * instead of timing out in depth-6 surface discovery. */
+    if (params.max_time > 0 && params.feature_size <= 0.0 &&
+	    characterization_rays >= CHARACTERIZATION_MIN_RAYS &&
+	    crofton_us > 0) {
+	const double crofton_sec = static_cast<double>(crofton_us) / 1000000.0;
+	const size_t cpus = std::max<size_t>(1, bu_avail_cpus());
+	const double single_thread_rate =
+	    (static_cast<double>(characterization_rays) / crofton_sec) /
+	    static_cast<double>(cpus);
+	const double elapsed_sec =
+	    static_cast<double>(bu_gettime() - control.start_time) / 1000000.0;
+	const double remaining_sec =
+	    std::max(0.0, static_cast<double>(params.max_time) - elapsed_sec);
+	const double time_ray_budget = remaining_sec * single_thread_rate;
+	const int orig_initial_depth = initial_depth;
+	while (initial_depth > params.min_depth) {
+	    const double init_res = static_cast<double>(1 << initial_depth);
+	    const double init_rays = 3.0 * (2.0 * init_res + 1.0) * (2.0 * init_res + 1.0);
+	    if (init_rays <= time_ray_budget * 0.6)
+		break;
+	    initial_depth--;
+	}
+	if (initial_depth < orig_initial_depth) {
+	    const int capped_max = std::min(params.max_depth,
+		std::max(initial_depth, params.min_depth) + 1);
+	    if (params.verbosity)
+		bu_log("MDC: time-bounded depth adjustment for %s (rate=%.1f rays/s, budget=%.0f rays): depth %d..%d -> %d..%d\n",
+		    object, single_thread_rate, time_ray_budget,
+		    orig_initial_depth, params.max_depth,
+		    initial_depth, capped_max);
+	    params.max_depth = capped_max;
+	}
     }
 
     AutomaticRayBudget ray_budget = automatic_ray_budget(params, root_size,
@@ -2022,25 +2973,13 @@ analyze_mdc(int **faces, size_t *num_faces, point_t **vertices,
 
 	std::vector<Vec3> mesh_vertices;
 	std::vector<std::array<int, 3>> mesh_faces;
-	ContourGrid grid(rtip, root_min, root_size, initial_depth,
-		params.max_depth, control, resource);
+	RtLineSampler sampler(rtip, resource);
+	ContourGrid grid(sampler, root_min, root_size, initial_depth,
+		params.max_depth, control, /*allow_finest_fallback=*/true);
 	status = grid.build(mesh_vertices, mesh_faces);
-	if (status == ANALYZE_MDC_OK) {
-	    *vertices = static_cast<point_t *>(bu_calloc(
-		    mesh_vertices.size(), sizeof(point_t), "MDC vertices"));
-	    *faces = static_cast<int *>(bu_calloc(
-		    3 * mesh_faces.size(), sizeof(int), "MDC faces"));
-	    for (size_t i = 0; i < mesh_vertices.size(); i++) {
-		for (size_t axis = 0; axis < 3; axis++)
-		    (*vertices)[i][axis] = mesh_vertices[i][axis];
-	    }
-	    for (size_t i = 0; i < mesh_faces.size(); i++) {
-		for (size_t corner = 0; corner < 3; corner++)
-		    (*faces)[3 * i + corner] = mesh_faces[i][corner];
-	    }
-	    *num_vertices = mesh_vertices.size();
-	    *num_faces = mesh_faces.size();
-	}
+	if (status == ANALYZE_MDC_OK)
+	    copy_mdc_mesh_output(faces, num_faces, vertices, num_vertices,
+		    mesh_vertices, mesh_faces);
     } catch (const std::bad_alloc &) {
 	status = ANALYZE_MDC_MEMORY_LIMIT;
     }
@@ -2048,6 +2987,168 @@ analyze_mdc(int **faces, size_t *num_faces, point_t **vertices,
     rt_clean_resource_basic(rtip, &resource);
     BU_PTBL_SET(&rtip->rti_resources, 0, NULL);
     rt_i_destroy(rtip);
+    return status;
+}
+
+
+extern "C" enum analyze_mdc_status
+analyze_mdc_mesh(int **faces, size_t *num_faces, point_t **vertices,
+	size_t *num_vertices, const int *in_faces, size_t in_num_faces,
+	const point_t *in_vertices, size_t in_num_vertices,
+	const struct analyze_mdc_params *parameters)
+{
+    if (faces)
+	*faces = NULL;
+    if (num_faces)
+	*num_faces = 0;
+    if (vertices)
+	*vertices = NULL;
+    if (num_vertices)
+	*num_vertices = 0;
+
+    if (!faces || !num_faces || !vertices || !num_vertices || !in_faces ||
+	    !in_vertices || !in_num_faces || !in_num_vertices)
+	return ANALYZE_MDC_INVALID_INPUT;
+
+    const analyze_mdc_params defaults = ANALYZE_MDC_PARAMS_DEFAULT;
+    analyze_mdc_params params = parameters ? *parameters : defaults;
+    if (!valid_params(params))
+	return ANALYZE_MDC_INVALID_INPUT;
+
+    point_t bmin = {INFINITY, INFINITY, INFINITY};
+    point_t bmax = {-INFINITY, -INFINITY, -INFINITY};
+    for (size_t i = 0; i < in_num_vertices; i++) {
+	VMIN(bmin, in_vertices[i]);
+	VMAX(bmax, in_vertices[i]);
+    }
+    if (!finite_bounds(bmin, bmax))
+	return ANALYZE_MDC_INVALID_INPUT;
+
+    /* For high-aspect-ratio shapes without an explicit feature_size, transform
+     * into a right-handed PCA frame with capped anisotropic scaling so octree
+     * cells resolve thin cross-sections without needing extreme depth along the
+     * long axis. */
+    bool aniso = false;
+    Vec3 pca_center;
+    Vec3 pca_axes[3] = {{{1.0, 0.0, 0.0}}, {{0.0, 1.0, 0.0}}, {{0.0, 0.0, 1.0}}};
+    double pca_scale[3] = {1.0, 1.0, 1.0};
+    std::vector<std::array<fastf_t, 3>> scaled_in_verts;
+    const point_t *active_verts = in_vertices;
+
+    if (params.feature_size <= 0.0 && in_num_vertices >= 4) {
+	point_t c;
+	vect_t ax0, ax1, ax2;
+	if (bg_pca(&c, &ax0, &ax1, &ax2, in_num_vertices, in_vertices) == BRLCAD_OK) {
+	    pca_center = {{c[0], c[1], c[2]}};
+	    pca_axes[0] = {{ax0[0], ax0[1], ax0[2]}};
+	    pca_axes[1] = {{ax1[0], ax1[1], ax1[2]}};
+	    pca_axes[2] = {{ax2[0], ax2[1], ax2[2]}};
+	    if (dot(cross_product(pca_axes[0], pca_axes[1]), pca_axes[2]) < 0.0)
+		pca_axes[2] = pca_axes[2] * -1.0;
+
+	    double emin[3] = {INFINITY, INFINITY, INFINITY};
+	    double emax[3] = {-INFINITY, -INFINITY, -INFINITY};
+	    for (size_t i = 0; i < in_num_vertices; i++) {
+		Vec3 d = {{
+		    in_vertices[i][0] - pca_center[0],
+		    in_vertices[i][1] - pca_center[1],
+		    in_vertices[i][2] - pca_center[2]
+		}};
+		for (int k = 0; k < 3; k++) {
+		    const double p = dot(d, pca_axes[k]);
+		    emin[k] = std::min(emin[k], p);
+		    emax[k] = std::max(emax[k], p);
+		}
+	    }
+	    double ext[3] = {emax[0] - emin[0], emax[1] - emin[1], emax[2] - emin[2]};
+	    const double max_ext = std::max(ext[0], std::max(ext[1], ext[2]));
+	    if (max_ext > SMALL_FASTF) {
+		for (int k = 0; k < 3; k++) {
+		    if (ext[k] > SMALL_FASTF && (max_ext / ext[k]) > 4.0) {
+			pca_scale[k] = std::min(max_ext / ext[k], 16.0);
+			aniso = true;
+		    }
+		}
+	    }
+	}
+	if (aniso) {
+	    scaled_in_verts.resize(in_num_vertices);
+	    for (size_t i = 0; i < in_num_vertices; i++) {
+		Vec3 d = {{
+		    in_vertices[i][0] - pca_center[0],
+		    in_vertices[i][1] - pca_center[1],
+		    in_vertices[i][2] - pca_center[2]
+		}};
+		for (int k = 0; k < 3; k++)
+		    scaled_in_verts[i][k] = dot(d, pca_axes[k]) * pca_scale[k];
+	    }
+	    active_verts = reinterpret_cast<const point_t *>(scaled_in_verts.data());
+	    VSETALL(bmin, INFINITY);
+	    VSETALL(bmax, -INFINITY);
+	    for (size_t i = 0; i < in_num_vertices; i++) {
+		VMIN(bmin, active_verts[i]);
+		VMAX(bmax, active_verts[i]);
+	    }
+	}
+    }
+
+    double extent = 0.0;
+    for (size_t i = 0; i < 3; i++)
+	extent = std::max(extent, bmax[i] - bmin[i]);
+    const double root_size = extent * (1.0 + 2.0 * ROOT_PADDING_FRACTION);
+    if (!std::isfinite(root_size) || root_size <= 0.0)
+	return ANALYZE_MDC_INVALID_INPUT;
+
+    const double finest_cell_size =
+	root_size / static_cast<double>(1 << params.max_depth);
+    point_t root_min;
+    for (size_t i = 0; i < 3; i++) {
+	const double center = bmin[i] + 0.5 * (bmax[i] - bmin[i]);
+	root_min[i] = center - 0.5 * root_size +
+	    GRID_PHASE_OFFSETS[i] * finest_cell_size;
+    }
+
+    const int initial_depth = target_depth(bmin, bmax, params);
+    const double surface_area = bg_trimesh_area(in_faces, in_num_faces,
+	    active_verts, in_num_vertices);
+    AutomaticRayBudget ray_budget = automatic_ray_budget(params, root_size,
+	    initial_depth, surface_area, 0);
+    params.max_rays = ray_budget.effective;
+
+    ContourControl control = {params, bu_gettime()};
+    enum analyze_mdc_status status = ANALYZE_MDC_NO_SURFACE;
+    try {
+	MeshLineSampler sampler(in_faces, in_num_faces, active_verts,
+		in_num_vertices, std::max(SMALL_FASTF, extent * 1.0e-9));
+	if (!sampler.triangle_count())
+	    return ANALYZE_MDC_NO_SURFACE;
+
+	std::vector<Vec3> mesh_vertices;
+	std::vector<std::array<int, 3>> mesh_faces;
+	ContourGrid grid(sampler, root_min, root_size, initial_depth,
+		params.max_depth, control, /*allow_finest_fallback=*/true);
+	status = grid.build(mesh_vertices, mesh_faces);
+	if (params.verbosity)
+	    bu_log("MDC-mesh: status=%d rays=%zu gwn_fallback_rays=%zu "
+		    "verts=%zu faces=%zu\n", static_cast<int>(status),
+		    control.ray_count, sampler.gwn_fallback_rays(),
+		    mesh_vertices.size(), mesh_faces.size());
+	if (status == ANALYZE_MDC_OK) {
+	    if (aniso) {
+		for (Vec3 &v : mesh_vertices) {
+		    const double p0 = v[0] / pca_scale[0];
+		    const double p1 = v[1] / pca_scale[1];
+		    const double p2 = v[2] / pca_scale[2];
+		    v = pca_center + pca_axes[0] * p0 + pca_axes[1] * p1 +
+			pca_axes[2] * p2;
+		}
+	    }
+	    copy_mdc_mesh_output(faces, num_faces, vertices, num_vertices,
+		    mesh_vertices, mesh_faces);
+	}
+    } catch (const std::bad_alloc &) {
+	status = ANALYZE_MDC_MEMORY_LIMIT;
+    }
     return status;
 }
 

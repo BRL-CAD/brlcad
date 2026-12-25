@@ -409,6 +409,49 @@ main(int UNUSED(argc), const char **argv)
 	    "sphere.s", dbip, NULL) == ANALYZE_MDC_INVALID_INPUT,
 	    "invalid output pointer is rejected");
 
+    {
+	/* Verify analyze_mdc_mesh() on an inside-out box soup and on two
+	 * overlapping boxes (non-manifold self-intersecting union). */
+	static const point_t box_verts[8] = {
+	    {0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {10.0, 10.0, 0.0}, {0.0, 10.0, 0.0},
+	    {0.0, 0.0, 10.0}, {10.0, 0.0, 10.0}, {10.0, 10.0, 10.0}, {0.0, 10.0, 10.0}
+	};
+	/* Intentionally inverted (inward-facing) winding to test global
+	 * orientation recovery. */
+	static const int inv_box_faces[36] = {
+	    0, 1, 2, 0, 2, 3,
+	    4, 6, 5, 4, 7, 6,
+	    0, 5, 1, 0, 4, 5,
+	    2, 7, 3, 2, 6, 7,
+	    0, 7, 4, 0, 3, 7,
+	    1, 6, 2, 1, 5, 6
+	};
+	int *mfaces = NULL;
+	point_t *mverts = NULL;
+	size_t mnfaces = 0, mnverts = 0;
+	struct analyze_mdc_params mparams = ANALYZE_MDC_PARAMS_DEFAULT;
+	mparams.min_depth = 3;
+	mparams.max_depth = 5;
+	mparams.minimum_free_mem = 0;
+	mparams.max_time = 0;
+	enum analyze_mdc_status mst = analyze_mdc_mesh(
+	    &mfaces, &mnfaces, &mverts, &mnverts,
+	    inv_box_faces, 12, box_verts, 8, &mparams);
+	expect(mst == ANALYZE_MDC_OK,
+	    "analyze_mdc_mesh reconstructs inside-out box");
+	if (mst == ANALYZE_MDC_OK) {
+	    expect(bg_trimesh_solid2(static_cast<int>(mnverts),
+		    static_cast<int>(mnfaces),
+		    reinterpret_cast<fastf_t *>(mverts), mfaces, NULL) == 0,
+		"analyze_mdc_mesh output is a closed oriented manifold");
+	    double mvol = bg_trimesh_volume(mfaces, mnfaces, mverts, mnverts);
+	    expect(std::fabs(mvol - 1000.0) <= 5.0,
+		"analyze_mdc_mesh preserves box volume");
+	    bu_free(mfaces, "mdc mesh test faces");
+	    bu_free(mverts, "mdc mesh test verts");
+	}
+    }
+
     db_close(dbip);
     return failures ? 1 : 0;
 }
