@@ -331,7 +331,6 @@ copy_object(struct ged *gedp,
 	    bu_vls_printf(gedp->ged_result_str, "an error occurred while deleting %s\n", owrite_backup.c_str());
 	    return BRLCAD_ERROR;
 	}
-	db_update_nref(gedp->dbip);
 	cc_data->overwritten++;
     }
 
@@ -418,15 +417,18 @@ ged_concat_core(struct ged *gedp, int argc, const char *argv[])
     // For all incoming objects, compare their names against the current
     // database.  In case of any collisions, generate a new unique name based
     // on the options.  If we can't do this successfully, we can't concat the
-    // databases - do it before making any data changes.
-    FOR_ALL_DIRECTORY_START(dp, cc_data.incoming_dbip) {
-	if (dp->d_major_type == DB5_MAJORTYPE_ATTRIBUTE_ONLY)
-	    continue;
-	if (uniq_name(dp->d_namep, &cc_data) != BRLCAD_OK) {
-	    bu_vls_printf(gedp->ged_result_str, "Name mapping failed for %s, aborting", dp->d_namep);
-	    return BRLCAD_ERROR;
-	}
-    } FOR_ALL_DIRECTORY_END;
+    // databases - do it before making any data changes.  When overwriting,
+    // incoming names are kept verbatim so name_map is unused.
+    if (!cc_data.overwrite) {
+	FOR_ALL_DIRECTORY_START(dp, cc_data.incoming_dbip) {
+	    if (dp->d_major_type == DB5_MAJORTYPE_ATTRIBUTE_ONLY)
+		continue;
+	    if (uniq_name(dp->d_namep, &cc_data) != BRLCAD_OK) {
+		bu_vls_printf(gedp->ged_result_str, "Name mapping failed for %s, aborting", dp->d_namep);
+		return BRLCAD_ERROR;
+	    }
+	} FOR_ALL_DIRECTORY_END;
+    }
 
 
     /* Handle the metadata options first */
