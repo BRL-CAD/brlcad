@@ -1,0 +1,31 @@
+title {Clip and join displacement maps between sample rows}
+units mm
+put heights.data binunif T 5 D {0005000600070008 0006000700080009 00070008000e000a 00080009000a000b}
+put slope.s dsp file {heights.data} name {heights.data} src {o} w {4} n {4} sm {1} cut {a} stom {6 0 0 10 0 4 0 8 0 0 2 4 0 0 0 2}
+put reflected.s dsp file {heights.data} name {heights.data} src {o} w {4} n {4} sm {0} cut {a} stom {-6 0 0 28 0 4 0 8 0 0 2 4 0 0 0 2}
+put window.s arb8 V1 {5.75 4.25 0} V2 {12.5 4.25 0} V3 {12.5 9.5 0} V4 {5.75 9.5 0} V5 {5.75 4.25 20} V6 {12.5 4.25 20} V7 {12.5 9.5 20} V8 {5.75 9.5 20}
+put low.s arb8 V1 {5.75 4.25 0} V2 {12.5 4.25 0} V3 {12.5 9.5 0} V4 {5.75 9.5 0} V5 {5.75 4.25 6} V6 {12.5 4.25 6} V7 {12.5 9.5 6} V8 {5.75 9.5 6}
+put slope.r comb region yes tree {+ {l slope.s} {l window.s}}
+put reflected.r comb region yes tree {+ {l window.s} {l reflected.s}}
+put low.r comb region yes tree {+ {l slope.s} {l low.s}}
+put ramp.data binunif T 5 D {0000000100020003 0000000100020003 0000000100020003 0000000100020003}
+put ramp.s dsp file {ramp.data} name {ramp.data} src {o} w {4} n {4} sm {0} cut {l} stom {1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1}
+put strip.s arb8 V1 {-1 0.25 -1} V2 {2.5 0.25 -1} V3 {2.5 2.5 -1} V4 {-1 2.5 -1} V5 {-1 0.25 4} V6 {2.5 0.25 4} V7 {2.5 2.5 4} V8 {-1 2.5 4}
+put ramp.r comb region yes tree {+ {l ramp.s} {l strip.s}}
+put dense.data binunif T 5 D {
+@DENSE_SAMPLES@}
+put dense.s dsp file {dense.data} name {dense.data} src {o} w {257} n {257} sm {0} cut {a} stom {0.25 0 0 5 0 0.25 0 4 0 0 1 2 0 0 0 1}
+put reversed_rows.s dsp file {heights.data} name {heights.data} src {o} w {4} n {4} sm {0} cut {a} stom {6 0 0 10 0 -4 0 20 0 0 2 4 0 0 0 2}
+put west.s arb8 V1 {4 3 0} V2 {8.25 3 0} V3 {10.25 11 0} V4 {4 11 0} V5 {4 3 20} V6 {8.25 3 20} V7 {10.25 11 20} V8 {4 11 20}
+put east.s arb8 V1 {8.25 3 0} V2 {15 3 0} V3 {15 11 0} V4 {10.25 11 0} V5 {8.25 3 20} V6 {15 3 20} V7 {15 11 20} V8 {10.25 11 20}
+put west.c comb region no tree {+ {l slope.s} {l west.s}}
+put tiles.r comb region yes tree {u {l west.c} {+ {l east.s} {l dense.s}}}
+put continuous.r comb region yes tree {u {+ {l dense.s} {l west.s}} {+ {l east.s} {l dense.s}}}
+put left.s arb8 V1 {-12 20 -1} V2 {8 -10 -1} V3 {8 -10 20} V4 {-12 20 20} V5 {9.25 8.5 -1} V6 {9.25 8.5 -1} V7 {9.25 8.5 20} V8 {9.25 8.5 20}
+put right.s arb8 V1 {8 -10 -1} V2 {32 20 -1} V3 {32 20 20} V4 {8 -10 20} V5 {9.25 8.5 -1} V6 {9.25 8.5 -1} V7 {9.25 8.5 20} V8 {9.25 8.5 20}
+put top.s arb8 V1 {32 20 -1} V2 {-12 20 -1} V3 {-12 20 20} V4 {32 20 20} V5 {9.25 8.5 -1} V6 {9.25 8.5 -1} V7 {9.25 8.5 20} V8 {9.25 8.5 20}
+put junction.r comb region yes tree {u {u {+ {l slope.s} {l left.s}} {+ {l right.s} {l reversed_rows.s}}} {+ {l dense.s} {l top.s}}}
+put ball.s ell V {9.2 7.1 6.2} A {4.65 0 0} B {0 4.65 0} C {0 0 4.65}
+put ball.r comb region yes tree {- {- {l ball.s} {l west.c}} {+ {l dense.s} {l east.s}}}
+put shallow.s ell V {13.0625 6.0625 7.003} A {3 0 0} B {0 3 0} C {0 0 3}
+put shallow.r comb region yes tree {- {l shallow.s} {u {l west.c} {+ {l dense.s} {l east.s}}}}
