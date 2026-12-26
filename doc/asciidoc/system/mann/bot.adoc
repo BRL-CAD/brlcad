@@ -17,7 +17,7 @@ bot [-v] [-V] [-C [0-255|0-255|0-255]] {subcommand} {subcommand arguments}
 
 [source]
 ----
-check {degen_faces | extra_edges | flipped_edges | manifold | open_edges | solid} {objname}
+check [degen_faces | extra_edges | flipped_edges | manifold | open_edges | solid] {objname}
 ----
 
 

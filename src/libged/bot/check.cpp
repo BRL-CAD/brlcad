@@ -255,8 +255,10 @@ draw_edges(struct ged *gedp, struct rt_bot_internal *bot, int num_edges, int edg
 {
     struct bu_list *vhead;
     point_t a,b;
-    unsigned char draw_color[3];
-    bu_color_to_rgb_chars(color, draw_color);
+    /* color is NULL when the user did not ask for one */
+    unsigned char draw_color[3] = {255, 255, 0};
+    if (color)
+	bu_color_to_rgb_chars(color, draw_color);
     struct bv_vlblock *vbp;
     struct bu_list local_vlist;
 
@@ -305,7 +307,7 @@ _bot_check_msgs(void *bs, int argc, const char **argv, const char *us, const cha
 extern "C" int
 _bot_cmd_degen_faces(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] degen_faces <objname>";
+    const char *usage_string = "bot [options] check degen_faces <objname>";
     const char *purpose_string = "Check BoT for degenerate faces";
     if (_bot_check_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -369,8 +371,8 @@ _bot_cmd_degen_faces(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_extra_edges(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] extra_edges <objname>";
-    const char *purpose_string = "Check BoT for edges which are not part of any triangle faces";
+    const char *usage_string = "bot [options] check extra_edges <objname>";
+    const char *purpose_string = "Check BoT for edges which are shared by more than two triangle faces";
     if (_bot_check_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
     }
@@ -442,7 +444,7 @@ _bot_cmd_extra_edges(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_flipped_edges(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] flipped_edges <objname>";
+    const char *usage_string = "bot [options] check flipped_edges <objname>";
     const char *purpose_string = "Check BoT for edges which are incorrectly oriented";
     if (_bot_check_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -515,7 +517,7 @@ _bot_cmd_flipped_edges(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_manifold(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] manifold <objname>";
+    const char *usage_string = "bot [options] check manifold <objname>";
     const char *purpose_string = "Check BoT for validity using the Manifold library";
     if (_bot_check_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -533,8 +535,8 @@ _bot_cmd_manifold(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_open_edges(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] open_edges <objname>";
-    const char *purpose_string = "Check BoT for edges which are not connected to two triangle faces";
+    const char *usage_string = "bot [options] check open_edges <objname>";
+    const char *purpose_string = "Check BoT for edges which are used by only one triangle face";
     if (_bot_check_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
     }

@@ -10,7 +10,7 @@ bot check - Test a BoT to determine if it satisfies validity criteria.
 
 [source]
 ----
-bot check [degen_faces] [extra_edges] [flipped_edges] [manifold] [open_edges] [solid] {input_bot}
+bot check [degen_faces | extra_edges | flipped_edges | manifold | open_edges | solid] {input_bot}
 ----
 
 
@@ -21,7 +21,7 @@ One of the more common problems a modeler faces when working with triangle based
 
 To help recognize when this is happening, the *bot check* provides users with a variety of routines to look for problems. By default _all_ checks are applied (the _solid_ test). If a "1" is returned, all tests passed and the mesh is a valid solid, defining an inside and an outside. Otherwise, a "0" is returned to indicate failure.
 
-If more specific information is needed, subcommands can be added to individually run specific checks. The __solid__ and __manifold__ checks return "1" if the mesh passes and "0" if it does not. The __degen_faces__, __extra_edges__, __flipped_edges__, and __open_edges__ checks each look for one kind of problem and do the opposite: they return "1" if that problem is found and "0" if it is not.
+If more specific information is needed, a subcommand can be added to run one specific check. The __solid__ and __manifold__ checks return "1" if the mesh passes and "0" if it does not. The __degen_faces__, __extra_edges__, __flipped_edges__, and __open_edges__ checks each look for one kind of problem and do the opposite: they return "1" if that problem is found and "0" if it is not.
 
 
 [[bot_check_subcommands]]
@@ -29,7 +29,7 @@ If more specific information is needed, subcommands can be added to individually
 
 
 *degen_faces*::
-Look for faces that have zero surface area (for example, if a triangle is specified using the same point for both vertices on one of the edges.)
+Look for faces that refer to the same vertex more than once. A face whose three different vertices lie on a line also has zero surface area, but is not reported.
 
 
 
@@ -59,7 +59,7 @@ Look for unmated edges, which should not exist in a proper manifold mesh.
 
 
 *solid*::
-Run all of the checks, passing only if each individual check is successful.
+Run all of the checks, passing only if each individual check is successful. A plate mode BoT is always considered solid, and passes without any checks being run.
 
 
 
