@@ -91,6 +91,43 @@ check_object(struct db_i *dbip, const char *name, unsigned int minor_type,
 	bu_free_external(&ext);
     }
 
+    /* ASCII databases use the same D argument as get and adjust.
+     * Verify host values, since a second byte swap could hide a
+     * broken conversion in a purely textual round trip. */
+    struct bu_vls data = BU_VLS_INIT_ZERO;
+    struct bu_vls log = BU_VLS_INIT_ZERO;
+    if (intern.idb_meth->ft_get(&data, &intern, "D") != BRLCAD_OK) {
+	record_failure("could not get BINUNIF data");
+    } else {
+	const char *args[] = {"D", bu_vls_cstr(&data)};
+	if (intern.idb_meth->ft_adjust(&log, &intern, 2, args) != BRLCAD_OK ||
+	    bip->count != count || !bip->u.uint8 ||
+	    memcmp(bip->u.uint8, expected, count * item_size)) {
+	    bu_log("Object %s\n", name);
+	    record_failure("BINUNIF values changed during ASCII round trip");
+	}
+    }
+    if (minor_type == DB5_MINORTYPE_BINU_16BITINT_U) {
+	const char *invalid[] = {"1234ff", "01xz", "123"};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+	    const char *args[] = {"D", invalid[i]};
+	    if (intern.idb_meth->ft_adjust(&log, &intern, 2, args) == BRLCAD_OK ||
+		bip->count != count || !bip->u.uint8 ||
+		memcmp(bip->u.uint8, expected, count * item_size))
+		record_failure("invalid BINUNIF data accepted or original values lost");
+	}
+	const char *split[] = {"D", "a BC d"};
+	if (intern.idb_meth->ft_adjust(&log, &intern, 2, split) != BRLCAD_OK ||
+	    bip->count != 1 || !bip->u.uint16 || bip->u.uint16[0] != 0xabcd)
+	    record_failure("BINUNIF element split across list items was lost");
+	const char *empty[] = {"D", ""};
+	if (intern.idb_meth->ft_adjust(&log, &intern, 2, empty) != BRLCAD_OK ||
+	    bip->count || bip->u.uint8)
+	    record_failure("empty BINUNIF data did not clear the array");
+    }
+    bu_vls_free(&data);
+    bu_vls_free(&log);
+
     rt_db_free_internal(&intern);
 }
 

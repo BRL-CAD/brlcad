@@ -147,41 +147,10 @@ binunif_host_to_network(unsigned char *dest, const unsigned char *src,
 }
 
 
-
-/**
- * Import a uniform-array binary object from the database format to
- * the internal structure.
- */
-int
-rt_binunif_import5_minor_type(struct rt_db_internal *ip,
-			      const struct bu_external *ep,
-			      const mat_t UNUSED(mat),
-			      const struct db_i *dbip,
-			      struct resource *resp,
-			      int minor_type)
+static int
+binunif_read_values(struct rt_binunif_internal *bip, const struct bu_external *ep)
 {
-    struct rt_binunif_internal *bip;
     size_t width;
-
-    BU_CK_EXTERNAL(ep);
-    if (dbip) RT_CK_DBI(dbip);
-    if (resp) RT_CK_RESOURCE(resp);
-
-    /*
-     * There's no particular size to expect
-     *
-     * BU_ASSERT(ep->ext_nbytes == SIZEOF_NETWORK_DOUBLE * 3*4);
-     */
-
-    RT_CK_DB_INTERNAL(ip);
-    ip->idb_major_type = DB5_MAJORTYPE_BINARY_UNIF;
-    ip->idb_minor_type = minor_type;
-    ip->idb_meth = &OBJ[ID_BINUNIF];
-    BU_ALLOC(ip->idb_ptr, struct rt_binunif_internal);
-
-    bip = (struct rt_binunif_internal *)ip->idb_ptr;
-    bip->magic = RT_BINUNIF_INTERNAL_MAGIC;
-    bip->type = minor_type;
 
     /*
      * Convert from database (network) to internal (host) format
@@ -220,6 +189,38 @@ rt_binunif_import5_minor_type(struct rt_db_internal *ip,
     }
 
     return 0;		/* OK */
+}
+
+
+/**
+ * Import a uniform-array binary object from the database format to
+ * the internal structure.
+ */
+int
+rt_binunif_import5_minor_type(struct rt_db_internal *ip,
+			      const struct bu_external *ep,
+			      const mat_t UNUSED(mat),
+			      const struct db_i *dbip,
+			      struct resource *resp,
+			      int minor_type)
+{
+    struct rt_binunif_internal *bip;
+
+    BU_CK_EXTERNAL(ep);
+    if (dbip) RT_CK_DBI(dbip);
+    if (resp) RT_CK_RESOURCE(resp);
+
+    RT_CK_DB_INTERNAL(ip);
+    ip->idb_major_type = DB5_MAJORTYPE_BINARY_UNIF;
+    ip->idb_minor_type = minor_type;
+    ip->idb_meth = &OBJ[ID_BINUNIF];
+    BU_ALLOC(ip->idb_ptr, struct rt_binunif_internal);
+
+    bip = (struct rt_binunif_internal *)ip->idb_ptr;
+    bip->magic = RT_BINUNIF_INTERNAL_MAGIC;
+    bip->type = minor_type;
+
+    return binunif_read_values(bip, ep);
 }
 
 
@@ -547,6 +548,63 @@ rt_binunif_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const
     return BRLCAD_OK;
 }
 
+
+/* The ASCII D field contains the network bytes emitted by
+ * rt_binunif_get. List boundaries carry no element alignment. */
+static int
+binunif_set_hex(struct bu_vls *logstr, struct rt_binunif_internal *bip,
+	int count, const char **items)
+{
+    struct bu_external ext = BU_EXTERNAL_INIT_ZERO;
+    struct rt_binunif_internal decoded = {0};
+    size_t digits = 0;
+
+    if (bip->type < 0 || bip->type > DB5_MINORTYPE_BINU_64BITINT ||
+	!binu_sizes[bip->type]) {
+	bu_vls_printf(logstr, "Invalid binary type %d", bip->type);
+	return BRLCAD_ERROR;
+    }
+    for (int i = 0; i < count; ++i)
+	digits += strlen(items[i]);
+    if (digits % (2 * binu_sizes[bip->type])) {
+	bu_vls_strcat(logstr, "Hex data must contain complete binary elements");
+	return BRLCAD_ERROR;
+    }
+
+    if (digits) {
+	ext.ext_nbytes = digits / 2;
+	ext.ext_buf = (unsigned char *)bu_malloc(ext.ext_nbytes, "BINUNIF network bytes");
+	size_t pos = 0;
+	for (int i = 0; i < count; ++i) {
+	    for (const char *s = items[i]; *s; ++s) {
+		const unsigned char ch = (unsigned char)*s;
+		if (!isxdigit(ch)) {
+		    bu_vls_strcat(logstr, "Invalid hex digit in binary data");
+		    bu_free_external(&ext);
+		    return BRLCAD_ERROR;
+		}
+		const int digit = isdigit(ch) ? ch - '0' : tolower(ch) - 'a' + 10;
+		if (pos % 2)
+		    ext.ext_buf[pos / 2] |= digit;
+		else
+		    ext.ext_buf[pos / 2] = digit << 4;
+		++pos;
+	    }
+	}
+	decoded.type = bip->type;
+	const int ret = binunif_read_values(&decoded, &ext);
+	bu_free_external(&ext);
+	if (ret)
+	    return BRLCAD_ERROR;
+    }
+
+    bu_free(bip->u.uint8, "binary data");
+    bip->u = decoded.u;
+    bip->count = decoded.count;
+    return BRLCAD_OK;
+}
+
+
 C_DECL int
 rt_binunif_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, const char **argv)
 {
@@ -652,46 +710,13 @@ rt_binunif_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc
 	    }
 	} else if (BU_STR_EQUAL(argv[0], "D")) {
 	    int list_len;
-	    const char **obj_array;
-	    unsigned char *buf, *d;
-	    const char *s;
-	    size_t hexlen;
-	    unsigned int h;
-
-	    /* split initial list */
-	    if (bu_argv_from_tcl_list(argv[1], &list_len, (const char ***)&obj_array) != 0) {
-		return -1;
-	    }
-
-	    hexlen = 0;
-	    for (i = 0; i < (size_t)list_len; i++) {
-		hexlen += strlen(obj_array[i]);
-	    }
-
-	    if (hexlen % 2) {
-		bu_vls_printf(logstr, "Hex form of binary data must have an even number of hex digits");
-		bu_free((char *)obj_array, "obj array");
+	    const char **items;
+	    if (bu_argv_from_tcl_list(argv[1], &list_len, &items) != 0)
 		return BRLCAD_ERROR;
-	    }
-
-	    buf = (unsigned char *)bu_malloc(hexlen / 2, "tcladjust binary data");
-	    d = buf;
-	    for (i = 0; i < (size_t)list_len; i++) {
-		s = obj_array[i];
-		while (*s) {
-		    sscanf(s, "%2x", &h);
-		    *d++ = h;
-		    s += 2;
-		}
-	    }
-
-	    if (bip->u.uint8) {
-		bu_free(bip->u.uint8, "binary data");
-	    }
-	    bip->u.uint8 = buf;
-	    bip->count = hexlen / 2 / binu_sizes[bip->type];
-
-	    bu_free((char *)obj_array, "obj array");
+	    int ret = binunif_set_hex(logstr, bip, list_len, items);
+	    bu_free((char *)items, "BINUNIF data list");
+	    if (ret != BRLCAD_OK)
+		return ret;
 	}
 
 	argc -= 2;
