@@ -1814,6 +1814,24 @@ isect_ray_cell_top(struct isect_stuff *isect, struct dsp_bb *dsp_bb)
 	dlog("  miss tri2\n");
     }
 
+    /* The tolerance bands overlap at the diagonal. Where one plane
+     * hit is strictly inside its half-cell, an extrapolation of the
+     * other plane may otherwise win by distance. The two projections
+     * use opposite corners, so each owns alpha + beta <= 1. Keep two
+     * genuine crossings of a folded cell and retain the existing
+     * tolerance handling when neither side resolves ownership.
+     */
+    if (n_tri == 2) {
+	const fastf_t first = ab_first[X] + ab_first[Y];
+	const fastf_t second = ab_second[X] + ab_second[Y];
+	if (first > 1.0 && second < 1.0) {
+	    tri_hit[0] = tri_hit[1];
+	    n_tri = 1;
+	} else if (second > 1.0 && first < 1.0) {
+	    n_tri = 1;
+	}
+    }
+
     /* Sort triangle hits by distance (insertion sort, ≤2 elements) */
     if (n_tri == 2 && tri_hit[0].hit_dist > tri_hit[1].hit_dist) {
 	struct hit tmp = tri_hit[0]; tri_hit[0] = tri_hit[1]; tri_hit[1] = tmp;
@@ -3600,6 +3618,30 @@ dsp_get_data(struct rt_dsp_internal *dsp_ip, const struct db_i *dbip)
     return 1;
 }
 
+void
+rt_dsp_update_mtos(struct rt_dsp_internal *dsp)
+{
+    /* A large model offset can become a pivot in the general inverse.
+     * Cancellation then perturbs the grid axes and moves ray hits even
+     * far from the origin.  For [A t; 0 s], solve for the axes first
+     * and restore the inverse translation -A^-1 t / s separately.
+     */
+    mat_t linear;
+    vect_t offset, inverse;
+    if (!VZERO(&dsp->dsp_stom[12]) || ZERO(dsp->dsp_stom[MSA])) {
+	bn_mat_inv(dsp->dsp_mtos, dsp->dsp_stom);
+	return;
+    }
+    MAT_COPY(linear, dsp->dsp_stom);
+    MAT_DELTAS_GET(offset, linear);
+    MAT_DELTAS(linear, 0.0, 0.0, 0.0);
+    bn_mat_inv(dsp->dsp_mtos, linear);
+    MAT3X3VEC(inverse, dsp->dsp_mtos, offset);
+    VSCALE(inverse, inverse, -dsp->dsp_mtos[MSA]);
+    MAT_DELTAS_VEC(dsp->dsp_mtos, inverse);
+}
+
+
 C_DECL int
 rt_dsp_mat(struct rt_db_internal *rop, const mat_t mat, const struct rt_db_internal *ip)
 {
@@ -3615,7 +3657,7 @@ rt_dsp_mat(struct rt_db_internal *rop, const mat_t mat, const struct rt_db_inter
 
     MAT_COPY(tmp, tip->dsp_stom);
     bn_mat_mul(top->dsp_stom, mat, tmp);
-    bn_mat_inv(top->dsp_mtos, top->dsp_stom);
+    rt_dsp_update_mtos(top);
 
     return BRLCAD_OK;
 }
@@ -3810,7 +3852,6 @@ rt_dsp_import5(struct rt_db_internal *ip, const struct bu_external *ep, register
     MAT_COPY(dsp_ip->dsp_stom, scanmat); /* double to fastf_t */
 
     cp += SIZEOF_NETWORK_DOUBLE * ELEMENTS_PER_MAT;
-    bn_mat_inv(dsp_ip->dsp_mtos, dsp_ip->dsp_stom);
 
     /* convert smooth flag */
     dsp_ip->dsp_smooth = dsp_get_uint16(cp);

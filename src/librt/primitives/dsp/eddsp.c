@@ -35,6 +35,7 @@
 #include "wdb.h"
 
 #include "../edit_private.h"
+#include "./dsp.h"
 
 #define ECMD_DSP_FNAME		25056	/* set DSP file name */
 #define ECMD_DSP_FSIZE		25057	/* set DSP file size */
@@ -404,7 +405,7 @@ dsp_scale(struct rt_edit *s, struct rt_dsp_internal *dsp, int axis)
 
     bn_mat_mul(m, dsp->dsp_stom, scalemat);
     MAT_COPY(dsp->dsp_stom, m);
-    bn_mat_inv(dsp->dsp_mtos, dsp->dsp_stom);
+    rt_dsp_update_mtos(dsp);
 
     return BRLCAD_OK;
 }
