@@ -1,8 +1,9 @@
 B-REP TO CSG IMPLICIT CONVERSION AND SUPPORTING BOOLEAN GEOMETRY
 Research findings and implementation plan
 
-Status: design and planning document; no implementation has begun
-Date: 2026-08-01
+Status: B-Rep-to-CSG design remains planned; supporting CSG-to-B-Rep
+        hardening and corpus validation are implemented
+Updated: 2026-10-07
 
 
 1. PURPOSE AND SCOPE
@@ -243,7 +244,7 @@ db/m35.asc, db/havoc.asc, db/terra.asc, db/goliath.asc, and db/moss.asc are
 available as broader real-model inputs.  They are valuable stress tests but
 must not replace small, generated, single-purpose regression cases.
 
-There is currently no committed matrix recording:
+There is still no committed B-Rep-to-CSG recognition matrix recording:
 
   * expected recognized primitive parameters;
   * expected face-to-feature assignments;
@@ -255,16 +256,16 @@ There is currently no committed matrix recording:
 
 3.8 Current CSG-to-B-Rep evaluator
 
-src/librt/comb/comb_brep.cpp recursively converts leaves through ft_brep and
-calls ON_Boolean at every internal Boolean node.  It has no options object,
-work budget, perturb retry, result validation policy, or diagnostic record.
+The component tests in test_brep_corpus exercise CSG-to-B-Rep evaluation
+on share/db examples.  Each combination runs in a separate process.  The
+tests record conversion failures and timeouts, validate B-Rep topology
+and compare material intervals with the source CSG using Crofton rays.
+Recognition still needs the parameter, face coverage and tree checks in
+section 3.7, even when the round trip preserves all sampled intervals.
 
-The current ON_Boolean implementation contains a critical face-intersection
-bug.  It builds the second vector of Subsurface trees in st2, but tests
-surf_tree2.Count() before calling ON_Intersect.  surf_tree2 is not the
-populated vector in that path, so eligible face pairs are skipped.  The
-temporary branch fixed this by checking st2.size().  This one-line defect
-must be corrected before any current-tree Boolean baseline is meaningful.
+For construction, worker isolation, diagnostics and replay commands, see
+
+  doc/asciidoc/devguides/bool_eval_development.adoc
 
 
 4. TARGET ARCHITECTURE
