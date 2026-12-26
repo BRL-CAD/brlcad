@@ -30,6 +30,61 @@ namespace step {
 
 static constexpr int kDegenerateEdgeValidationSegments = 64;
 
+bool
+RepairCheckpointValidator::IsValid(const ON_Brep &brep)
+{
+    /* After the first failure, walk the same active components as
+     * ON_Brep::IsValid(), including its guard against corrupt indices.
+     * Stop on a failure and retry that slot on the next call.  Across
+     * the pass we pay for each successful local check only once.
+     *
+     * These cursors only set the search order.  Compaction can move a
+     * defect behind a cursor, and a repair can break an earlier face.
+     * The full check below still catches both, as well as failures
+     * which no component check covers. */
+    if (probe_components && (vertex < brep.m_V.Count() ||
+		edge < brep.m_E.Count() || face < brep.m_F.Count() ||
+		trim < brep.m_T.Count())) {
+	if (brep.IsCorrupt(false, true, NULL))
+	    return false;
+	for (; vertex < brep.m_V.Count(); ++vertex) {
+	    if (brep.m_V[vertex].m_vertex_index == vertex &&
+		    !brep.IsValidVertex(vertex, NULL))
+		return false;
+	}
+	for (; edge < brep.m_E.Count(); ++edge) {
+	    if (brep.m_E[edge].m_edge_index == edge &&
+		    !brep.IsValidEdge(edge, NULL))
+		return false;
+	}
+	for (; face < brep.m_F.Count(); ++face) {
+	    if (brep.m_F[face].m_face_index == face &&
+		    !brep.IsValidFace(face, NULL))
+		return false;
+	}
+	/* A replacement pcurve can leave a stale ISO flag even when
+	 * IsValidFace passes.  Like IsValid, classify the underlying
+	 * curve on the proxy subdomain, not the reparameterized trim. */
+	for (; trim < brep.m_T.Count(); ++trim) {
+	    const ON_BrepTrim &t = brep.m_T[trim];
+	    const int si = t.SurfaceIndexOf();
+	    if (t.m_trim_index != trim || si < 0 || t.m_c2i < 0 ||
+		    t.m_c2i >= brep.m_C2.Count())
+		continue;
+	    const ON_Curve *curve = brep.m_C2[t.m_c2i];
+	    const ON_Surface *surface = brep.m_S[si];
+	    const ON_Interval domain = t.ProxyCurveDomain();
+	    if (curve && surface &&
+		    surface->IsIsoparametric(*curve, &domain) != t.m_iso)
+		return false;
+	}
+    }
+    const bool valid = brep.IsValid();
+    probe_components = !valid;
+    return valid;
+}
+
+
 double
 DirectedTrimEndpointRatio(const ON_BrepTrim &trim, double model_tolerance)
 {

@@ -30,6 +30,23 @@ class ON_BrepVertex;
 namespace brlcad {
 namespace step {
 
+/**
+ * Check successive states of one BREP during a bounded repair pass.
+ * Component checks can reject a state early.  Only ON_Brep::IsValid()
+ * can accept it, even if topology was replaced between calls.
+ */
+class RepairCheckpointValidator {
+public:
+    bool IsValid(const ON_Brep &brep);
+
+private:
+    bool probe_components = false;
+    int vertex = 0;
+    int edge = 0;
+    int face = 0;
+    int trim = 0;
+};
+
 double DirectedTrimEndpointRatio(const ON_BrepTrim &trim,
 	double model_tolerance);
 

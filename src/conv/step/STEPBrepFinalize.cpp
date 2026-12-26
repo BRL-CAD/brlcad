@@ -98,15 +98,17 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
      * possible to locate a repair that accidentally detaches one use without
      * hard-coding corpus entity IDs or flooding normal diagnostics. */
     std::set<int> tracked_same_loop_seam_sources;
-    for (int ei = 0; ei < brep->m_E.Count(); ++ei) {
-	const ON_BrepEdge &edge = brep->m_E[ei];
-	if (edge.m_edge_user.i <= 0 || edge.m_ti.Count() != 2)
-	    continue;
-	const ON_BrepTrim *first = brep->Trim(edge.m_ti[0]);
-	const ON_BrepTrim *second = brep->Trim(edge.m_ti[1]);
-	if (first && second && first->m_li >= 0 &&
-		first->m_li == second->m_li)
-	    tracked_same_loop_seam_sources.insert(edge.m_edge_user.i);
+    if (wrapper->Verbose()) {
+	for (int ei = 0; ei < brep->m_E.Count(); ++ei) {
+	    const ON_BrepEdge &edge = brep->m_E[ei];
+	    if (edge.m_edge_user.i <= 0 || edge.m_ti.Count() != 2)
+		continue;
+	    const ON_BrepTrim *first = brep->Trim(edge.m_ti[0]);
+	    const ON_BrepTrim *second = brep->Trim(edge.m_ti[1]);
+	    if (first && second && first->m_li >= 0 &&
+		    first->m_li == second->m_li)
+		tracked_same_loop_seam_sources.insert(edge.m_edge_user.i);
+	}
     }
     const auto source_topology_signature = [brep](int source_edge_id) {
 	std::ostringstream signature;
@@ -223,9 +225,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	{
 	    if (candidate || !brep || brlcad::PullbackWorkCancelled())
 		return;
-	    /* ON_Brep::IsValid() is const; avoid deep-copying large BREPs
-	     * unless the candidate actually validates. */
-	    if (!brep->IsValid())
+	    if (!validator.IsValid(*brep))
 		return;
 	    candidate.reset(new ON_Brep(*brep));
 	    phase = completed_phase;
@@ -236,6 +236,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	STEPWrapper *wrapper;
 	int entity_id;
 	const std::string &entity_type;
+	brlcad::step::RepairCheckpointValidator validator;
 	std::unique_ptr<ON_Brep> candidate;
 	std::string phase;
     } valid_repair_checkpoint(brep, wrapper, entity_id, entity_type);

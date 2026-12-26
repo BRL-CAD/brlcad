@@ -26,6 +26,64 @@ expect(bool condition, const char *message)
     ++failures;
 }
 
+void
+test_repair_checkpoints()
+{
+    /* Count full walks instead of making the test depend on timing. */
+    class TestBrep : public ON_Brep {
+    public:
+	mutable int walks = 0;
+	bool IsValid(ON_TextLog *log) const override
+	{
+	    ++walks;
+	    return ON_Brep::IsValid(log);
+	}
+    } brep;
+    ON_3dPoint corners[8];
+    ON_BoundingBox bounds(ON_3dPoint::Origin, ON_3dPoint(1.0, 1.0, 1.0));
+    if (!bounds.GetCorners(corners) || !ON_BrepBox(corners, &brep) ||
+	    !brep.ON_Brep::IsValid()) {
+	expect(false, "checkpoint fixture starts as a valid box");
+	return;
+    }
+
+    brlcad::step::RepairCheckpointValidator validator;
+    brep.m_V.Last()->m_tolerance = ON_UNSET_VALUE;
+    expect(!validator.IsValid(brep), "the initial invalid vertex is rejected");
+    const int initial_walks = brep.walks;
+    expect(!validator.IsValid(brep) && brep.walks == initial_walks,
+	"a persistent vertex failure avoids another full walk");
+    brep.m_V.Last()->m_tolerance = 0.0;
+    brep.m_E.Last()->m_tolerance = ON_UNSET_VALUE;
+    expect(!validator.IsValid(brep) && brep.walks == initial_walks,
+	"an edge failure is found after repairing the vertex");
+    brep.m_E.Last()->m_tolerance = 0.0;
+    brep.m_L.Last()->m_type = ON_BrepLoop::unknown;
+    expect(!validator.IsValid(brep), "an invalid face is rejected");
+    expect(!validator.IsValid(brep) && brep.walks == initial_walks,
+	"a persistent face failure avoids another full walk");
+
+    brep.m_L.Last()->m_type = ON_BrepLoop::outer;
+    brep.m_L[0].m_type = ON_BrepLoop::unknown;
+    expect(!validator.IsValid(brep),
+	"a newly broken face before the previous failure is still detected");
+    brep.m_L[0].m_type = ON_BrepLoop::outer;
+    const int before_repair = brep.walks;
+    expect(validator.IsValid(brep) && brep.walks == before_repair + 1,
+	"the first valid intermediate receives full validation");
+
+    brlcad::step::RepairCheckpointValidator iso_validator;
+    ON_BrepTrim &trim = *brep.m_T.Last();
+    const ON_Surface::ISO iso = trim.m_iso;
+    trim.m_iso = ON_Surface::not_iso;
+    expect(!iso_validator.IsValid(brep), "a stale ISO flag is rejected");
+    const int iso_walks = brep.walks;
+    expect(!iso_validator.IsValid(brep) && brep.walks == iso_walks,
+	"a persistent ISO mismatch avoids another full walk");
+    trim.m_iso = iso;
+    expect(iso_validator.IsValid(brep), "a repaired ISO flag is reconsidered");
+}
+
 ON_Brep
 one_trim_face()
 {
@@ -209,6 +267,7 @@ int
 main(int, char **argv)
 {
     bu_setprogname(argv[0]);
+    test_repair_checkpoints();
     const double model_tolerance = 1.0e-6;
     ON_Brep before = one_trim_face();
     if (brlcad::step::DirectedTrimEndpointRatio(before.m_T[0],
