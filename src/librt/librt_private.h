@@ -38,6 +38,10 @@
 #include "rt/db4.h"
 #include "raytrace.h"
 
+#ifdef __cplusplus
+class ON_Brep;
+#endif
+
 /* Ramanujan approximation for the circumference of an ellipse with semi-axes a, b.
  * Formula: pi*(a+b) * [1 + 3*h / (10 + sqrt(4 - 3*h))]  where h = ((a-b)/(a+b))^2
  * Note: only the 3*h term is divided by (10+sqrt(...)), NOT the whole (1+3*h). */
@@ -84,6 +88,70 @@ struct rt_bot_resource {
 struct rt_resource_internal {
     struct rt_bot_resource bot;
 };
+
+/* Relative sampling scales used by tolerance-controlled faceted B-Rep
+ * converters.  These values are also exposed as conversion metadata, so keep
+ * the converter and reporting paths tied to the same definitions. */
+#define RT_HRT_BREP_RELATIVE_TOLERANCE 0.001
+#define RT_METABALL_BREP_RELATIVE_TOLERANCE 0.0025
+
+#ifdef __cplusplus
+/* Return a boolean_result so an empty threshold interval and an
+ * exhausted topology budget can be distinguished from bad input. */
+int _rt_vol_brep_status(ON_Brep &out, const struct rt_vol_internal *vol);
+
+/* Clip a DSP to an axis-aligned box in the DSP's sample frame.
+ * Return false to leave the intersection to ordinary evaluation. */
+bool _rt_dsp_brep_window(ON_Brep &result, const struct rt_db_internal *internal,
+	const point_t lower, const point_t upper);
+
+/* Common transverse section of parallel solid extrusions clipped by
+ * two faces of a convex ARB. The inputs must already be validated. */
+bool _rt_brep_clipped_union(ON_Brep &result, const plane_t planes[6],
+	const struct rt_tgc_internal *cylinders, size_t cylinder_count,
+	const struct rt_arb_internal *prisms, size_t prism_count,
+	double distance_tolerance);
+
+/* Convert an ELL while reporting the maximum radial displacement when two
+ * machine-equal axes are represented by one spheroid radius. */
+void _rt_ell_brep_with_info(ON_Brep **brep,
+	const struct rt_db_internal *internal, const struct bn_tol *tol,
+	fastf_t *maximum_approximation);
+
+/* Convert a PIPE while reporting the largest model-space displacement of any
+ * nonzero bend omitted because its B-Rep boundaries are tolerance-coincident.
+ * This is internal conversion metadata, not a certified Hausdorff bound. */
+void _rt_pipe_brep_with_info(ON_Brep **brep,
+	const struct rt_db_internal *internal, const struct bn_tol *tol,
+	fastf_t *maximum_approximation);
+#endif
+
+/* Reuse ray prep's outward planes, including its choice of three
+ * corners on slightly warped faces. Require six full quadrilaterals. */
+struct rt_arb_internal;
+int _rt_arb8_brep_planes(plane_t planes[6], struct rt_arb_internal *arb,
+	const struct bn_tol *tol);
+
+/* A B-Rep needs the vertices of the ray halfspaces even when a stored
+ * ARB corner is slightly off a face.  Keep ordinary tessellation intact. */
+int _rt_arb_tess(struct nmgregion **r, struct model *m,
+	struct rt_db_internal *ip, const struct bn_tol *tol, int for_brep);
+
+/* ARS internal curves carry an extra, non-counted copy of vertex zero at
+ * index pts_per_curve.  Validate that invariant and the tessellator's
+ * existing no-backtracking requirement before constructing NMG topology. */
+int _rt_ars_tessellable(const struct rt_ars_internal *ars,
+	const struct bn_tol *tol, int log_diagnostics);
+
+/* Planar DSP construction scales with sample count. Retain the
+ * former square grid budget while allowing long, narrow profiles. */
+#define RT_DSP_BREP_MAX_SAMPLES (256U * 256U)
+
+/* VOL maps have two guard cells at either end of each axis. */
+#define RT_VOL_PAD 2
+#define RT_VOL_INDEX(nx, ny, x, y, z) \
+    (((((z) + RT_VOL_PAD) * ((ny) + 2 * RT_VOL_PAD) + (y) + RT_VOL_PAD) \
+      * ((nx) + 2 * RT_VOL_PAD)) + (x) + RT_VOL_PAD)
 
 struct db_i_internal {
     uint32_t dbi_magic;

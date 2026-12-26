@@ -105,16 +105,7 @@ __END_DECLS
  * so permissible subscripts run (-2..W+1, -2..N+1).
  * This eliminates special-case code for the boundary conditions.
  */
-#define VOL_XWIDEN 2
-#define VOL_YWIDEN 2
-#define VOL_ZWIDEN 2
-#define VOLIDX(_xdim, _ydim, _xx, _yy, _zz) \
-	(((_zz)+VOL_ZWIDEN) \
-	 * ((_ydim) + VOL_YWIDEN*2) \
-	 + ((_yy)+VOL_YWIDEN)) \
-	* ((_xdim) + VOL_XWIDEN*2) \
-	+ (_xx)+VOL_XWIDEN
-#define VOLMAP(_map, _xdim, _ydim, _xx, _yy, _zz) (_map)[ VOLIDX(_xdim, _ydim, _xx, _yy, _zz) ]
+#define VOLMAP(_map, _xdim, _ydim, _xx, _yy, _zz) (_map)[ RT_VOL_INDEX(_xdim, _ydim, _xx, _yy, _zz) ]
 #define VOL(_vip, _xx, _yy, _zz) VOLMAP((_vip)->map, (_vip)->xdim, (_vip)->ydim, _xx, _yy, _zz)
 
 #define OK(_vip, _v)	((_v) >= (_vip)->lo && (_v) <= (_vip)->hi)
@@ -435,9 +426,9 @@ vol_from_file(const struct bu_mapped_file* mfile, size_t xdim, size_t ydim, size
     size_t nbytes;
 
     /* Get bit map from .bw(5) file */
-    nbytes = (xdim+VOL_XWIDEN*2)*
-	(ydim+VOL_YWIDEN*2)*
-	(zdim+VOL_ZWIDEN*2);
+    nbytes = (xdim+RT_VOL_PAD*2)*
+	(ydim+RT_VOL_PAD*2)*
+	(zdim+RT_VOL_PAD*2);
     *map = (unsigned char *)bu_calloc(1, nbytes, "vol_import4 bitmap");
 
     /* Because of in-memory padding, read each scanline separately */
@@ -726,7 +717,7 @@ get_obj_data(struct rt_vol_internal *vip, const struct db_i *dbip)
 	return -2;
     }
 
-    nbytes = (vip->xdim+VOL_XWIDEN*2)*(vip->ydim+VOL_YWIDEN*2)*(vip->zdim+VOL_ZWIDEN*2);
+    nbytes = (vip->xdim+RT_VOL_PAD*2)*(vip->ydim+RT_VOL_PAD*2)*(vip->zdim+RT_VOL_PAD*2);
 
     size_t y, z;
     if (!vip->map) {

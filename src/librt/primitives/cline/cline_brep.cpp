@@ -37,15 +37,12 @@ extern "C" {
 extern "C" void
 rt_cline_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *tol)
 {
-    struct rt_cline_internal *cip;
     struct rt_pipe_internal *pip;
-
-    RT_CK_DB_INTERNAL(ip);
-    cip = (struct rt_cline_internal *)ip->idb_ptr;
-    RT_CLINE_CK_MAGIC(cip);
-
     BU_ALLOC(pip, struct rt_pipe_internal);
-    rt_cline_to_pipe(pip, ip);
+    if (rt_cline_to_pipe(pip, ip) < 0) {
+	bu_free(pip, "pipe internal");
+	return;
+    }
 
     struct rt_db_internal tmp_internal;
     RT_DB_INTERNAL_INIT(&tmp_internal);
@@ -55,7 +52,7 @@ rt_cline_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol 
     tmp_internal.idb_meth = &OBJ[ID_PIPE];
     rt_pipe_brep(b, &tmp_internal, tol);
 
-    bu_free(pip, "pipe internal");
+    rt_db_free_internal(&tmp_internal);
 }
 
 
