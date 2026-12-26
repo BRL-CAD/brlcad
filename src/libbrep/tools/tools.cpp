@@ -41,84 +41,61 @@ bool ON_NearZero(double val, double epsilon) {
 
 
 double ON_Curve_Get_Tangent(int direction, const ON_Curve* curve, double min, double max, double zero_tol) {
-    double mid;
-    bool tanmin;
-    ON_3dVector tangent;
+    if (ON_NearZero(curve->TangentAt(max)[direction], zero_tol))
+	return max;
+    const double start = curve->TangentAt(min)[direction];
+    if (ON_NearZero(start, zero_tol))
+	return min;
 
-    // first check end points
-    tangent = curve->TangentAt(max);
-    if (direction == 1 && ON_NearZero(tangent.y, zero_tol)) return max;
-    if (direction == 0 && ON_NearZero(tangent.x, zero_tol)) return max;
-    tangent = curve->TangentAt(min);
-    if (direction == 1 && ON_NearZero(tangent.y, zero_tol)) return min;
-    if (direction == 0 && ON_NearZero(tangent.y, zero_tol)) return min;
-
-    tanmin = (tangent[direction] < 0.0);
-    while ((max-min) > zero_tol) {
-	mid = (max + min)/2.0;
-	tangent = curve->TangentAt(mid);
-	if (ON_NearZero(tangent[direction], zero_tol)) {
+    while ((max - min) > zero_tol) {
+	const double mid = min + (max - min) * 0.5;
+	if (!(mid > min && mid < max))
+	    break;
+	const double tangent = curve->TangentAt(mid)[direction];
+	if (ON_NearZero(tangent, zero_tol))
 	    return mid;
-	}
-	if ((tangent[direction] < 0.0) == tanmin) {
+	if ((tangent < 0.0) == (start < 0.0))
 	    min = mid;
-	} else {
+	else
 	    max = mid;
-	}
     }
     return min;
 }
 
 
 double ON_Curve_Get_Horizontal_Tangent(const ON_Curve* curve, double min, double max, double zero_tol) {
-    return ON_Curve_Get_Tangent(1, curve, min, max, zero_tol);
+    return ON_Curve_Get_Tangent(Y, curve, min, max, zero_tol);
 }
 
 
 double ON_Curve_Get_Vertical_Tangent(const ON_Curve* curve, double min, double max, double zero_tol) {
-    return ON_Curve_Get_Tangent(0, curve, min, max, zero_tol);
+    return ON_Curve_Get_Tangent(X, curve, min, max, zero_tol);
 }
 
 
 int ON_Curve_Has_Tangent(const ON_Curve* curve, double ct_min, double ct_max, double t_tol) {
+    const ON_3dVector start = curve->TangentAt(ct_min);
+    const ON_3dVector end = curve->TangentAt(ct_max);
+    const bool x_changed = (start.x < 0.0) != (end.x < 0.0);
+    const bool y_changed = (start.y < 0.0) != (end.y < 0.0);
+    if (x_changed && y_changed)
+	return 3;
 
-    bool tanx1, tanx2, x_changed;
-    bool tany1, tany2, y_changed;
-    bool slopex, slopey;
-    double xdelta, ydelta;
-    ON_3dVector tangent1, tangent2;
-    ON_3dPoint p1, p2;
-    ON_Interval t(ct_min, ct_max);
-
-    tangent1 = curve->TangentAt(t[0]);
-    tangent2 = curve->TangentAt(t[1]);
-
-    tanx1 = (tangent1[0] < 0.0);
-    tanx2 = (tangent2[0] < 0.0);
-    tany1 = (tangent1[1] < 0.0);
-    tany2 = (tangent2[1] < 0.0);
-
-    x_changed =(tanx1 != tanx2);
-    y_changed =(tany1 != tany2);
-
-    if (x_changed && y_changed) return 3; //horz & vert
-    if (x_changed) return 1;//need to get vertical tangent
-    if (y_changed) return 2;//need to find horizontal tangent
-
-    p1 = curve->PointAt(t[0]);
-    p2 = curve->PointAt(t[1]);
-
-    xdelta = (p2[0] - p1[0]);
-    slopex = (xdelta < 0.0);
-    ydelta = (p2[1] - p1[1]);
-    slopey = (ydelta < 0.0);
-
-    // If we have no slope change
-    // in x or y, we have a tangent line
-    if (ON_NearZero(xdelta, t_tol) || ON_NearZero(ydelta, t_tol)) return 0;
-
-    if ((slopex != tanx1) || (slopey != tany1)) return 3;
-
+    // A sign change in one coordinate can hide two turns in the other.
+    // If both end tangents point against the chord, the curve must turn
+    // back along that axis.  Subdivide before searching for a single root.
+    const ON_3dVector chord = curve->PointAt(ct_max) - curve->PointAt(ct_min);
+    for (int axis = X; axis <= Y; ++axis) {
+	if (ON_NearZero(chord[axis], t_tol))
+	    continue;
+	const bool decreasing = chord[axis] < 0.0;
+	if ((start[axis] < 0.0) != decreasing && (end[axis] < 0.0) != decreasing)
+	    return 3;
+    }
+    if (x_changed)
+	return 1;
+    if (y_changed)
+	return 2;
     return 0;
 }
 

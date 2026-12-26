@@ -1577,12 +1577,27 @@ initialBBox(const CurveTree* ctree, const ON_Surface* surf, const ON_Interval& u
     if (!surface_GetBoundingBox(surf, u, v, bb, false)) {
 	return NULL;
     }
-    BBNode* node = new BBNode(ctree, bb, u, v, false, false);
     ON_3dPoint estimate;
     ON_3dVector normal;
     if (!surface_EvNormal(surf, surf->Domain(0).Mid(), surf->Domain(1).Mid(), estimate, normal)) {
-	bu_bomb("Could not evaluate estimate point on surface");
+	// The midpoint can be singular, for example at the pinch of a
+	// horn torus. This point only seeds the closest-point search.
+	// Use the center of a regular quadrant without moving the box.
+	bool found = false;
+	for (double x : {0.25, 0.75}) {
+	    for (double y : {0.25, 0.75}) {
+		if (surface_EvNormal(surf, u.ParameterAt(x), v.ParameterAt(y), estimate, normal)) {
+		    found = true;
+		    break;
+		}
+	    }
+	    if (found)
+		break;
+	}
+	if (!found)
+	    return nullptr;
     }
+    BBNode* node = new BBNode(ctree, bb, u, v, false, false);
     node->m_estimate = estimate;
     node->m_normal = normal;
     node->m_u = u;
@@ -1730,8 +1745,8 @@ SurfaceTree::subdivideSurface(const ON_Surface *localsurf,
 	    do_v_split = 1;
 	}
     }
-
-    ///////////////////////////////////
+    if (!parent)
+	return nullptr;
 
     if (do_both_splits) {
 	ON_Interval firstu(u.Min(), usplit);
