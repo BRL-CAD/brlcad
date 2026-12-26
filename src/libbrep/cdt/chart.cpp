@@ -3583,15 +3583,14 @@ cdt_face_chart::build_pole_wedge(const ON_BrepFace &face,
 	    steiner.push_back(mapped);
     }
 
-    /* A one-pole chart is a disk cut open along a seam.  Without interior
-     * rays, a planar triangulation may use only the triangle between the pole
-     * and the two seam copies adjacent to it.  Those copies are one 3-D
-     * point, so the triangle disappears when the chart is mapped back to the
-     * surface and leaves the pole uncovered.  Constrain every unobstructed
-     * radial connection from the pole.  This is the natural ruling for a
-     * cone and a topology-preserving fan for a spherical cap. */
+    /* With no interior samples, a triangle joining the pole to its two
+     * adjacent seam copies collapses when the copies are welded.  A fan
+     * prevents that collapse and follows the rulings of a cone.  On a
+     * sampled curved cap, however, mandatory pole-to-rim chords bypass the
+     * samples and can fold the mesh through the solid.  Let the interior
+     * points triangulate the cap and refine collapsed seam triangles. */
     if (holes.empty() && (ruled || symbolic_pole_boundary ||
-	    cdt_face_has_seam(face))) {
+	    (steiner.empty() && cdt_face_has_seam(face)))) {
 	const auto apex_position = std::find(outer.begin(), outer.end(), apex);
 	if (apex_position == outer.end()) {
 	    m_failure = "cone chart outline does not contain its apex";
