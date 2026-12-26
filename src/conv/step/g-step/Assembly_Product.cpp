@@ -22,7 +22,7 @@
  *
  */
 
-#include "AP_Common.h"
+#include "Assembly_Product.h"
 #include "STEPGeneratedAPI.h"
 #include "Comb.h"
 #include "Shape_Representation_Relationship.h"

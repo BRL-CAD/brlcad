@@ -139,7 +139,11 @@ SetEnum(STEPentity *entity, const char *name, const char *value)
     SDAI_Enum *target = attribute->Enum();
     if (!target) target = attribute->Logical();
     if (!target) target = attribute->Boolean();
-    return target && target->put(value) == 0;
+    // STEPcode returns the assigned ordinal, with an out-of-range
+    // ordinal for an unknown name. Zero is just the first enumerator.
+    if (!target || !value) return false;
+    const int ordinal = target->put(value);
+    return ordinal >= 0 && ordinal < target->no_elements();
 }
 
 inline bool
@@ -147,7 +151,7 @@ SetLogical(STEPentity *entity, const char *name, Logical value)
 {
     STEPattribute *attribute = Attribute(entity, name);
     SDAI_LOGICAL *target = attribute ? attribute->Logical() : nullptr;
-    return target && target->put(static_cast<int>(value)) == 0;
+    return target && target->put(static_cast<int>(value)) == static_cast<int>(value);
 }
 
 inline bool
@@ -155,7 +159,7 @@ SetBoolean(STEPentity *entity, const char *name, Boolean value)
 {
     STEPattribute *attribute = Attribute(entity, name);
     SDAI_BOOLEAN *target = attribute ? attribute->Boolean() : nullptr;
-    return target && target->put(static_cast<int>(value)) == 0;
+    return target && target->put(static_cast<int>(value)) == static_cast<int>(value);
 }
 
 /** Assign either a direct entity attribute or any depth of nested SELECTs

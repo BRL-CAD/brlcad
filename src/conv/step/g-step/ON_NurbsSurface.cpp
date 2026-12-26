@@ -50,56 +50,31 @@ ON_NurbsSurfaceCV_Initialize(ON_NurbsSurface *insrf, STEPentity *step_srf, ON_Br
 }
 
 
-void
-ON_NurbsSurfaceKnots_to_Aggregates(
-	IntAggregate *u_knot_multiplicities,
-	IntAggregate *v_knot_multiplicities,
-	RealAggregate *u_knots,
-	RealAggregate *v_knots,
-	ON_NurbsSurface *insrf)
+// Expand compressed Bezier patches to their natural unit interval.
+// A reader can otherwise collapse two trims within a short parameter
+// span even when the 3D edges are well separated. The knots and all
+// incident pcurves must undergo the same affine change of coordinates.
+ON_Interval
+STEP_surface_domain(const ON_NurbsSurface &surface, int dir)
 {
+    const ON_Interval domain = surface.Domain(dir);
+    if (domain.IsIncreasing() && domain.Length() < 1.0 &&
+	surface.SpanCount(dir) == 1 && surface.IsClamped(dir))
+	return ON_Interval(0.0, 1.0);
+    return domain;
+}
 
-    /* u knots */
-    int i = 0;
-    while (i < insrf->KnotCount(0)) {
-	int multiplicity_val = insrf->KnotMultiplicity(0, i);
-	/* Add knot */
-	RealNode *knot = new RealNode();
-	knot->value = insrf->Knot(0, i);
-	u_knots->AddNode(knot);
 
-	/* OpenNURBS and STEP have different notions of end knot
-	 * multiplicity - see:
-	 * http://wiki.mcneel.com/developer/onsuperfluousknot
-	 */
-	if ((i == 0) || (i == (insrf->KnotCount(0) - insrf->KnotMultiplicity(0, 0)))) multiplicity_val++;
-
-	/* Set Multiplicity */
-	IntNode *multiplicity = new IntNode();
-	multiplicity->value = multiplicity_val;
-	u_knot_multiplicities->AddNode(multiplicity);
-	i += insrf->KnotMultiplicity(0, i);
+static bool
+surface_knots(STEPentity *spline, const ON_NurbsSurface &surface)
+{
+    for (int dir = 0; dir < 2; ++dir) {
+	if (!STEP_spline_knots(spline, dir ? "v_multiplicities" : "u_multiplicities",
+		dir ? "v_knots" : "u_knots", surface.Order(dir), surface.CVCount(dir),
+		surface.Knot(dir), STEP_surface_domain(surface, dir) != surface.Domain(dir)))
+	    return false;
     }
-
-    /* v knots */
-    i = 0;
-    while (i < insrf->KnotCount(1)) {
-	int multiplicity_val = insrf->KnotMultiplicity(1, i);
-	/* Add knot */
-	RealNode *knot = new RealNode();
-	knot->value = insrf->Knot(1, i);
-	v_knots->AddNode(knot);
-
-	/* OpenNURBS and STEP have different notions of end knot multiplicity -
-	 * see http://wiki.mcneel.com/developer/onsuperfluousknot */
-	if ((i == 0) || (i == (insrf->KnotCount(1) - insrf->KnotMultiplicity(1, 0)))) multiplicity_val++;
-
-	/* Set Multiplicity */
-	IntNode *multiplicity = new IntNode();
-	multiplicity->value = multiplicity_val;
-	v_knot_multiplicities->AddNode(multiplicity);
-	i += insrf->KnotMultiplicity(1, i);
-    }
+    return brlcad::step::SetEnum(spline, "knot_spec", "UNSPECIFIED");
 }
 
 
@@ -144,24 +119,13 @@ Create_Rational_Surface_Aggregate(ON_NurbsSurface *nsurface, ON_Brep_Info_AP203 
 
     /* Set knots */
     stepcomplex = complex_entity->EntityPart("b_spline_surface_with_knots");
-    IntAggregate *u_multiplicities = dynamic_cast<IntAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "u_multiplicities"));
-    IntAggregate *v_multiplicities = dynamic_cast<IntAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "v_multiplicities"));
-    RealAggregate *u_knots = dynamic_cast<RealAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "u_knots"));
-    RealAggregate *v_knots = dynamic_cast<RealAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "v_knots"));
-    if (!u_multiplicities || !v_multiplicities || !u_knots || !v_knots) {
+    if (!surface_knots(stepcomplex, *nsurface)) {
 	delete complex_entity;
-	return NULL;
+	return nullptr;
     }
 
-    ON_NurbsSurfaceKnots_to_Aggregates(u_multiplicities, v_multiplicities, u_knots, v_knots, nsurface);
-
-    brlcad::step::SetEnum(stepcomplex, "knot_spec", "UNSPECIFIED");
-
-    /* Set weights */
+    /* The nested aggregate holds text.  Use the same STEP real writer
+     * as the boundary curves so stream rounding doesn't move the surface. */
     stepcomplex = complex_entity->EntityPart("rational_b_spline_surface");
     GenericAggregate *weights = dynamic_cast<GenericAggregate *>(
 	brlcad::step::Aggregate(stepcomplex, "weights_data"));
@@ -174,7 +138,7 @@ Create_Rational_Surface_Aggregate(ON_NurbsSurface *nsurface, ON_Brep_Info_AP203 
 	ss << "(";
 	for (int j = 0; j < nsurface->CVCount(1); j++) {
 	    if (j != 0) ss << ", ";
-	    ss << nsurface->Weight(i,j);
+	    RealNode(nsurface->Weight(i, j)).STEPwrite(ss);
 	}
 	ss << ")";
 	weights->AddNode(new GenericAggrNode(ss.str().c_str()));
@@ -218,7 +182,6 @@ ON_NurbsSurfaceCV_Finalize_GenericAggregates(ON_Brep_Info_AP203 *info)
 bool
 ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, int i)
 {
-    bool surface_converted = true;
     if (n_surface->IsRational()) {
 	info->surfaces.at(i) = Create_Rational_Surface_Aggregate(n_surface, info);
     } else {
@@ -232,17 +195,10 @@ ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, in
 	info->surf_genagg[curr_surface] = dynamic_cast<GenericAggregate *>(
 	    brlcad::step::Aggregate(curr_surface, "control_points_list"));
 
-	ON_NurbsSurfaceKnots_to_Aggregates(
-	    dynamic_cast<IntAggregate *>(brlcad::step::Aggregate(curr_surface,
-		"u_multiplicities")),
-	    dynamic_cast<IntAggregate *>(brlcad::step::Aggregate(curr_surface,
-		"v_multiplicities")),
-	    dynamic_cast<RealAggregate *>(brlcad::step::Aggregate(curr_surface, "u_knots")),
-	    dynamic_cast<RealAggregate *>(brlcad::step::Aggregate(curr_surface, "v_knots")),
-	    n_surface);
+	if (!surface_knots(curr_surface, *n_surface))
+	    return false;
 
 	brlcad::step::SetEnum(curr_surface, "surface_form", "UNSPECIFIED");
-	brlcad::step::SetEnum(curr_surface, "knot_spec", "UNSPECIFIED");
 	/* TODO - for now, assume the surfaces don't self-intersect - need to figure out how to test this */
 	brlcad::step::SetLogical(curr_surface, "self_intersect", LFalse);
 	brlcad::step::SetLogical(curr_surface, "u_closed",
@@ -250,7 +206,7 @@ ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, in
 	brlcad::step::SetLogical(curr_surface, "v_closed",
 	    n_surface->IsClosed(1) ? LTrue : LFalse);
     }
-    return surface_converted;
+    return info->surfaces.at(i) != nullptr;
 }
 
 

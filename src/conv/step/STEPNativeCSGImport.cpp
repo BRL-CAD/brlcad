@@ -185,7 +185,8 @@ struct STEPNativeCSGImporter {
 	    VMOVE(&points[0], &source[0]);
 	    VMOVE(&points[3], &source[3]);
 	    VMOVE(&points[6], &source[6]);
-	    VMOVE(&points[9], &source[6]);
+	    // The degenerate fourth corner of a BRL-CAD ARB4 repeats V1.
+	    VMOVE(&points[9], &source[0]);
 	    for (size_t i = 4; i < 8; ++i) VMOVE(&points[i * 3], &source[9]);
 	} else {
 	    for (size_t i = 0; i < 8; ++i) VMOVE(&points[i * 3], &source[i * 3]);
