@@ -2273,8 +2273,9 @@ analytic_revsurface_closest_point(
     double candidate_angles[4];
     int candidate_count = 0;
     const auto add_wrapped_angle = [&](double raw_angle) {
-	const double k = std::ceil((ang_min - raw_angle) / two_pi - 1e-12);
-	double a = raw_angle + k * two_pi;
+	double a = raw_angle + std::floor((ang_min - raw_angle) / two_pi) * two_pi;
+	if (a < ang_min - 1e-12)
+	    a += two_pi;
 	if (a >= ang_min - 1e-12 && a <= ang_max + 1e-12) {
 	    a = std::min(std::max(a, ang_min), ang_max);
 	    candidate_angles[candidate_count++] = a;

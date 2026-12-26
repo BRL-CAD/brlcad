@@ -2411,6 +2411,9 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	job.bot_faces.clear();
 	if (partial_brep) {
 	    job.brep = std::move(partial_brep);
+	    repair_face_bound_classification(job.brep.get(), wrapper,
+		job.entity_id, job.entity_type);
+	    job.brep->SetTrimBoundingBoxes(false);
 	    job.status = BREP_INVALID_STRUCTURE;
 	    job.invalidity = "partial_construction";
 	    job.invalid_reason =

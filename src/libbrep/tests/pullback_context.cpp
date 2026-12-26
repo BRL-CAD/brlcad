@@ -246,7 +246,11 @@ exercise_one_nappe_cone_closest_point()
 	ON_3dPoint(42.696, -8.81220306975, 4.81412847801),
 	ON_3dPoint(39.7367078565, -10.3115951022, 5.6332500786),
 	ON_3dPoint(39.7367078565, 10.3115951022, -5.6332500786),
-	ON_3dPoint(42.696, 8.81220306975, -4.81412847801)
+	ON_3dPoint(42.696, 8.81220306975, -4.81412847801),
+	/* Angle just below zero in (-2*pi*1e-12, -1e-12): verifies angle
+	 * wrapping does not drop the primary branch and return phi + pi. */
+	surface.PointAt(ON_2PI - 3.0e-12, 12.0),
+	surface.PointAt(ON_2PI - 5.0e-12, 12.0)
     };
     brlcad::PullbackContext context;
     for (const ON_3dPoint &point : source_points) {
