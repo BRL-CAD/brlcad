@@ -336,32 +336,34 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     VSET(top.r_dir, 1.0, 0.0, -shallow_slope);
     VUNITIZE(bottom.r_dir);
     VUNITIZE(top.r_dir);
-    for (struct xray *cap_ray : {&bottom, &top}) {
-	double cap_in, cap_out;
-	const bool cap_hit = scalar_outer_span(regular_stp->st_meth,
-	    regular_stp, cap_ray, &ap, resp, cap_in, cap_out);
-	struct seg cap_segment = {};
-	regular_stp->st_meth->ft_vshot(&regular_stp, &cap_ray,
-	    &cap_segment, 1, &ap);
-	const double exp_in = cap_offset / cap_ray->r_dir[X];
-	if (!cap_hit ||
-	    !check_batch_span(regular_stp, cap_ray, &ap, &cap_segment, 1) ||
-	    !NEAR_EQUAL(cap_in, exp_in, rtip->rti_tol.dist) ||
-	    !NEAR_EQUAL(cap_segment.seg_in.hit_dist,
-		exp_in, rtip->rti_tol.dist) ||
-	    !(cap_out > cap_in) ||
-	    !(cap_segment.seg_out.hit_dist > cap_segment.seg_in.hit_dist))
-	{
-	    bu_log("TGC shallow-cap scalar span [%g, %g], batch span [%g, %g]\n",
-		cap_in, cap_out, cap_segment.seg_in.hit_dist,
-		cap_segment.seg_out.hit_dist);
-	    regular_stp->st_meth->ft_free(regular_stp);
-	    bu_free(regular_stp, "vshot soltab");
-	    stp->st_meth->ft_free(stp);
-	    bu_free(stp, "vshot soltab");
-	    return 1;
+    // The regular and split cones have the same cap planes.
+    const auto check_caps = [&](struct soltab *cap_stp) {
+	for (struct xray *cap_ray : {&bottom, &top}) {
+	    double cap_in, cap_out;
+	    const bool cap_hit = scalar_outer_span(cap_stp->st_meth,
+		cap_stp, cap_ray, &ap, resp, cap_in, cap_out);
+	    struct seg cap_segment = {};
+	    cap_stp->st_meth->ft_vshot(&cap_stp, &cap_ray,
+		&cap_segment, 1, &ap);
+	    const double exp_in = cap_offset / cap_ray->r_dir[X];
+	    if (!cap_hit ||
+		!check_batch_span(cap_stp, cap_ray, &ap, &cap_segment, 1) ||
+		!NEAR_EQUAL(cap_in, exp_in, rtip->rti_tol.dist) ||
+		!NEAR_EQUAL(cap_segment.seg_in.hit_dist,
+		    exp_in, rtip->rti_tol.dist) ||
+		!NEAR_EQUAL(cap_segment.seg_in.hit_normal[Z],
+		    (cap_ray == &top ? 1.0 : -1.0), rtip->rti_tol.perp) ||
+		!(cap_out > cap_in) ||
+		!(cap_segment.seg_out.hit_dist > cap_segment.seg_in.hit_dist))
+	    {
+		bu_log("TGC shallow-cap scalar span [%g, %g], batch span [%g, %g]\n",
+		    cap_in, cap_out, cap_segment.seg_in.hit_dist,
+		    cap_segment.seg_out.hit_dist);
+		return false;
+	    }
 	}
-    }
+	return true;
+    };
 
     const double large_radius = 1.0e14;
     const double half_chord = 1.0e7;
@@ -491,6 +493,48 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     shallow_taper_stp->st_meth->ft_free(shallow_taper_stp);
     bu_free(shallow_taper_stp, "vshot soltab");
 
+    /* At z = 900 the radii are 550 and 180.1.  Aim at the (3/5, 4/5)
+     * point of that ellipse.  In units of the narrow base the closest
+     * point on this line lies far outside the finite cone. */
+    struct rt_tgc_internal flare = {};
+    flare.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(flare.h, 0.0, 0.0, 1000.0);
+    VSET(flare.a, 1000.0, 0.0, 0.0);
+    VSET(flare.b, 0.0, 0.1, 0.0);
+    VSET(flare.c, 500.0, 0.0, 0.0);
+    VSET(flare.d, 0.0, 200.1, 0.0);
+    struct directory flare_entry;
+    struct soltab *flared = prep_solid(rtip, ID_TGC, &flare, &flare_entry, "flare.s");
+    struct xray flare_ray = {};
+    flare_ray.magic = RT_RAY_MAGIC;
+    const point_t target = {330.0, 144.08, 900.0};
+    VSET(flare_ray.r_dir, 1.0, 0.0001, 0.5);
+    VJOIN1(flare_ray.r_pt, target, -flare.h[Z], flare_ray.r_dir);
+    VUNITIZE(flare_ray.r_dir);
+
+    bool flare_ok = false;
+    if (flared) {
+	struct soltab *flare_solids[] = {regular_stp, flared};
+	struct xray *flare_rays[] = {&generator, &flare_ray};
+	struct seg flare_segments[2] = {};
+	flared->st_meth->ft_vshot(flare_solids, flare_rays, flare_segments, 2, &ap);
+	const double expected_exit = DIST_PNT_PNT(flare_ray.r_pt, target);
+	flare_ok = check_batch_span(flared, &flare_ray, &ap, &flare_segments[1], 1) &&
+	    NEAR_EQUAL(flare_segments[1].seg_out.hit_dist, expected_exit, rtip->rti_tol.dist);
+	if (!flare_ok)
+	    bu_log("TGC exit at %.17g, expected %.17g\n",
+		flare_segments[1].seg_out.hit_dist, expected_exit);
+	flared->st_meth->ft_free(flared);
+	bu_free(flared, "vshot soltab");
+    }
+    if (!flare_ok) {
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+
     struct xray missed = generator;
     missed.r_pt[Y] = 2.0 * regular.a[X];
     struct soltab *contract_solids[4] = {
@@ -564,10 +608,11 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     struct seg split_segments[4] = {};
     split_stp->st_meth->ft_vshot(split_solids, split_rays,
 	split_segments, 4, &ap);
-    if (!check_batch_span(split_stp, &diagonal, &ap, &split_segments[1], 2) ||
+    if (!check_caps(regular_stp) || !check_caps(split_stp) ||
+	!check_batch_span(split_stp, &diagonal, &ap, &split_segments[1], 2) ||
 	!check_batch_span(split_stp, &one_cap, &ap, &split_segments[2], 2) ||
 	!check_batch_span(split_stp, &wall_ray, &ap, &split_segments[3], 2)) {
-	bu_log("TGC batch did not preserve a two-interval outer span\n");
+	bu_log("TGC split cone span or shallow cap check failed\n");
 	split_stp->st_meth->ft_free(split_stp);
 	bu_free(split_stp, "vshot soltab");
 	regular_stp->st_meth->ft_free(regular_stp);
@@ -823,6 +868,64 @@ check_eto_hits(struct rt_i *rtip, struct resource *resp)
 }
 
 
+// A shallow lean can move a long cylinder's far end, or tilt the cap
+// of a broad one, by much more than the distance tolerance. Compare
+// both shot paths with the sections of the original solid.
+static int
+check_skew_cylinders(struct rt_i *rtip, struct resource *resp)
+{
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = resp;
+    const double slope = 0.5 * RT_DOT_TOL;
+    const double tol = rtip->rti_tol.dist;
+    for (bool tall : {true, false}) {
+	const double height = tall ? 100.0 : 1.0;
+	const double radius = tall ? 1.0 : 100.0;
+	struct rt_tgc_internal cylinder = {};
+	cylinder.magic = RT_TGC_INTERNAL_MAGIC;
+	VSET(cylinder.h, slope * height, 0.0, height);
+	VSET(cylinder.a, radius, 0.0, 0.0);
+	VSET(cylinder.b, 0.0, radius, 0.0);
+	VMOVE(cylinder.c, cylinder.a);
+	VMOVE(cylinder.d, cylinder.b);
+	struct directory entry;
+	struct soltab *stp = prep_solid(rtip, ID_TGC, &cylinder, &entry, "skew.s");
+	if (!stp)
+	    return 1;
+
+	struct xray ray = {};
+	ray.magic = RT_RAY_MAGIC;
+	if (tall) {
+	    VSET(ray.r_pt, 0.5 * cylinder.h[X] - 2.0 * radius, 0.0, 0.5 * height);
+	    VSET(ray.r_dir, 1.0, 0.0, 0.0);
+	} else {
+	    VSET(ray.r_pt, 0.5 * radius, 0.0, -height);
+	    VSET(ray.r_dir, 0.0, 0.0, 1.0);
+	}
+	double start, end;
+	struct seg span = {};
+	struct xray *rp = &ray;
+	stp->st_meth->ft_vshot(&stp, &rp, &span, 1, &ap);
+	const double expected = tall ? radius : height;
+	const double last = tall ? 3.0 * radius : 2.0 * height;
+	const bool valid = scalar_outer_span(stp->st_meth, stp, &ray, &ap, resp, start, end) &&
+	    NEAR_EQUAL(start, expected, tol) && NEAR_EQUAL(end, last, tol) &&
+	    span.seg_stp && NEAR_EQUAL(span.seg_in.hit_dist, expected, tol) &&
+	    NEAR_EQUAL(span.seg_out.hit_dist, last, tol);
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	if (!valid) {
+	    bu_log("Skew cylinder %s distances %.12g to %.12g, expected %g to %g\n",
+		tall ? "wall" : "cap", start, end, expected, last);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_hrt_vshot(struct rt_i *rtip, struct resource *resp)
 {
@@ -1018,6 +1121,9 @@ main(int argc, char *argv[])
 
     if (check_eto_hits(rtip, resp))
 	bu_exit(1, "FAIL: ETO scalar/vshot intersection regression\n");
+
+    if (check_skew_cylinders(rtip, resp))
+	bu_exit(1, "FAIL: skew cylinder intersection regression\n");
 
     if (check_hrt_vshot(rtip, resp))
 	bu_exit(1, "FAIL: HRT scalar/vshot compatibility regression\n");
