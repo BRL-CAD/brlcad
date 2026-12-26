@@ -100,6 +100,8 @@ set(
   cmd.c
   cyclic.c
   db_glob.c
+  comb/brep_boolean_worker.cpp
+  comb/brep_section.cpp
   comb/comb.c
   comb/comb_brep.cpp
   comb/comb_mirror.c
@@ -503,6 +505,7 @@ brlcad_addlib(librt "${LIBRT_SOURCES}" "${RT_INCLUDE_DIRS}" "${RT_LOCAL_INCLUDE_
   #   subdirectory unsafe to batch.
   UNITY_BUILD_SKIP
     rt_init.cpp
+    comb/brep_boolean_worker.cpp
     search.cpp
     search_old.cpp
     primitives/vdb/vdb_openvdb.cpp
@@ -578,6 +581,16 @@ if(MUSL_LD)
   )
   set_target_properties(librt PROPERTIES OUTPUT_NAME "librt_")
 endif(MUSL_LD)
+
+# B-Rep evaluation is intentionally hosted out of process.  The reusable
+# protocol, pool, and server implementation live in librt; this executable is
+# only the persistent worker entry point.
+brlcad_addexec(
+  brep_boolean_worker
+  comb/brep_boolean_worker_main.cpp
+  "librt;libbu"
+  NO_MAN
+)
 
 # The following is build code for test applications used during
 # development
