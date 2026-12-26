@@ -420,12 +420,17 @@ togl_doevent(struct dm *dmp, void *UNUSED(client_data), void *vevent)
 	if (togl)
 	    (void)Togl3d_HandleEvent(togl, event);
     }
+#ifndef MAC_OSX_TK
+    /* On Aqua the view keeps its own image, and Tk sends an Expose whenever
+     * anything in the toplevel redraws.  Rendering again here would loop with
+     * the status labels that every frame updates. */
     if (event->type == Expose && event->xexpose.count == 0) {
 	if (dm_make_current(dmp) != BRLCAD_OK)
 	    return BRLCAD_ERROR;
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	dm_set_dirty(dmp, 1);
     }
+#endif
     return TCL_OK;
 }
 
