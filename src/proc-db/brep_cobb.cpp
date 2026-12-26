@@ -44,6 +44,8 @@
 
 #include "common.h"
 
+#include <vector>
+
 #include "bio.h"
 #include "bu/app.h"
 #include "wdb.h"
@@ -221,8 +223,108 @@ ON_CobbSphereFace(double rotation_x, double rotation_z)
     return p1;
 }
 
-/* TODO - Need to find a more compact, efficient way to
- * do this - shouldn't need 24 3d curves... */
+/* Stitch coincident vertices and mated boundary edges across the 6 Cobb
+ * patches so the resulting B-Rep is a true closed manifold solid (6 faces,
+ * 12 edges, 8 vertices) rather than 6 disconnected plates. */
+static void
+stitch_cobb_patches(ON_Brep &b)
+{
+    constexpr double tol = 1.0e-5;
+
+    /* 1. Merge coincident vertices. */
+    std::vector<int> vmap(static_cast<size_t>(b.m_V.Count()), -1);
+    for (int i = 0; i < b.m_V.Count(); ++i) {
+	if (vmap[static_cast<size_t>(i)] >= 0)
+	    continue;
+	vmap[static_cast<size_t>(i)] = i;
+	for (int j = i + 1; j < b.m_V.Count(); ++j) {
+	    if (vmap[static_cast<size_t>(j)] >= 0)
+		continue;
+	    if (b.m_V[i].point.DistanceTo(b.m_V[j].point) <= tol)
+		vmap[static_cast<size_t>(j)] = i;
+	}
+    }
+    for (int ei = 0; ei < b.m_E.Count(); ++ei) {
+	ON_BrepEdge &e = b.m_E[ei];
+	for (int k = 0; k < 2; ++k) {
+	    const int old_v = e.m_vi[k];
+	    const int new_v = vmap[static_cast<size_t>(old_v)];
+	    if (new_v != old_v) {
+		e.m_vi[k] = new_v;
+		b.m_V[new_v].m_ei.Append(ei);
+	    }
+	}
+    }
+    for (int ti = 0; ti < b.m_T.Count(); ++ti) {
+	ON_BrepTrim &tr = b.m_T[ti];
+	tr.m_vi[0] = vmap[static_cast<size_t>(tr.m_vi[0])];
+	tr.m_vi[1] = vmap[static_cast<size_t>(tr.m_vi[1])];
+    }
+    for (int vi = 0; vi < b.m_V.Count(); ++vi) {
+	if (vmap[static_cast<size_t>(vi)] != vi) {
+	    b.m_V[vi].m_ei.Empty();
+	    b.m_V[vi].m_vertex_index = -1;
+	}
+    }
+
+    /* 2. Merge coincident naked edges into mated edges. */
+    for (int i = 0; i < b.m_E.Count(); ++i) {
+	ON_BrepEdge &eA = b.m_E[i];
+	if (eA.m_edge_index == -1 || eA.m_ti.Count() != 1)
+	    continue;
+	const ON_3dPoint a0 = eA.PointAtStart();
+	const ON_3dPoint a1 = eA.PointAtEnd();
+	const ON_3dPoint am = eA.PointAt(eA.Domain().Mid());
+
+	for (int j = i + 1; j < b.m_E.Count(); ++j) {
+	    ON_BrepEdge &eB = b.m_E[j];
+	    if (eB.m_edge_index == -1 || eB.m_ti.Count() != 1)
+		continue;
+	    const ON_3dPoint b0 = eB.PointAtStart();
+	    const ON_3dPoint b1 = eB.PointAtEnd();
+	    const ON_3dPoint bm = eB.PointAt(eB.Domain().Mid());
+	    if (am.DistanceTo(bm) > tol)
+		continue;
+
+	    const bool same_dir = (a0.DistanceTo(b0) <= tol && a1.DistanceTo(b1) <= tol);
+	    const bool opp_dir  = (a0.DistanceTo(b1) <= tol && a1.DistanceTo(b0) <= tol);
+	    if (!same_dir && !opp_dir)
+		continue;
+
+	    const int tiB = eB.m_ti[0];
+	    ON_BrepTrim &tB = b.m_T[tiB];
+	    tB.m_ei = i;
+	    if (opp_dir)
+		tB.m_bRev3d = tB.m_bRev3d ? 0 : 1;
+	    tB.m_type = ON_BrepTrim::mated;
+	    b.m_T[eA.m_ti[0]].m_type = ON_BrepTrim::mated;
+	    eA.m_ti.Append(tiB);
+
+	    /* Detach deleted edge j from its endpoint vertices. */
+	    for (int k = 0; k < 2; ++k) {
+		ON_BrepVertex &v = b.m_V[eB.m_vi[k]];
+		for (int m = v.m_ei.Count() - 1; m >= 0; --m) {
+		    if (v.m_ei[m] == j)
+			v.m_ei.Remove(m);
+		}
+	    }
+	    eB.m_ti.Empty();
+	    eB.m_edge_index = -1;
+	    break;
+	}
+    }
+
+    b.Standardize();
+    b.Compact();
+    b.CullUnused3dCurves();
+    b.SetTrimIsoFlags();
+    b.SetTrimBoundingBoxes(false);
+
+    /* Ensure outward solid orientation. */
+    if (b.SolidOrientation() == -1)
+	b.Flip();
+}
+
 ON_Brep *
 Cobb_Sphere(double UNUSED(radius), ON_3dPoint *UNUSED(origin))
 {
@@ -270,9 +372,7 @@ Cobb_Sphere(double UNUSED(radius), ON_3dPoint *UNUSED(origin))
     b->NewFace(*p6_nurb);
     delete b6;
 
-
-    b->Standardize();
-    b->Compact();
+    stitch_cobb_patches(*b);
 
     return b;
 }

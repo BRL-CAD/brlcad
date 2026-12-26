@@ -33,6 +33,8 @@ set(aet_test_srcs aet.cpp)
 set(aet_test_ctrls aet_00.apng aet_01.apng aet_02.apng aet_03.apng)
 set(texture_test_srcs texture.cpp)
 set(fog_test_srcs fog.cpp)
+set(cobb_edit_test_srcs cobb_edit.cpp)
+set(cobb_edit_test_ctrls cobb_edit.apng)
 
 if(TARGET libdm)
   set(draw_test_libs libged libdm PNG::PNG ZLIB::ZLIB Threads::Threads)
@@ -75,6 +77,21 @@ if(TARGET libdm)
     brlcad_addexec(ged_test_draw_texture "${texture_test_srcs}" "libged;libdm;libwdb" TEST)
     ged_draw_test_dependencies(ged_test_draw_texture ${draw_test_deps})
     brlcad_add_test(NAME ged_test_drawing_texture COMMAND ged_test_draw_texture)
+
+    brlcad_addexec(ged_test_cobb_edit "${cobb_edit_test_srcs};${draw_test_common_srcs}" "${draw_test_libs};libicv;libbrep" TEST)
+    ged_draw_test_dependencies(ged_test_cobb_edit ${draw_test_deps})
+    cmake_language(
+      DEFER DIRECTORY "${CMAKE_SOURCE_DIR}"
+      CALL ged_draw_test_dependencies ged_test_cobb_edit brep_cobb
+    )
+    brlcad_add_test(
+      NAME ged_test_drawing_cobb_edit
+      COMMAND ged_test_cobb_edit -b $<TARGET_FILE:brep_cobb> -c "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_property(TEST ged_test_drawing_cobb_edit APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+    distclean(${CMAKE_CURRENT_BINARY_DIR}/cobb_edit.apng)
+    distclean(${CMAKE_CURRENT_BINARY_DIR}/cobb_edit_tmp.g)
+    distclean(${CMAKE_CURRENT_BINARY_DIR}/ged_cobb_edit_test_cache)
   endif()
 
   brlcad_addexec(ged_test_select_draw "${select_test_srcs};${draw_test_common_srcs}" "${draw_test_libs}" TEST)
@@ -122,6 +139,8 @@ cmakefiles(
   ${aet_test_ctrls}
   ${texture_test_srcs}
   ${fog_test_srcs}
+  ${cobb_edit_test_srcs}
+  ${cobb_edit_test_ctrls}
 )
 
 cmakefiles(CMakeLists.txt)
