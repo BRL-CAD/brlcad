@@ -110,6 +110,7 @@ set(
   LIBBG_SOURCES
   aabb_ray.c
   ballpivot.cpp
+  bezier.cpp
   chull.c
   chull2.cpp
   QuickHull.cpp
@@ -176,6 +177,7 @@ brlcad_addlib(libbg "${LIBBG_SOURCES}" "" "${BG_INCLUDE_DIRS}"
   UNITY_BUILD_SKIP
     polygon.c
     polygon_triangulate.cpp
+    bezier.cpp
     spsr.cpp
     trimesh_isect.cpp
     trimesh_plot3.cpp
@@ -191,33 +193,39 @@ foreach(_bg_target libbg libbg-obj libbg-static libbg-brlcad-obj)
 endforeach()
 set_target_properties(libbg PROPERTIES VERSION 20.0.1 SOVERSION 20)
 
-# Detria's adaptive predicates rely on the floating-point expression tree in
-# detria.hpp.  Keep its single translation unit out of unity builds and forbid
+# Adaptive polygon predicates and conic expansions rely on their floating-point
+# expression trees. Keep these translation units out of unity builds and forbid
 # contraction, reassociation, and unsafe finite-only assumptions.
 if(MSVC)
   set_source_files_properties(
     polygon_triangulate.cpp
+    bezier.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict"
   )
 else()
-  set(_detria_strict_options)
-  foreach(_detria_flag
+  set(_bg_strict_options)
+  foreach(_bg_strict_flag
       -ffp-contract=off
       -frounding-math
       -fno-associative-math
       -fno-finite-math-only
       -fno-unsafe-math-optimizations)
-    string(MAKE_C_IDENTIFIER "${_detria_flag}" _detria_flag_id)
-    set(_detria_check_var "HAVE_${_detria_flag_id}")
-    check_cxx_compiler_flag("${_detria_flag}" ${_detria_check_var})
-    if(${_detria_check_var})
-      list(APPEND _detria_strict_options "${_detria_flag}")
+    string(MAKE_C_IDENTIFIER "${_bg_strict_flag}" _bg_strict_flag_id)
+    set(_bg_strict_check_var "HAVE_${_bg_strict_flag_id}")
+    check_cxx_compiler_flag("${_bg_strict_flag}" ${_bg_strict_check_var})
+    if(${_bg_strict_check_var})
+      list(APPEND _bg_strict_options "${_bg_strict_flag}")
     endif()
   endforeach()
   set_source_files_properties(
     polygon_triangulate.cpp
-    PROPERTIES COMPILE_OPTIONS "${_detria_strict_options}"
+    bezier.cpp
+    PROPERTIES COMPILE_OPTIONS "${_bg_strict_options}"
   )
+  unset(_bg_strict_options)
+  unset(_bg_strict_flag)
+  unset(_bg_strict_flag_id)
+  unset(_bg_strict_check_var)
 endif()
 
 check_linker_flag("CXX" "-Wno-error=maybe-uninitialized" BG_LINKER_WNO_MAYBE_UNINITIALIZED)

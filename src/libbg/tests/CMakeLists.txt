@@ -179,6 +179,7 @@ brlcad_add_test(NAME bg_plane_pts_coplanar_5  COMMAND bg_test plane_pt 7
 )
 
 brlcad_add_test(NAME bg_plane_make_pnt_3planes COMMAND bg_test plane_pt 8)
+brlcad_add_test(NAME bg_plane_orient3d COMMAND bg_test plane_pt 9)
 
 # For COMMAND bg_test plane_dist, the input format is as follows:
 #

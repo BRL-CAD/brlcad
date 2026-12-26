@@ -36,6 +36,7 @@
 BRLCAD_DIAGNOSTIC_PUSH
 BRLCAD_SUPPRESS_DIAGNOSTICS
 #include <Eigen/SVD>
+#include "predicates.h"
 BRLCAD_DIAGNOSTIC_POP
 
 #include "bu/debug.h"
@@ -47,6 +48,16 @@ BRLCAD_DIAGNOSTIC_POP
 #include "bg/plane.h"
 
 #define UNIT_SQ_TOL 1.0e-13
+
+
+int
+bg_orient3d(const point_t a, const point_t b, const point_t c, const point_t d)
+{
+    // A rounded coordinate difference can make the adaptive predicate
+    // report a nonzero sign even when all four points lie on x = z.
+    const fastf_t det = predicates::exact::orient3d(b, c, d, a);
+    return (det > 0.0) - (det < 0.0);
+}
 
 
 static int
