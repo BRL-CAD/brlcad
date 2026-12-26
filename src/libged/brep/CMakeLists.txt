@@ -52,6 +52,7 @@ set(
   conversion.cpp
   csg.cpp
   dplot.c
+  dplot_loops.cpp
   geometry.cpp
   info.cpp
   intersect.cpp
@@ -69,6 +70,7 @@ ged_plugin_library(ged-brep
   INCLUDES ${BREP_INCLUDE_DIRS}
   SYSTEM_INCLUDES ${BREP_LOCAL_INCLUDE_DIRS}
   LIBS ${BREP_LIBS}
+  RUNTIME_DEPENDS brep_boolean_worker
   UNITY_BUILD_SKIP ${BREP_SRCS}
 )
 
