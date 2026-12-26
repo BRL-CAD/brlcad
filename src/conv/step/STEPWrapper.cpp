@@ -1330,19 +1330,19 @@ STEPWrapper::referenceManager() const
 }
 
 
-static bool
-diagnostic_less(const brlcad::step::Diagnostic &left,
-    const brlcad::step::Diagnostic &right)
+const std::vector<brlcad::step::Diagnostic> &
+STEPWrapper::Diagnostics() const
 {
-    if (left.entity_id != right.entity_id)
-	return left.entity_id < right.entity_id;
-    if (left.severity != right.severity)
-	return static_cast<int>(left.severity) < static_cast<int>(right.severity);
-    if (left.entity_type != right.entity_type)
-	return left.entity_type < right.entity_type;
-    if (left.attribute != right.attribute)
-	return left.attribute < right.attribute;
-    return left.message < right.message;
+    std::lock_guard<std::mutex> guard(diagnostic_mutex);
+    if (diagnostics_dirty) {
+	diagnostics.clear();
+	diagnostics.reserve(diagnostic_map.size());
+	for (std::map<DiagnosticKey, brlcad::step::Diagnostic>::const_iterator it =
+		diagnostic_map.begin(); it != diagnostic_map.end(); ++it)
+	    diagnostics.push_back(it->second);
+	diagnostics_dirty = false;
+    }
+    return diagnostics;
 }
 
 
@@ -1376,19 +1376,21 @@ STEPWrapper::recordLazyDiagnostic(const brlcad::step::STEPLazyDiagnostic &source
     if (source.severity == 1) severity = brlcad::step::DiagnosticSeverity::Warning;
     if (source.severity == 2) severity = brlcad::step::DiagnosticSeverity::Error;
     if (source.severity >= 3) severity = brlcad::step::DiagnosticSeverity::Fatal;
-    for (std::vector<brlcad::step::Diagnostic>::iterator diagnostic = diagnostics.begin();
-	 diagnostic != diagnostics.end(); ++diagnostic) {
-	if (diagnostic->severity == severity && diagnostic->entity_id ==
-		static_cast<int64_t>(source.entity_id) &&
-	    diagnostic->entity_type == source.entity_type &&
-	    diagnostic->attribute == source.attribute &&
-	    diagnostic->message == source.message) {
-	    diagnostic->file_offset = source.file_offset;
-	    diagnostic->line = source.line;
-	    diagnostic->repeat_count = std::max(diagnostic->repeat_count,
-		source.occurrences);
-	    return;
-	}
+    DiagnosticKey key;
+    key.entity_id = static_cast<int64_t>(source.entity_id);
+    key.severity = static_cast<int>(severity);
+    key.entity_type = source.entity_type;
+    key.attribute = source.attribute;
+    key.message = source.message;
+    std::map<DiagnosticKey, brlcad::step::Diagnostic>::iterator found =
+	diagnostic_map.find(key);
+    if (found != diagnostic_map.end()) {
+	found->second.file_offset = source.file_offset;
+	found->second.line = source.line;
+	found->second.repeat_count = std::max(found->second.repeat_count,
+	    source.occurrences);
+	diagnostics_dirty = true;
+	return;
     }
     brlcad::step::Diagnostic diagnostic;
     diagnostic.severity = severity;
@@ -1399,8 +1401,8 @@ STEPWrapper::recordLazyDiagnostic(const brlcad::step::STEPLazyDiagnostic &source
     diagnostic.attribute = source.attribute;
     diagnostic.message = source.message;
     diagnostic.repeat_count = source.occurrences;
-    diagnostics.insert(std::lower_bound(diagnostics.begin(), diagnostics.end(),
-	diagnostic, diagnostic_less), diagnostic);
+    diagnostic_map.emplace(key, std::move(diagnostic));
+    diagnostics_dirty = true;
 }
 
 void
@@ -1831,12 +1833,18 @@ STEPWrapper::RecordDiagnostic(brlcad::step::DiagnosticSeverity severity, int64_t
 	return;
     }
     std::lock_guard<std::mutex> guard(diagnostic_mutex);
-    for (std::vector<brlcad::step::Diagnostic>::iterator i = diagnostics.begin(); i != diagnostics.end(); ++i) {
-	if (i->severity == severity && i->entity_id == entity_id && i->entity_type == entity_type &&
-	    i->attribute == attribute && i->message == message) {
-	    ++i->repeat_count;
-	    return;
-	}
+    DiagnosticKey key;
+    key.entity_id = entity_id;
+    key.severity = static_cast<int>(severity);
+    key.entity_type = entity_type;
+    key.attribute = attribute;
+    key.message = message;
+    std::map<DiagnosticKey, brlcad::step::Diagnostic>::iterator found =
+	diagnostic_map.find(key);
+    if (found != diagnostic_map.end()) {
+	++found->second.repeat_count;
+	diagnostics_dirty = true;
+	return;
     }
     brlcad::step::Diagnostic diagnostic;
     diagnostic.severity = severity;
@@ -1844,8 +1852,8 @@ STEPWrapper::RecordDiagnostic(brlcad::step::DiagnosticSeverity severity, int64_t
     diagnostic.entity_type = entity_type;
     diagnostic.attribute = attribute;
     diagnostic.message = message;
-    diagnostics.insert(std::lower_bound(diagnostics.begin(), diagnostics.end(),
-	diagnostic, diagnostic_less), diagnostic);
+    diagnostic_map.emplace(key, std::move(diagnostic));
+    diagnostics_dirty = true;
 }
 
 
@@ -1879,14 +1887,18 @@ STEPWrapper::RecordRepair(int64_t entity_id, const std::string &entity_type,
     }
     std::lock_guard<std::mutex> guard(diagnostic_mutex);
     ++statistics.repairs;
-    for (std::vector<brlcad::step::Diagnostic>::iterator i = diagnostics.begin();
-	 i != diagnostics.end(); ++i) {
-	if (i->severity == brlcad::step::DiagnosticSeverity::Information &&
-	    i->entity_id == entity_id && i->entity_type == entity_type &&
-	    i->attribute == attribute && i->message == message) {
-	    ++i->repeat_count;
-	    return;
-	}
+    DiagnosticKey key;
+    key.entity_id = entity_id;
+    key.severity = static_cast<int>(brlcad::step::DiagnosticSeverity::Information);
+    key.entity_type = entity_type;
+    key.attribute = attribute;
+    key.message = message;
+    std::map<DiagnosticKey, brlcad::step::Diagnostic>::iterator found =
+	diagnostic_map.find(key);
+    if (found != diagnostic_map.end()) {
+	++found->second.repeat_count;
+	diagnostics_dirty = true;
+	return;
     }
     brlcad::step::Diagnostic diagnostic;
     diagnostic.severity = brlcad::step::DiagnosticSeverity::Information;
@@ -1894,8 +1906,8 @@ STEPWrapper::RecordRepair(int64_t entity_id, const std::string &entity_type,
     diagnostic.entity_type = entity_type;
     diagnostic.attribute = attribute;
     diagnostic.message = message;
-    diagnostics.insert(std::lower_bound(diagnostics.begin(), diagnostics.end(),
-	diagnostic, diagnostic_less), diagnostic);
+    diagnostic_map.emplace(key, std::move(diagnostic));
+    diagnostics_dirty = true;
 }
 
 
@@ -2005,16 +2017,25 @@ STEPWrapper::CommitCurveInferenceTransaction(
 		accepted.begin(); inference != accepted.end(); ++inference)
 	    resolved_edges.insert(inference->edge_entity_id);
 	std::lock_guard<std::mutex> guard(diagnostic_mutex);
-	diagnostics.erase(std::remove_if(diagnostics.begin(), diagnostics.end(),
-	    [&resolved_edges](const brlcad::step::Diagnostic &diagnostic) {
-		return diagnostic.severity ==
-			brlcad::step::DiagnosticSeverity::Error &&
-		    resolved_edges.find(diagnostic.entity_id) !=
-			resolved_edges.end() &&
-		    (diagnostic.attribute == "edge_geometry" ||
-		     diagnostic.attribute == "edge_list" ||
-		     diagnostic.attribute == "trim_pcurve");
-	    }), diagnostics.end());
+	for (std::set<int64_t>::const_iterator eid = resolved_edges.begin();
+		eid != resolved_edges.end(); ++eid) {
+	    DiagnosticKey lo;
+	    lo.entity_id = *eid;
+	    lo.severity = static_cast<int>(brlcad::step::DiagnosticSeverity::Error);
+	    std::map<DiagnosticKey, brlcad::step::Diagnostic>::iterator it =
+		diagnostic_map.lower_bound(lo);
+	    while (it != diagnostic_map.end() && it->first.entity_id == *eid &&
+		    it->first.severity == lo.severity) {
+		if (it->second.attribute == "edge_geometry" ||
+			it->second.attribute == "edge_list" ||
+			it->second.attribute == "trim_pcurve") {
+		    it = diagnostic_map.erase(it);
+		    diagnostics_dirty = true;
+		} else {
+		    ++it;
+		}
+	    }
+	}
     }
     for (std::vector<brlcad::step::Diagnostic>::const_iterator diagnostic =
 	    accepted_diagnostics.begin();
@@ -2368,10 +2389,10 @@ STEPWrapper::FinalizeRepresentationCoverage()
     }
 
     bool has_input_error = false;
-    for (std::vector<brlcad::step::Diagnostic>::const_iterator diagnostic =
-	    diagnostics.begin(); diagnostic != diagnostics.end(); ++diagnostic) {
-	if (diagnostic->severity == brlcad::step::DiagnosticSeverity::Error ||
-		diagnostic->severity == brlcad::step::DiagnosticSeverity::Fatal) {
+    for (std::map<DiagnosticKey, brlcad::step::Diagnostic>::const_iterator it =
+	    diagnostic_map.begin(); it != diagnostic_map.end(); ++it) {
+	if (it->second.severity == brlcad::step::DiagnosticSeverity::Error ||
+		it->second.severity == brlcad::step::DiagnosticSeverity::Fatal) {
 	    has_input_error = true;
 	    break;
 	}

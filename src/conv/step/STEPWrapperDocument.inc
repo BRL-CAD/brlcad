@@ -3266,6 +3266,9 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
     }
     if (!solid && !wrapper->ImportOptions().exact &&
 	    wrapper->ImportOptions().repair == brlcad::step::RepairMode::Safe) {
+	wrapper->SetProgressDetail(
+	    "separating reused STEP edges by shell component",
+	    job.entity_id, 0, 0, std::string(), job.entity_type);
 	std::string reused_edge_failure;
 	int unresolved_reused_step_edge = 0;
 	int unresolved_reused_use_count = 0;
@@ -3315,6 +3318,8 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	    return;
     }
     if (!solid && wrapper->ImportOptions().repair == brlcad::step::RepairMode::Safe) {
+	wrapper->SetProgressDetail("repairing closed-shell face orientations",
+	    job.entity_id, 0, 0, std::string(), job.entity_type);
 	std::string orientation_failure;
 	const size_t orientation_repairs = repair_closed_shell_face_orientations(
 	    job.brep.get(), &orientation_failure);
@@ -3331,6 +3336,8 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	    return;
     }
     if (!solid && wrapper->ImportOptions().repair == brlcad::step::RepairMode::Safe) {
+	wrapper->SetProgressDetail("repairing split closed-edge loop orientations",
+	    job.entity_id, 0, 0, std::string(), job.entity_type);
 	std::string split_orientation_failure;
 	const size_t split_orientation_repairs =
 	    repair_split_closed_edge_loop_orientations(job.brep.get(), wrapper,
@@ -4809,8 +4816,19 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	    source_edges[source_id].push_back(ei);
     }
 
+    std::unique_ptr<ON_Brep> whole_brep_rollback;
+    size_t source_index = 0;
+    const size_t source_count = source_edges.size();
     for (std::map<int, std::vector<int> >::const_iterator source =
-	    source_edges.begin(); source != source_edges.end(); ++source) {
+	    source_edges.begin(); source != source_edges.end();
+	    ++source, ++source_index) {
+	if (brlcad::PullbackWorkCancelled())
+	    break;
+	if (wrapper && ((source_index & 63) == 0))
+	    wrapper->SetProgressDetail(
+		"repairing split closed-edge loop orientations", entity_id,
+		static_cast<uint64_t>(source_index),
+		static_cast<uint64_t>(source_count), "edges");
 	if (source->second.size() < 2)
 	    continue;
 	std::set<int> loops;
@@ -4918,14 +4936,108 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	if (!complete_conflicting_pair)
 	    continue;
 
-	const size_t before = shared_edge_orientation_conflicts(brep);
+	const auto count_local_conflicts = [brep, &source]() {
+	    size_t conflicts = 0;
+	    for (std::vector<int>::const_iterator ei = source->second.begin();
+		    ei != source->second.end(); ++ei) {
+		const ON_BrepEdge &edge = brep->m_E[*ei];
+		if (edge.m_ti.Count() != 2)
+		    continue;
+		const ON_BrepTrim *first = brep->Trim(edge.m_ti[0]);
+		const ON_BrepTrim *second = brep->Trim(edge.m_ti[1]);
+		const ON_BrepFace *first_face = first ? first->Face() : NULL;
+		const ON_BrepFace *second_face = second ? second->Face() : NULL;
+		if (first && second && first_face && second_face &&
+			first_face != second_face &&
+			(first->m_bRev3d ^ first_face->m_bRev) ==
+			(second->m_bRev3d ^ second_face->m_bRev))
+		    ++conflicts;
+	    }
+	    return conflicts;
+	};
+	const size_t before_local = count_local_conflicts();
 	bool accepted = false;
 	for (std::set<int>::const_iterator loop_index = loops.begin();
 		loop_index != loops.end() && !accepted; ++loop_index) {
-	    std::unique_ptr<ON_Brep> rollback(new ON_Brep(*brep));
+	    if (brlcad::PullbackWorkCancelled())
+		break;
+	    if (!whole_brep_rollback)
+		whole_brep_rollback.reset(new ON_Brep(*brep));
+
 	    const ON_BrepLoop::TYPE declared_type = brep->m_L[*loop_index].m_type;
 	    const int face_index = brep->m_L[*loop_index].m_fi;
 	    ON_BrepLoop &loop = brep->m_L[*loop_index];
+
+	    /* Snapshot only the single candidate loop, its trims, its face loop
+	     * list, and the m_C2 tail so rejected candidates roll back in O(loop)
+	     * instead of deep-copying a multi-thousand-face BREP per edge. */
+	    const ON_SimpleArray<int> saved_loop_ti = loop.m_ti;
+	    const ON_BoundingBox saved_loop_pbox = loop.m_pbox;
+	    const ON_SimpleArray<int> saved_face_li =
+		(face_index >= 0 && face_index < brep->m_F.Count()) ?
+		brep->m_F[face_index].m_li : ON_SimpleArray<int>();
+	    struct SavedTrimState {
+		int ti = -1;
+		int c2i = -1;
+		bool bRev3d = false;
+		int vi[2] = {-1, -1};
+		ON_BrepTrim::TYPE type = ON_BrepTrim::unknown;
+		ON_Surface::ISO iso = ON_Surface::not_iso;
+		ON_BoundingBox pbox;
+		double tolerance[2] = {0.0, 0.0};
+		ON_Interval domain;
+	    };
+	    std::vector<SavedTrimState> saved_trims;
+	    saved_trims.reserve(static_cast<size_t>(saved_loop_ti.Count()));
+	    for (int lti = 0; lti < saved_loop_ti.Count(); ++lti) {
+		const int ti = saved_loop_ti[lti];
+		if (ti >= 0 && ti < brep->m_T.Count()) {
+		    const ON_BrepTrim &t = brep->m_T[ti];
+		    SavedTrimState st;
+		    st.ti = ti;
+		    st.c2i = t.m_c2i;
+		    st.bRev3d = t.m_bRev3d;
+		    st.vi[0] = t.m_vi[0];
+		    st.vi[1] = t.m_vi[1];
+		    st.type = t.m_type;
+		    st.iso = t.m_iso;
+		    st.pbox = t.m_pbox;
+		    st.tolerance[0] = t.m_tolerance[0];
+		    st.tolerance[1] = t.m_tolerance[1];
+		    st.domain = t.Domain();
+		    saved_trims.push_back(st);
+		}
+	    }
+	    const int saved_c2_count = brep->m_C2.Count();
+	    const auto restore_local = [&]() {
+		for (size_t si = 0; si < saved_trims.size(); ++si) {
+		    const SavedTrimState &st = saved_trims[si];
+		    ON_BrepTrim &t = brep->m_T[st.ti];
+		    if (st.c2i >= 0 && st.c2i < saved_c2_count)
+			brep->SetTrimCurve(t, st.c2i, &st.domain);
+		    else
+			t.m_c2i = st.c2i;
+		    t.m_bRev3d = st.bRev3d;
+		    t.m_vi[0] = st.vi[0];
+		    t.m_vi[1] = st.vi[1];
+		    t.m_type = st.type;
+		    t.m_iso = st.iso;
+		    t.m_pbox = st.pbox;
+		    t.m_tolerance[0] = st.tolerance[0];
+		    t.m_tolerance[1] = st.tolerance[1];
+		}
+		brep->m_L[*loop_index].m_ti = saved_loop_ti;
+		brep->m_L[*loop_index].m_type = declared_type;
+		brep->m_L[*loop_index].m_pbox = saved_loop_pbox;
+		if (face_index >= 0 && face_index < brep->m_F.Count())
+		    brep->m_F[face_index].m_li = saved_face_li;
+		for (int ci = saved_c2_count; ci < brep->m_C2.Count(); ++ci) {
+		    delete brep->m_C2[ci];
+		    brep->m_C2[ci] = NULL;
+		}
+		brep->m_C2.SetCount(saved_c2_count);
+	    };
+
 	    const auto report_loop = [wrapper, entity_id, &entity_type,
 		    &source](const char *stage, const ON_BrepLoop &candidate) {
 		if (!wrapper || !wrapper->Verbose())
@@ -4993,12 +5105,9 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 		for (size_t member = 0; member < chain_offsets.size(); ++member)
 		    loop.m_ti[chain_offsets[member]] =
 			chain_trims[chain_trims.size() - member - 1];
-		std::string unsafe_topology;
-		reversed = brep_topology_references_are_safe(brep,
-		    &unsafe_topology);
 	    }
 	    if (!reversed) {
-		*brep = *rollback;
+		restore_local();
 		continue;
 	    }
 
@@ -5008,7 +5117,19 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	     * so the inverse traversal selects a coherent periodic branch. */
 	    regenerate_periodic_loop_chains(brep, wrapper, entity_id, entity_type,
 		*loop_index, false);
-	    refresh_brep_flags_preserving_singular_isos(brep, false);
+	    for (int lti = 0; lti < brep->m_L[*loop_index].m_ti.Count(); ++lti) {
+		const int ti = brep->m_L[*loop_index].m_ti[lti];
+		if (ti < 0 || ti >= brep->m_T.Count())
+		    continue;
+		ON_BrepTrim &trim = brep->m_T[ti];
+		const ON_Surface::ISO prev_iso = trim.m_iso;
+		const bool was_singular = trim.m_type == ON_BrepTrim::singular;
+		brep->SetTrimIsoFlags(trim);
+		brep->SetTrimTypeFlags(trim);
+		if (was_singular && prev_iso != ON_Surface::not_iso)
+		    trim.m_iso = prev_iso;
+	    }
+	    brep->SetTrimBoundingBoxes(brep->m_L[*loop_index], true);
 	    report_loop("after", brep->m_L[*loop_index]);
 	    brep->m_L[*loop_index].m_type = declared_type;
 	    if (face_index >= 0 && face_index < brep->m_F.Count())
@@ -5016,13 +5137,13 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 
 	    ON_wString validation_messages;
 	    ON_TextLog validation_log(validation_messages);
-	    bool trial_oriented = false;
-	    bool trial_boundary = false;
-	    const size_t after = shared_edge_orientation_conflicts(brep);
-	    const bool valid = brep->IsValid(&validation_log) &&
-		brep->IsManifold(&trial_oriented, &trial_boundary) &&
-		!trial_boundary && after < before;
-	    if (valid) {
+	    const size_t after_local = count_local_conflicts();
+	    const bool local_valid =
+		face_index >= 0 && face_index < brep->m_F.Count() &&
+		brep->IsValidLoop(*loop_index, &validation_log) &&
+		brep->IsValidFace(face_index, &validation_log) &&
+		after_local < before_local;
+	    if (local_valid) {
 		accepted = true;
 		++repaired;
 	    } else {
@@ -5033,12 +5154,13 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 			reason << *failure << " | ";
 		    reason << "STEP edge " << source->first << " loop L"
 			<< *loop_index << " closed-subchain reversal changed shell "
-			   "orientation conflicts " << before << "->" << after;
+			   "orientation conflicts " << before_local << "->"
+			<< after_local;
 		    if (text.Array() && text.Array()[0])
 			reason << "; " << text.Array();
 		    *failure = reason.str();
 		}
-		*brep = *rollback;
+		restore_local();
 	    }
 	}
 	if (!accepted && failure && failure->empty()) {
@@ -5048,6 +5170,19 @@ repair_split_closed_edge_loop_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 		   "source-edge subchain reversal passed structural and manifold "
 		   "validation";
 	    *failure = reason.str();
+	}
+    }
+    if (repaired > 0 && whole_brep_rollback) {
+	refresh_brep_flags_preserving_singular_isos(brep, false);
+	ON_wString validation_messages;
+	ON_TextLog validation_log(validation_messages);
+	bool trial_oriented = false;
+	bool trial_boundary = false;
+	if (!brep->IsValid(&validation_log) ||
+		!brep->IsManifold(&trial_oriented, &trial_boundary) ||
+		trial_boundary) {
+	    *brep = *whole_brep_rollback;
+	    return 0;
 	}
     }
     return repaired;

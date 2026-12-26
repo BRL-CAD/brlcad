@@ -144,7 +144,29 @@ private:
     brlcad::step::ImportOptions import_options;
     brlcad::step::Document document;
     brlcad::step::ImportStatistics statistics;
-    std::vector<brlcad::step::Diagnostic> diagnostics;
+    struct DiagnosticKey {
+	int64_t entity_id = 0;
+	int severity = 0;
+	std::string entity_type;
+	std::string attribute;
+	std::string message;
+
+	bool operator<(const DiagnosticKey &other) const
+	{
+	    if (entity_id != other.entity_id)
+		return entity_id < other.entity_id;
+	    if (severity != other.severity)
+		return severity < other.severity;
+	    if (entity_type != other.entity_type)
+		return entity_type < other.entity_type;
+	    if (attribute != other.attribute)
+		return attribute < other.attribute;
+	    return message < other.message;
+	}
+    };
+    std::map<DiagnosticKey, brlcad::step::Diagnostic> diagnostic_map;
+    mutable std::vector<brlcad::step::Diagnostic> diagnostics;
+    mutable bool diagnostics_dirty = false;
     std::map<std::string, brlcad::step::InferredCurve> inferred_curves;
     std::set<int64_t> geometry_results_recorded;
     mutable std::mutex diagnostic_mutex;
@@ -368,7 +390,7 @@ public:
      * Multiple representation paths may encounter the same item, but report
      * and summary counts describe unique authored geometry. */
     bool BeginGeometryResult(int64_t entity_id);
-    const std::vector<brlcad::step::Diagnostic> &Diagnostics() const { return diagnostics; }
+    const std::vector<brlcad::step::Diagnostic> &Diagnostics() const;
     void RecordDiagnostic(brlcad::step::DiagnosticSeverity severity, int64_t entity_id,
 	const std::string &entity_type, const std::string &attribute, const std::string &message);
     void RecordRepair(int64_t entity_id, const std::string &entity_type,
