@@ -3809,9 +3809,167 @@ repair_invalid_open_pcurves(ON_Brep *brep, STEPWrapper *wrapper,
 
     constexpr int progress_trim_interval = 64;
     const int trim_count = brep->m_T.Count();
+    constexpr int kParallelScreenThreshold = 128;
+    /* Phase 1: screen all trims read-only in parallel so clean trims (the vast
+     * majority on large solids) bypass serial evaluation.  Any loop mutated in
+     * phase 2 falls back to full serial re-screening for its remaining trims. */
+    std::vector<uint8_t> screen_status;
+    std::vector<uint8_t> loop_mutated;
+    if (trim_count >= kParallelScreenThreshold) {
+	wrapper->SetProgressDetail("screening existing open pcurves", entity_id,
+	    0, static_cast<uint64_t>(trim_count), "trims");
+	screen_status.assign(static_cast<size_t>(trim_count), 0);
+	loop_mutated.assign(static_cast<size_t>(brep->m_L.Count()), 0);
+	const bool exact_mode = wrapper->ImportOptions().exact;
+	wrapper->ParallelForGeometry(static_cast<size_t>(trim_count),
+	    [brep, face_source_tags, repair_periodic_join_discontinuities,
+	     exact_mode, &screen_status](size_t idx) {
+		if (brlcad::PullbackWorkCancelled())
+		    return;
+		const int ti = static_cast<int>(idx);
+		const ON_BrepTrim &trim = brep->m_T[ti];
+		const ON_Curve *source_curve = trim.TrimCurveOf();
+		if (trim.m_vi[0] < 0 || trim.m_vi[1] < 0 ||
+			trim.m_vi[0] == trim.m_vi[1] ||
+			trim.m_vi[0] >= brep->m_V.Count() ||
+			trim.m_vi[1] >= brep->m_V.Count() || !source_curve ||
+			trim.m_ei < 0 ||
+			trim.m_ei >= brep->m_E.Count() || trim.m_li < 0 ||
+			trim.m_li >= brep->m_L.Count())
+		    return;
+		const ON_BrepFace *face = brep->m_L[trim.m_li].Face();
+		if (face_source_tags && (!face || face_source_tags->find(
+			face->m_face_user.i) == face_source_tags->end()))
+		    return;
+		const ON_Surface *surface = face ? face->SurfaceOf() : NULL;
+		const ON_BrepEdge &edge = brep->m_E[trim.m_ei];
+		ON_NurbsCurve edge_nurbs;
+		if (!surface || !edge.GetNurbForm(edge_nurbs))
+		    return;
+		if (source_curve->IsClosed()) {
+		    screen_status[idx] = 2;
+		    return;
+		}
+		const ON_Interval trim_domain = trim.Domain();
+		const ON_Interval edge_domain = edge.Domain();
+		const double locus_tolerance = std::max(LocalUnits::tolerance,
+		    std::max(edge.m_tolerance,
+			std::max(trim.m_tolerance[0], trim.m_tolerance[1])));
+		const double endpoint_tolerance = exact_mode ?
+		    LocalUnits::tolerance : locus_tolerance;
+		for (int end = 0; end < 2; ++end) {
+		    const ON_3dPoint uv = trim.PointAt(trim_domain[end]);
+		    const ON_3dPoint lift = closed_surface_point_at(surface, uv);
+		    const ON_3dPoint edge_point = edge.PointAt(
+			edge_domain[trim.m_bRev3d ? 1 - end : end]);
+		    const ON_3dPoint &vertex = brep->m_V[trim.m_vi[end]].point;
+		    if (!uv.IsValid() || !lift.IsValid() ||
+			    !edge_point.IsValid() ||
+			    lift.DistanceTo(vertex) > endpoint_tolerance ||
+			    lift.DistanceTo(edge_point) > endpoint_tolerance) {
+			screen_status[idx] = 2;
+			return;
+		    }
+		}
+		ON_3dPoint off_parameter[kPcurveLocusScreeningSegments - 1];
+		size_t off_parameter_count = 0;
+		for (int sample = 1; sample < kPcurveLocusScreeningSegments; ++sample) {
+		    if ((sample & 31) == 0 && brlcad::PullbackWorkCancelled())
+			return;
+		    const double fraction = static_cast<double>(sample) /
+			kPcurveLocusScreeningSegments;
+		    const ON_3dPoint uv = trim.PointAt(
+			trim_domain.ParameterAt(fraction));
+		    const ON_3dPoint lift = uv.IsValid() ?
+			closed_surface_point_at(surface, uv) :
+			ON_3dPoint::UnsetPoint;
+		    const ON_3dPoint corresponding = edge.PointAt(
+			edge_domain.ParameterAt(trim.m_bRev3d ?
+			    1.0 - fraction : fraction));
+		    if (!lift.IsValid()) {
+			screen_status[idx] = 2;
+			return;
+		    }
+		    if (!corresponding.IsValid() ||
+			    lift.DistanceTo(corresponding) > locus_tolerance)
+			off_parameter[off_parameter_count++] = lift;
+		}
+		if (off_parameter_count && !step_curve_locus_contains_points(
+			&edge, off_parameter, off_parameter_count,
+			locus_tolerance)) {
+		    screen_status[idx] = 2;
+		    return;
+		}
+		if (repair_periodic_join_discontinuities) {
+		    const ON_BrepLoop &source_loop = brep->m_L[trim.m_li];
+		    const int source_loop_offset = source_loop.IndexOfTrim(trim);
+		    for (int end = 0; source_loop_offset >= 0 && end < 2; ++end) {
+			const bool cyclic_loop_join = end == 0 ?
+			    source_loop_offset == 0 :
+			    source_loop_offset == source_loop.TrimCount() - 1;
+			if (cyclic_loop_join)
+			    continue;
+			const ON_BrepTrim *adjacent = source_loop.Trim(end == 0 ?
+			    (source_loop_offset + source_loop.TrimCount() - 1) %
+				source_loop.TrimCount() :
+			    (source_loop_offset + 1) % source_loop.TrimCount());
+			const bool same_vertex = adjacent && (end == 0 ?
+			    adjacent->m_vi[1] == trim.m_vi[0] :
+			    adjacent->m_vi[0] == trim.m_vi[1]);
+			if (!same_vertex)
+			    continue;
+			const ON_3dPoint current_uv = trim.PointAt(trim_domain[end]);
+			const ON_3dPoint adjacent_uv = end == 0 ?
+			    adjacent->PointAtEnd() : adjacent->PointAtStart();
+			bool large_periodic_gap = false;
+			for (int direction = 0; direction < 2; ++direction) {
+			    const double period = surface->Domain(direction).Length();
+			    large_periodic_gap = large_periodic_gap ||
+				(surface->IsClosed(direction) &&
+				 period > ON_ZERO_TOLERANCE &&
+				 fabs(current_uv[direction] - adjacent_uv[direction]) >
+				     0.5 * period);
+			}
+			if (!large_periodic_gap)
+			    continue;
+			const ON_3dPoint current_lift = surface->PointAt(
+			    current_uv.x, current_uv.y);
+			const ON_3dPoint adjacent_lift = surface->PointAt(
+			    adjacent_uv.x, adjacent_uv.y);
+			const double join_lift_distance = current_lift.IsValid() &&
+			    adjacent_lift.IsValid() ?
+			    current_lift.DistanceTo(adjacent_lift) : DBL_MAX;
+			if (join_lift_distance > LocalUnits::tolerance) {
+			    screen_status[idx] = 2;
+			    return;
+			}
+		    }
+		}
+		screen_status[idx] = 1;
+	    });
+	if (brlcad::PullbackWorkCancelled())
+	    return;
+    }
+
     for (int ti = 0; ti < trim_count; ++ti) {
 	if (brlcad::PullbackWorkCancelled())
 	    return;
+	if (!screen_status.empty()) {
+	    const uint8_t status = screen_status[static_cast<size_t>(ti)];
+	    const int li = brep->m_T[ti].m_li;
+	    const bool mutated = li >= 0 &&
+		static_cast<size_t>(li) < loop_mutated.size() &&
+		loop_mutated[static_cast<size_t>(li)] != 0;
+	    if (status == 0)
+		continue;
+	    if (status == 1 && !mutated) {
+		if (validated_trim_loci)
+		    validated_trim_loci->insert(ti);
+		continue;
+	    }
+	    if (li >= 0 && static_cast<size_t>(li) < loop_mutated.size())
+		loop_mutated[static_cast<size_t>(li)] = 1;
+	}
 	if (ti % progress_trim_interval == 0)
 	    wrapper->SetProgressDetail("screening existing open pcurves", entity_id,
 		static_cast<uint64_t>(ti), static_cast<uint64_t>(trim_count), "trims");

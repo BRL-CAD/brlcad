@@ -1750,9 +1750,51 @@ repair_adjacent_trim_endpoints(ON_Brep *brep, STEPWrapper *wrapper,
 		loop_total, "loops", entity_type);
 	bool changed = false;
 	std::vector<bool> next_dirty(static_cast<size_t>(brep->m_L.Count()), false);
-	for (int li = 0; li < brep->m_L.Count(); ++li) {
-	    if (!dirty[static_cast<size_t>(li)])
+	/* Pre-screen dirty loops in parallel so loops whose trim endpoints
+	 * already meet within ON_ZERO_TOLERANCE skip serial inspection. */
+	std::vector<int> dirty_loops;
+	dirty_loops.reserve(loop_total);
+	for (int li = 0; li < brep->m_L.Count(); ++li)
+	    if (dirty[static_cast<size_t>(li)])
+		dirty_loops.push_back(li);
+	std::vector<uint8_t> loop_has_gap;
+	constexpr size_t kParallelLoopScreenThreshold = 64;
+	if (dirty_loops.size() >= kParallelLoopScreenThreshold) {
+	    loop_has_gap.assign(dirty_loops.size(), 0);
+	    wrapper->ParallelForGeometry(dirty_loops.size(),
+		[brep, skip_closing_join, &dirty_loops, &loop_has_gap](size_t idx) {
+		    if (brlcad::PullbackWorkCancelled())
+			return;
+		    const ON_BrepLoop &loop = brep->m_L[dirty_loops[idx]];
+		    const ON_BrepFace *face = loop.Face();
+		    if (!face || !face->SurfaceOf() || loop.TrimCount() < 2)
+			return;
+		    const int join_count = skip_closing_join ?
+			loop.TrimCount() - 1 : loop.TrimCount();
+		    for (int lti = 0; lti < join_count; ++lti) {
+			const ON_BrepTrim *previous = loop.Trim(lti);
+			const ON_BrepTrim *next = loop.Trim((lti + 1) % loop.TrimCount());
+			if (!previous || !next || previous == next ||
+				previous->m_vi[1] < 0 ||
+				previous->m_vi[1] != next->m_vi[0] ||
+				previous->m_vi[1] >= brep->m_V.Count())
+			    continue;
+			if (previous->PointAtEnd().DistanceTo(
+				next->PointAtStart()) > ON_ZERO_TOLERANCE) {
+			    loop_has_gap[idx] = 1;
+			    return;
+			}
+		    }
+		});
+	    if (brlcad::PullbackWorkCancelled())
+		return;
+	}
+	for (size_t di = 0; di < dirty_loops.size(); ++di) {
+	    const int li = dirty_loops[di];
+	    if (!loop_has_gap.empty() && !loop_has_gap[di]) {
+		++loops_checked;
 		continue;
+	    }
 	    if (brlcad::PullbackWorkCancelled())
 		return;
 	    if (record_changes) {
