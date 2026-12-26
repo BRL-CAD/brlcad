@@ -144,7 +144,7 @@ check_scene(int subject_id, const fastf_t *const curve_data[3],
             memcpy(curves[i], curve_data[i],
                 RING_POINTS * ELEMENTS_PER_POINT * sizeof(fastf_t));
         }
-        failed += mk_ars(wdbp, "subject.s", 3, RING_POINTS, curves) != 0;
+        failed += mk_ars(wdbp, "subject.s", 3, RING_SIDES, curves) != 0;
     } else {
         failed += mk_bot(wdbp, "subject.s", RT_BOT_SOLID, RT_BOT_CCW, 0,
             RING_SIDES + 2, RING_SIDES * 2, vertices, faces,
@@ -252,7 +252,8 @@ main(int argc, char **argv)
     bot.faces = bot_faces;
     ars.magic = RT_ARS_INTERNAL_MAGIC;
     ars.ncurves = 3;
-    ars.pts_per_curve = RING_POINTS;
+    /* The closing copy is stored but excluded from the ARS point count. */
+    ars.pts_per_curve = RING_SIDES;
     ars.curves = curves;
 
     RT_DB_INTERNAL_INIT(&intern);
@@ -276,6 +277,14 @@ main(int argc, char **argv)
     st.st_rtip = rtip;
     st.st_meth = &OBJ[ID_ARS];
     st.st_id = ID_ARS;
+    /* Invalid input must be rejected even without a database directory. */
+    fastf_t *closing = &curve_data[1][RING_SIDES * ELEMENTS_PER_POINT];
+    VSETALL(closing, 0.0);
+    if (!OBJ[ID_ARS].ft_prep(&st, &intern, rtip)) {
+        bu_log("ARS prep accepted a broken closing copy\n");
+        return 1;
+    }
+    VMOVE(closing, curve_data[1]);
     if (OBJ[ID_ARS].ft_prep(&st, &intern, rtip)) {
         bu_log("ARS prep failed\n");
         return 1;

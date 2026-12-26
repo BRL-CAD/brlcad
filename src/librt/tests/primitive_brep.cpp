@@ -22,16 +22,19 @@
 #include "bu/log.h"
 #include "bg/trimesh.h"
 #include "raytrace.h"
+#include "rt/db4.h"
 #include "rt/geom.h"
 #include "rt/nmg_conv.h"
 #include "rt/primitives/bot.h"
 #include "nmg.h"
+#include "rt/primitives/pipe.h"
 #include "brep.h"
 #include "wdb.h"
 
 
 static int
-check_brep(const char *name, struct rt_db_internal *intern, int expected_faces)
+check_brep(const char *name, struct rt_db_internal *intern, int expected_faces,
+	const ON_3dPoint *convex_interior = nullptr)
 {
     struct bn_tol tol = BN_TOL_INIT_TOL;
     ON_Brep *brep = ON_Brep::New();
@@ -61,6 +64,20 @@ check_brep(const char *name, struct rt_db_internal *intern, int expected_faces)
 	    brep ? brep->m_F.Count() : 0, brep ? brep->m_E.Count() : 0,
 	    paired_edges, text.Array());
 	result = 1;
+    }
+
+    // A closed, consistently oriented shell can still be inside out.
+    if (!result && convex_interior) {
+	for (int i = 0; i < brep->m_F.Count(); ++i) {
+	    const ON_BrepFace &face = brep->m_F[i];
+	    ON_3dPoint point;
+	    ON_3dVector normal;
+	    if (!face.EvNormal(face.Domain(0).Mid(), face.Domain(1).Mid(), point, normal) ||
+		(point - *convex_interior) * (face.m_bRev ? -normal : normal) <= 0.0) {
+		bu_log("ERROR: %s face %d has no outward normal\n", name, i);
+		result = 1;
+	    }
+	}
     }
 
     delete brep;
@@ -225,7 +242,8 @@ check_part(const char *name, const point_t vertex, const vect_t height,
     intern.idb_minor_type = ID_PARTICLE;
     intern.idb_ptr = &part;
     intern.idb_meth = &OBJ[ID_PARTICLE];
-    return check_brep(name, &intern, 3);
+    const ON_3dPoint interior(vertex);
+    return check_brep(name, &intern, 3, &interior);
 }
 
 
@@ -621,15 +639,14 @@ check_revolve_limits(void)
 static int
 check_ars(void)
 {
-    const size_t point_count = 9;
-    fastf_t curve_data[3][point_count * 3] = {};
+    const size_t point_count = 8;
+    fastf_t curve_data[3][(point_count + 1) * 3] = {};
     fastf_t *curves[3] = {curve_data[0], curve_data[1], curve_data[2]};
     const double ring[point_count][2] = {
 	{10.0, 0.0}, {7.071067811865, 7.071067811865},
 	{0.0, 10.0}, {-7.071067811865, 7.071067811865},
 	{-10.0, 0.0}, {-7.071067811865, -7.071067811865},
-	{0.0, -10.0}, {7.071067811865, -7.071067811865},
-	{10.0, 0.0}
+	{0.0, -10.0}, {7.071067811865, -7.071067811865}
     };
     for (size_t i = 0; i < point_count; ++i) {
 	curve_data[1][3 * i] = ring[i][0];
@@ -637,6 +654,8 @@ check_ars(void)
 	curve_data[1][3 * i + 2] = 5.0;
 	curve_data[2][3 * i + 2] = 10.0;
     }
+    for (size_t curve = 0; curve < 3; ++curve)
+	VMOVE(&curve_data[curve][3 * point_count], curve_data[curve]);
 
     struct rt_ars_internal ars = {};
     ars.magic = RT_ARS_INTERNAL_MAGIC;
@@ -655,14 +674,8 @@ check_ars(void)
 
 
 static int
-check_bot(void)
+check_bot_case(const char *name, fastf_t *vertices)
 {
-    fastf_t vertices[] = {
-	0.0, 0.0, 0.0,
-	10.0, 0.0, 0.0,
-	0.0, 10.0, 0.0,
-	0.0, 0.0, 10.0
-    };
     int faces[] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
     struct rt_bot_internal bot = {};
     bot.magic = RT_BOT_INTERNAL_MAGIC;
@@ -679,13 +692,244 @@ check_bot(void)
     intern.idb_minor_type = ID_BOT;
     intern.idb_ptr = &bot;
     intern.idb_meth = &OBJ[ID_BOT];
-    return check_brep("solid BOT tetrahedron", &intern, 4);
+    return check_brep(name, &intern, 4);
+}
+
+
+static int
+check_bot(void)
+{
+    fastf_t vertices[] = {
+	0.0, 0.0, 0.0,
+	10.0, 0.0, 0.0,
+	0.0, 10.0, 0.0,
+	0.0, 0.0, 10.0
+    };
+    /* The 0-1-2 face has a 0.0001 mm minimum altitude.  It is nonzero and
+     * explicitly part of this closed BoT, despite being below BN_TOL_DIST.
+     * BoT-to-BRep conversion must preserve it rather than applying the
+     * general NMG tessellator's coarse collinearity test and opening the
+     * shell. */
+    fastf_t sliver_vertices[] = {
+	0.0, 0.0, 0.0,
+	10.0, 0.0, 0.0,
+	5.0, 0.0001, 0.0,
+	0.0, 0.0, 10.0
+    };
+
+    int result = check_bot_case("solid BOT tetrahedron", vertices);
+    result |= check_bot_case("solid BOT tetrahedron with explicit sliver face",
+	sliver_vertices);
+    return result;
+}
+
+
+static int
+check_dsp()
+{
+    struct rt_dsp_internal dsp = {};
+    dsp.magic = RT_DSP_INTERNAL_MAGIC;
+    dsp.dsp_xcnt = dsp.dsp_ycnt = 2;
+    dsp.dsp_smooth = 1;
+    // A reflection changes the winding. The large translation makes
+    // distinct adjacent samples coincide if stored in single precision.
+    MAT_IDN(dsp.dsp_stom);
+    dsp.dsp_stom[0] = -2.0;
+    dsp.dsp_stom[5] = 3.0;
+    dsp.dsp_stom[MDX] = 1.0e9;
+    struct rt_db_internal ip;
+    RT_DB_INTERNAL_INIT(&ip);
+    ip.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    ip.idb_minor_type = ID_DSP;
+    ip.idb_ptr = &dsp;
+    ip.idb_meth = &OBJ[ID_DSP];
+    const auto check = [&](unsigned short *heights, unsigned char cut, double volume) {
+	dsp.dsp_cuttype = cut;
+	dsp.dsp_buf = heights;
+	struct bn_tol tol = BN_TOL_INIT_TOL;
+	ON_Brep result;
+	ON_Brep *brep = &result;
+	ip.idb_meth->ft_brep(&brep, &ip, &tol);
+	if (ZERO(volume))
+	    return result.m_F.Count() == 0;
+	if (!result.IsValid() || !result.IsSolid())
+	    return false;
+
+	// Integrate the oriented triangles independently of the DSP.
+	const ON_3dPoint origin = result.m_V[0].point;
+	double sum = 0.0;
+	for (int i = 0; i < result.m_F.Count(); ++i) {
+	    const auto &face = result.m_F[i];
+	    const auto *loop = face.OuterLoop();
+	    if (!loop || loop->TrimCount() != 3)
+		return false;
+	    ON_3dVector v[3];
+	    for (int j = 0; j < 3; ++j)
+		v[j] = result.m_V[loop->Trim(j)->m_vi[0]].point - origin;
+	    const double triple = ON_DotProduct(v[0], ON_CrossProduct(v[1], v[2]));
+	    sum += face.m_bRev ? -triple : triple;
+	}
+	return NEAR_EQUAL(sum / 6.0, volume, ON_ZERO_TOLERANCE);
+    };
+
+    // Each projected half-cell has area 3, so its volume is the sum
+    // of the heights at its three corners.
+    unsigned short saddle[] = {1, 2, 4, 8};
+    unsigned short slope[] = {0, 0, 20, 2};
+    unsigned short corner[] = {0, 7, 9, 20};
+    unsigned short peak[] = {0, 0, 0, 5};
+    if (!check(saddle, DSP_CUT_DIR_llUR, 24) ||
+	!check(saddle, DSP_CUT_DIR_ULlr, 21) ||
+	!check(slope, DSP_CUT_DIR_ADAPT, 24) ||
+	!check(corner, DSP_CUT_DIR_ADAPT, 52) ||
+	!check(peak, DSP_CUT_DIR_ULlr, 5)) {
+	bu_log("ERROR: DSP cell cut, orientation or boundary mismatch\n");
+	return 1;
+    }
+    dsp.dsp_xcnt = dsp.dsp_ycnt = 3;
+    unsigned short pinch[] = {1, 1, 1, 1, 0, 1, 1, 1, 1};
+    if (!check(pinch, DSP_CUT_DIR_ADAPT, 0)) {
+	bu_log("ERROR: DSP accepted an isolated point contact with the base\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_vol(void)
+{
+    const size_t dimension = 2;
+    const size_t padded_dimension = dimension + 4;
+    std::vector<unsigned char> map(padded_dimension * padded_dimension *
+	padded_dimension, 0);
+    struct rt_vol_internal vol = {};
+    vol.magic = RT_VOL_INTERNAL_MAGIC;
+    vol.xdim = dimension;
+    vol.ydim = dimension;
+    vol.zdim = dimension;
+    vol.lo = 10;
+    vol.hi = 20;
+    VSET(vol.cellsize, 2.0, 3.0, 4.0);
+    MAT_IDN(vol.mat);
+    vol.mat[0] = -1.0;
+    vol.mat[MDX] = 100.0;
+    vol.mat[MSA] = 0.5;
+    vol.map = map.data();
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_VOL;
+    intern.idb_ptr = &vol;
+    intern.idb_meth = &OBJ[ID_VOL];
+    // Exercise every local arrangement at a lattice corner, including
+    // contacts that split into distinct edges or disconnected vertex fans.
+    constexpr unsigned cells = dimension * dimension * dimension;
+    const double dx = vol.cellsize[X] / vol.mat[MSA];
+    const double dy = vol.cellsize[Y] / vol.mat[MSA];
+    const double dz = vol.cellsize[Z] / vol.mat[MSA];
+    const double origin_x = vol.mat[MDX] / vol.mat[MSA];
+    const double areas[] = {dy * dz, dx * dz, dx * dy};
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    for (unsigned mask = 0; mask < (1u << cells); ++mask) {
+	unsigned occupied = 0;
+	double area = 0;
+	ON_BoundingBox bounds;
+	for (unsigned i = 0; i < cells; ++i) {
+	    const unsigned x = i & 1, y = (i >> 1) & 1, z = i >> 2;
+	    const size_t index = ((z + 2) * padded_dimension + y + 2) *
+		padded_dimension + x + 2;
+	    if (!(mask & (1u << i))) {
+		map[index] = x ? vol.lo - 1 : vol.hi + 1;
+		continue;
+	    }
+	    map[index] = x ? vol.lo : vol.hi;
+	    ++occupied;
+	    bounds.Set(ON_3dPoint(origin_x - x*dx, y*dy, z*dz), true);
+	    bounds.Set(ON_3dPoint(origin_x - (x+1)*dx, (y+1)*dy, (z+1)*dz), true);
+	    for (int axis = X; axis <= Z; ++axis) {
+		const unsigned neighbor = i ^ (1u << axis);
+		area += areas[axis] * ((mask & (1u << neighbor)) ? 1 : 2);
+	    }
+	}
+	ON_Brep result;
+	ON_Brep *brep = &result;
+	intern.idb_meth->ft_brep(&brep, &intern, &tol);
+	if (!occupied && !result.m_F.Count())
+	    continue;
+	if (!occupied || !result.IsValid() || !result.IsSolid() ||
+	    result.BoundingBox().m_min.DistanceTo(bounds.m_min) > ON_ZERO_TOLERANCE ||
+	    result.BoundingBox().m_max.DistanceTo(bounds.m_max) > ON_ZERO_TOLERANCE) {
+	    bu_log("ERROR: VOL mask %u has invalid topology or bounds\n", mask);
+	    return 1;
+	}
+
+	// For two isolated cubes the shared coordinate must be present
+	// in both shells, even when they meet along a complete edge.
+	if ((mask == 0x09 || mask == 0x81) &&
+	    (result.m_V.Count() != 16 || result.m_E.Count() != 24)) {
+	    bu_log("ERROR: VOL mask %u joined distinct shells\n", mask);
+	    return 1;
+	}
+	double surface = 0, volume = 0;
+	for (int i = 0; i < result.m_F.Count(); ++i) {
+	    const auto &face = result.m_F[i];
+	    const auto *loop = face.OuterLoop();
+	    if (!loop || loop->TrimCount() < 4)
+		return 1;
+	    const auto point = [&](int j) {
+		return result.m_V[loop->Trim(j)->m_vi[0]].point;
+	    };
+	    const auto a = point(0);
+	    for (int j = 2; j < loop->TrimCount(); ++j) {
+		const auto normal = ON_CrossProduct(point(j-1) - a, point(j) - a);
+		surface += normal.Length() / 2.0;
+		volume += ON_DotProduct(a - bounds.m_min, normal) *
+		    (face.m_bRev ? -1.0 : 1.0) / 6.0;
+	    }
+	}
+	if (!NEAR_EQUAL(surface, area, ON_ZERO_TOLERANCE) ||
+	    !NEAR_EQUAL(volume, occupied * dx * dy * dz, ON_ZERO_TOLERANCE)) {
+	    bu_log("ERROR: VOL mask %u has area %g and volume %g\n", mask, surface, volume);
+	    return 1;
+	}
+    }
+    if (check_brep("solid 2x2x2 VOL", &intern, 6))
+	return 1;
+
+    // Nearly parallel long sides can give an apparently valid solid
+    // whose projected trims miss the corresponding edges by millimeters.
+    VSET(vol.cellsize, 1.0e7, 0.01, 1.0e7);
+    bn_mat_angles(vol.mat, 30.0, 20.0, 35.0);
+    vol.mat[MDX] = 4.5e9;
+    vol.mat[MDY] = -1.0e8;
+    vol.mat[MDZ] = 4.0e9;
+    ON_Brep slab;
+    ON_Brep *brep = &slab;
+    intern.idb_meth->ft_brep(&brep, &intern, &tol);
+    if (!slab.IsSolid() || !slab.IsValid() || slab.m_F.Count() != 6) {
+	bu_log("ERROR: Rotated thin VOL did not produce a solid slab\n");
+	return 1;
+    }
+    for (int i = 0; i < slab.m_T.Count(); ++i) {
+	const auto &trim = slab.m_T[i];
+	const auto uv = trim.PointAtStart();
+	const auto lifted = trim.Face()->PointAt(uv.x, uv.y);
+	if (lifted.DistanceTo(slab.m_V[trim.m_vi[0]].point) > tol.dist) {
+	    bu_log("ERROR: Rotated thin VOL trim %d leaves its vertex\n", i);
+	    return 1;
+	}
+    }
+    return 0;
 }
 
 
 static int
 check_pipe_case(const char *name, const double (*coordinates)[3],
-	size_t point_count, int expected_faces)
+	size_t point_count, int expected_faces,
+	const double *outer_diameters = NULL, double inner_diameter = 4.0,
+	double bend_radius = 5.0)
 {
     struct rt_pipe_internal pipe = {};
     pipe.pipe_magic = RT_PIPE_INTERNAL_MAGIC;
@@ -696,10 +940,15 @@ check_pipe_case(const char *name, const double (*coordinates)[3],
 	BU_LIST_INIT(&points[i].l);
 	VSET(points[i].pp_coord, coordinates[i][0], coordinates[i][1],
 	    coordinates[i][2]);
-	points[i].pp_id = 4.0;
-	points[i].pp_od = 8.0;
-	points[i].pp_bendradius = 5.0;
+	points[i].pp_id = inner_diameter;
+	points[i].pp_od = outer_diameters ? outer_diameters[i] : 8.0;
+	points[i].pp_bendradius = bend_radius;
 	BU_LIST_INSERT(&pipe.pipe_segs_head, &points[i].l);
+    }
+
+    if (rt_pipe_validate(NULL, &pipe, 0) != 0) {
+	bu_log("ERROR: %s input PIPE is invalid\n", name);
+	return 1;
     }
 
     struct rt_db_internal intern;
@@ -724,6 +973,9 @@ check_pipe_case(const char *name, const double (*coordinates)[3],
 static int
 check_pipe(void)
 {
+    const double straight_run[3][3] = {
+	{0.0, 0.0, 0.0}, {0.0, 0.0, 10.0}, {0.0, 0.0, 30.0}
+    };
     const double right_bend[4][3] = {
 	{0.0, 0.0, 0.0}, {0.0, 0.0, 30.0},
 	{0.0, 0.0, 30.0}, {20.0, 0.0, 30.0}
@@ -736,12 +988,300 @@ check_pipe(void)
 	{0.0, 0.0, 0.0}, {0.0, 0.0, 30.0},
 	{20.0, 0.0, 30.0}, {20.0, 20.0, 30.0}
     };
-    int result = check_pipe_case("bent hollow PIPE with duplicate point",
+    /* Real-world coordinates often acquire a few ulps of transverse drift
+     * while an otherwise straight PIPE is transformed.  The first interior
+     * point below consequently has a genuine nonzero turn even though its
+     * direction dot product rounds to -1.  Its swept bend boundaries are
+     * coincident at modeling tolerance and must not become a zero-area B-Rep
+     * face. */
+    const double sub_tolerance_bend[5][3] = {
+	{21.851590595207873946, 3.839178032743594038,
+	    34.568928140429669327},
+	{21.851590595207877499, 3.839178032743594038,
+	    34.813777536181625294},
+	{21.851590595207877499, 3.839178032743594038,
+	    35.071513742236312794},
+	{21.851590595207873946, 3.848843140470644464,
+	    39.341880506304910625},
+	{0.0, 192.992871093749926104, 72.840867668204083429}
+    };
+    const double sub_tolerance_diameters[5] = {
+	1.778, 3.311175825425637154, 1.778, 1.778, 1.778
+    };
+    int result = check_pipe_case("multi-segment straight hollow PIPE",
+	straight_run, 3, 6);
+    result |= check_pipe_case("bent hollow PIPE with duplicate point",
 	right_bend, 4, 8);
     result |= check_pipe_case("oppositely oriented hollow PIPE bend",
 	left_bend, 3, 8);
     result |= check_pipe_case("compound hollow PIPE bends", compound_bend,
 	4, 12);
+    result |= check_pipe_case("PIPE with sub-tolerance roundoff bend",
+	sub_tolerance_bend, 5, 8, sub_tolerance_diameters, 0.0, 1.778);
+    return result;
+}
+
+
+static int
+check_arb_face_planes(int type)
+{
+    // The first vertex is the fourth point checked on the bottom
+    // face.  Ray prep uses the other three to define the plane z=0.
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    // On the box the three independent offsets are each in tolerance,
+    // but their combined displacement exceeds one distance tolerance.
+    const double offset = 0.75 * tol.dist;
+    struct rt_arb_internal arb = {};
+    arb.magic = RT_ARB_INTERNAL_MAGIC;
+    VSET(arb.pt[0], 0, 0, offset);
+    VSET(arb.pt[1], 1, 0, 0);
+    VSET(arb.pt[2], 1, 1, 0);
+    VSET(arb.pt[3], 0, 1, 0);
+    VSET(arb.pt[4], 0, 0, 1);
+    VSET(arb.pt[5], 1, 0, 1);
+    VSET(arb.pt[6], 1, 1, 1);
+    VSET(arb.pt[7], 0, 1, 1);
+
+    // Collapse the top into a point, a ridge or a triangular roof.
+    // Each shape keeps the same three supporting planes at the origin.
+    if (type == ARB5) {
+	for (int i = 5; i < 8; ++i)
+	    VMOVE(arb.pt[i], arb.pt[4]);
+    } else if (type == ARB6) {
+	VMOVE(arb.pt[5], arb.pt[4]);
+	VMOVE(arb.pt[6], arb.pt[7]);
+    } else if (type == ARB7) {
+	VSET(arb.pt[5], 1, 0, 0.5);
+	VSET(arb.pt[6], 1, 0.5, 0.5);
+	VMOVE(arb.pt[7], arb.pt[4]);
+    } else if (type == ARB8) {
+	VSETALL(arb.pt[0], offset);
+    }
+
+    int issues = 0;
+    (void)rt_arb_validate(NULL, &arb, &tol, &issues);
+    if (issues) {
+	bu_log("ERROR: invalid ARB%d plane test input (issues=%d)\n", type, issues);
+	return 1;
+    }
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &arb;
+    intern.idb_meth = &OBJ[ID_ARB8];
+    ON_Brep *brep = ON_Brep::New();
+    intern.idb_meth->ft_brep(&brep, &intern, &tol);
+    bool origin = false;
+    if (brep && brep->IsValid() && brep->IsSolid() && brep->m_V.Count() == type) {
+	for (int i = 0; i < brep->m_V.Count(); ++i)
+	    if (brep->m_V[i].point.DistanceTo(ON_3dPoint::Origin) <= ON_ZERO_TOLERANCE)
+		origin = true;
+    }
+    delete brep;
+    const double side = type == ARB8 ? offset : 0.0;
+    if (!origin || !EQUAL(arb.pt[0][X], side) || !EQUAL(arb.pt[0][Y], side) ||
+	!EQUAL(arb.pt[0][Z], offset)) {
+	bu_log("ERROR: ARB%d conversion must intersect the ray planes without changing the input\n", type);
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_reordered_arb_planes()
+{
+    // Two inverse permutations have the same displacement score.
+    // The tapered wall doubles the fourth corner's distance from
+    // the ray plane in one ordering, putting it outside tolerance.
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    const double offset = 0.8 * tol.dist;
+    struct rt_arb_internal legacy = {};
+    legacy.magic = RT_ARB_INTERNAL_MAGIC;
+    VSET(legacy.pt[0], 8, 0, 0);
+    VSET(legacy.pt[1], 8, -11, 0);
+    VSET(legacy.pt[2], 7 + offset, -11, 9);
+    VSET(legacy.pt[3], 6, 0, 18);
+    VSET(legacy.pt[4], 0, 0, 1);
+    VSET(legacy.pt[5], 0, -11, 1);
+    VSET(legacy.pt[6], -1, -11, 10);
+    VSET(legacy.pt[7], -2, 0, 19);
+
+    struct rt_arb_internal repaired = {};
+    if (rt_arb_repair(&repaired, &legacy, &tol, 0) != ARB8) {
+	bu_log("ERROR: unable to reorder the tapered ARB8\n");
+	return 1;
+    }
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &repaired;
+    intern.idb_meth = &OBJ[ID_ARB8];
+    return check_brep("reordered tapered ARB8", &intern, 6);
+}
+
+
+static int
+check_perturbed_thin_arb()
+{
+    struct rt_arb_internal arb = {};
+    arb.magic = RT_ARB_INTERNAL_MAGIC;
+    VSET(arb.pt[0], 0.0, 0.0, 0.0);
+    VSET(arb.pt[1], 10.0, -20.0, 0.0);
+    VSET(arb.pt[2], 10.0, -20.0, 4.0);
+    VSET(arb.pt[3], 0.0, 0.0, 4.0);
+    VSET(arb.pt[4], -0.1, 0.0, 0.0);
+    VSET(arb.pt[5], 9.9, -20.0, 0.0);
+    VSET(arb.pt[6], 9.9, -20.0, 4.0);
+    VSET(arb.pt[7], -0.1, 0.0, 4.0);
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &arb;
+    intern.idb_meth = &OBJ[ID_ARB8];
+
+    struct rt_db_internal *perturbed = NULL;
+    if (intern.idb_meth->ft_perturb(&perturbed, &intern, 0,
+	-BN_TOL_DIST) != BRLCAD_OK || perturbed == NULL)
+    {
+	bu_log("ERROR: thin ARB perturbation failed\n");
+	return 1;
+    }
+
+    const int result = check_brep("perturbed thin ARB", perturbed, 6);
+    rt_db_free_internal(perturbed);
+    BU_PUT(perturbed, struct rt_db_internal);
+    return result;
+}
+
+
+static int
+check_perturbed_arb6()
+{
+    struct rt_arb_internal arb = {};
+    arb.magic = RT_ARB_INTERNAL_MAGIC;
+    VSET(arb.pt[0], 0.0, 0.0, 0.0);
+    VSET(arb.pt[1], 10.0, 0.0, 0.0);
+    VSET(arb.pt[2], 10.0, 10.0, 0.0);
+    VSET(arb.pt[3], 0.0, 10.0, 0.0);
+    VSET(arb.pt[4], 5.0, 0.0, 10.0);
+    VMOVE(arb.pt[5], arb.pt[4]);
+    VSET(arb.pt[6], 5.0, 10.0, 10.0);
+    VMOVE(arb.pt[7], arb.pt[6]);
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &arb;
+    intern.idb_meth = &OBJ[ID_ARB8];
+
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    int validation_issues = 0;
+    (void)rt_arb_validate(NULL, &arb, &tol, &validation_issues);
+    if (validation_issues != 0) {
+	bu_log("ERROR: ARB6 perturbation test input is invalid (issues=%d)\n",
+	    validation_issues);
+	return 1;
+    }
+
+    struct rt_db_internal *perturbed = NULL;
+    if (intern.idb_meth->ft_perturb(&perturbed, &intern, 0,
+	-0.2 * BN_TOL_DIST) != BRLCAD_OK || perturbed == NULL)
+    {
+	bu_log("ERROR: ARB6 perturbation failed\n");
+	return 1;
+    }
+
+    int result = check_brep("perturbed ARB6", perturbed, 5);
+    rt_db_free_internal(perturbed);
+    BU_PUT(perturbed, struct rt_db_internal);
+
+    /* Legacy databases also contain geometrically valid ARB6 wedges whose
+     * duplicate vertices occupy a non-canonical pair of slots.  Perturbation
+     * must canonicalize that encoding before offsetting its face planes. */
+    VSET(arb.pt[0], -1.2, -0.5, 2.0);
+    VSET(arb.pt[1], 1.2, -0.5, 2.0);
+    VSET(arb.pt[2], 1.2, 0.5, 2.0);
+    VSET(arb.pt[3], -1.2, 0.5, 2.0);
+    VSET(arb.pt[4], -1.2, 0.0, -1.2);
+    VSET(arb.pt[5], 1.2, 0.0, -1.2);
+    VMOVE(arb.pt[6], arb.pt[5]);
+    VMOVE(arb.pt[7], arb.pt[4]);
+    validation_issues = 0;
+    (void)rt_arb_validate(NULL, &arb, &tol, &validation_issues);
+    if (validation_issues != RT_ARB_VALIDATE_NONSTANDARD) {
+	bu_log("ERROR: legacy ARB6 perturbation test has unexpected issues=%d\n",
+	    validation_issues);
+	return 1;
+    }
+
+    perturbed = NULL;
+    if (intern.idb_meth->ft_perturb(&perturbed, &intern, 0,
+	-0.2 * BN_TOL_DIST) != BRLCAD_OK || perturbed == NULL)
+    {
+	bu_log("ERROR: legacy ARB6 perturbation failed\n");
+	return 1;
+    }
+    result |= check_brep("perturbed legacy ARB6", perturbed, 5);
+    rt_db_free_internal(perturbed);
+    BU_PUT(perturbed, struct rt_db_internal);
+    return result;
+}
+
+
+static int
+check_concave_arb_case(const char *name, const point_t vertices[8])
+{
+    struct rt_arb_internal arb = {};
+    arb.magic = RT_ARB_INTERNAL_MAGIC;
+    for (size_t i = 0; i < 8; ++i)
+	VMOVE(arb.pt[i], vertices[i]);
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &arb;
+    intern.idb_meth = &OBJ[ID_ARB8];
+
+    return check_brep(name, &intern, 6);
+}
+
+
+static int
+check_concave_arb()
+{
+    const point_t first_diagonal_concave[8] = {
+	{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0},
+	{0.3, 0.3, 0.0}, {0.0, 1.0, 0.0},
+	{0.0, 0.0, 1.0}, {1.0, 0.0, 1.0},
+	{0.3, 0.3, 1.0}, {0.0, 1.0, 1.0}
+    };
+    const point_t second_diagonal_concave[8] = {
+	{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0},
+	{1.0, 1.0, 0.0}, {0.6, 0.4, 0.0},
+	{0.0, 0.0, 1.0}, {1.0, 0.0, 1.0},
+	{1.0, 1.0, 1.0}, {0.6, 0.4, 1.0}
+    };
+    const point_t mirrored_first_diagonal_concave[8] = {
+	{0.0, 0.0, 0.0}, {-1.0, 0.0, 0.0},
+	{-0.3, 0.3, 0.0}, {0.0, 1.0, 0.0},
+	{0.0, 0.0, 1.0}, {-1.0, 0.0, 1.0},
+	{-0.3, 0.3, 1.0}, {0.0, 1.0, 1.0}
+    };
+
+    int result = check_concave_arb_case("planar concave ARB using first diagonal",
+	first_diagonal_concave);
+    result |= check_concave_arb_case("planar concave ARB using second diagonal",
+	second_diagonal_concave);
+    result |= check_concave_arb_case("mirrored planar concave ARB",
+	mirrored_first_diagonal_concave);
     return result;
 }
 
@@ -814,6 +1354,14 @@ main(int argc, char **argv)
     result |= check_revolve_limits();
     result |= check_ars();
     result |= check_bot();
+    result |= check_vol();
+    result |= check_dsp();
+    for (int type = ARB5; type <= ARB8; ++type)
+	result |= check_arb_face_planes(type);
+    result |= check_reordered_arb_planes();
+    result |= check_perturbed_thin_arb();
+    result |= check_perturbed_arb6();
+    result |= check_concave_arb();
 
     return result;
 }

@@ -177,6 +177,7 @@ set(
   primitives/bot/repair.cpp
   primitives/bot/sampling_checks.cpp
   primitives/brep/brep.cpp
+  primitives/brep/sphere_cut.cpp
   primitives/bspline/bspline.cpp
   primitives/bspline/bspline_brep.cpp
   primitives/bspline/bspline_mirror.c
@@ -187,6 +188,8 @@ set(
   primitives/datum/datum.c
   primitives/dsp/dsp.c
   primitives/dsp/dsp_brep.cpp
+  primitives/dsp/dsp_tiles.cpp
+  primitives/dsp/dsp_window.cpp
   primitives/dsp/dsp_mirror.c
   primitives/dsp/dsp_sa_vol.c
   primitives/dsp/dsp_tess.cpp
@@ -218,6 +221,7 @@ set(
   primitives/hf/hf.c
   primitives/hf/hf_brep.cpp
   primitives/hrt/hrt.c
+  primitives/hrt/hrt_brep.cpp
   primitives/hrt/hrt_mirror.c
   primitives/hyp/hyp.c
   primitives/hyp/hyp_brep.cpp
@@ -226,6 +230,7 @@ set(
   primitives/joint/joint_brep.cpp
   primitives/joint/joint_mirror.c
   primitives/metaball/metaball.c
+  primitives/metaball/metaball_brep.cpp
   primitives/metaball/metaball_tri.c
   primitives/mirror.c
   primitives/nmg/nmg.c

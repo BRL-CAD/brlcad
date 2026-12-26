@@ -249,6 +249,10 @@ brlcad_add_test(NAME rt_prim_tess COMMAND rt_prim_tess)
 brlcad_addexec(rt_primitive_brep primitive_brep.cpp "librt;libbrep;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_primitive_brep COMMAND rt_primitive_brep)
 
+# Faceted B-Reps generated from implicit primitives
+brlcad_addexec(rt_implicit_brep implicit_brep.cpp "librt;libbrep;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_implicit_brep COMMAND rt_implicit_brep)
+
 # BREP archive I/O and concurrent import
 brlcad_addexec(rt_brep_io brep_io.cpp "librt;libbrep;libbu;Threads::Threads;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_brep_io COMMAND rt_brep_io)
@@ -310,6 +314,7 @@ set(
   extrude_bbox.c
   extreme_ssi_test.g
   invalid_inmem.c
+  implicit_brep.cpp
   lcomb_large.c
   matrix_tests.g
   metaball_adjust.c

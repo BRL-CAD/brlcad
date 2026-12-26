@@ -40,7 +40,18 @@ rt_part_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *
     pip = (struct rt_part_internal *)ip->idb_ptr;
     RT_PART_CK_MAGIC(pip);
 
-    ON_Brep *part_brep = new ON_Brep();
+    ON_Brep part_brep;
+
+    // Each profile runs from the V end toward V+H. With positive
+    // rotation about H, the surface normal already points outward.
+    const auto add_face = [&part_brep](ON_NurbsSurface *surface) {
+	const int si = part_brep.AddSurface(surface);
+	const ON_BrepFace &face = part_brep.NewFace(si);
+	if (part_brep.NewOuterLoop(face.m_face_index))
+	    return true;
+	bu_log("rt_part_brep: unable to construct outer loop!\n");
+	return false;
+    };
 
     fastf_t temp = asin((pip->part_vrad-pip->part_hrad)/MAGNITUDE(pip->part_H));
     point_t origin;
@@ -76,12 +87,8 @@ rt_part_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *
     delete part_surf;
 
     if (!EQUAL(fabs(temp), ON_PI/2.0)) {
-	part_brep->m_S.Append(part_nurbs_surf);
-	int surfindex = part_brep->m_S.Count();
-	ON_BrepFace& face = part_brep->NewFace(surfindex - 1);
-	part_brep->FlipFace(face);
-	int faceindex = part_brep->m_F.Count();
-	part_brep->NewOuterLoop(faceindex-1);
+	if (!add_face(part_nurbs_surf))
+	    return;
     } else {
 	delete part_nurbs_surf;
     }
@@ -105,12 +112,8 @@ rt_part_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *
     delete v_sph_surf;
 
     if (!EQUAL(temp, -ON_PI/2.0)) {
-	part_brep->m_S.Append(v_nurbs_surf);
-	int surfindex = part_brep->m_S.Count();
-	ON_BrepFace& face = part_brep->NewFace(surfindex - 1);
-	part_brep->FlipFace(face);
-	int faceindex = part_brep->m_F.Count();
-	part_brep->NewOuterLoop(faceindex-1);
+	if (!add_face(v_nurbs_surf))
+	    return;
     } else {
 	delete v_nurbs_surf;
     }
@@ -132,49 +135,42 @@ rt_part_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *
     delete h_sph_surf;
 
     if (!EQUAL(temp, ON_PI/2.0)) {
-	part_brep->m_S.Append(h_nurbs_surf);
-	int surfindex = part_brep->m_S.Count();
-	ON_BrepFace& face2 = part_brep->NewFace(surfindex - 1);
-	part_brep->FlipFace(face2);
-	int faceindex = part_brep->m_F.Count();
-	part_brep->NewOuterLoop(faceindex-1);
+	if (!add_face(h_nurbs_surf))
+	    return;
     } else {
 	delete h_nurbs_surf;
     }
 
     int naked_edge_count = 0;
-    for (int i = 0; i < part_brep->m_E.Count(); ++i)
-	if (part_brep->m_E[i].m_ti.Count() == 1)
+    for (int i = 0; i < part_brep.m_E.Count(); ++i)
+	if (part_brep.m_E[i].m_ti.Count() == 1)
 	    ++naked_edge_count;
     const double assembly_tolerance = (tol && tol->dist > 0.0) ?
 	tol->dist : RT_LEN_TOL;
     if (naked_edge_count < 2 || (naked_edge_count % 2) != 0 ||
-	brep_stitch_naked_edges(*part_brep, assembly_tolerance) !=
+	brep_stitch_naked_edges(part_brep, assembly_tolerance) !=
 	    naked_edge_count / 2) {
-	delete part_brep;
 	bu_log("rt_part_brep: unable to mate body and end-cap surfaces!\n");
 	return;
     }
-    part_brep->Compact();
-    part_brep->SetTolerancesBoxesAndFlags(false);
+    part_brep.Compact();
+    part_brep.SetTolerancesBoxesAndFlags(false);
     const double model_tolerance = (tol && tol->dist > 0.0) ? tol->dist : RT_LEN_TOL;
-    for (int i = 0; i < part_brep->m_E.Count(); ++i)
-	if (part_brep->m_E[i].m_tolerance < 0.0)
-	    part_brep->m_E[i].m_tolerance = model_tolerance;
+    for (int i = 0; i < part_brep.m_E.Count(); ++i)
+	if (part_brep.m_E[i].m_tolerance < 0.0)
+	    part_brep.m_E[i].m_tolerance = model_tolerance;
     ON_wString messages;
     ON_TextLog log(messages);
-    const bool valid = part_brep->IsValid(&log);
-    const bool solid = part_brep->IsSolid();
+    const bool valid = part_brep.IsValid(&log);
+    const bool solid = part_brep.IsSolid();
     if (!valid || !solid) {
 	ON_String text(messages);
-	delete part_brep;
 	bu_log("rt_part_brep: generated BRep is not a valid manifold solid "
 	    "(valid=%d, solid=%d):\n%s", valid, solid, text.Array());
 	return;
     }
 
-    **b = *part_brep;
-    delete part_brep;
+    **b = part_brep;
 }
 
 

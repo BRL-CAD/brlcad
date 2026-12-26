@@ -55,6 +55,32 @@ rt_dsp_update_mtos(struct rt_dsp_internal *dsp);
 
 __END_DECLS
 
+#ifdef __cplusplus
+class ON_Sphere;
+class ON_Mesh;
+class ON_Brep;
+
+/* Generate the same oriented faces for standalone and clipped DSPs. */
+bool _rt_dsp_boundary_mesh(ON_Mesh &mesh, const struct rt_dsp_internal *dsp);
+
+struct rt_dsp_clip {
+    rt_db_internal map = RT_DB_INTERNAL_INIT_ZERO;
+    rt_arb_internal mask;
+
+    rt_dsp_clip() = default;
+    rt_dsp_clip(const rt_dsp_clip &) = delete;
+    rt_dsp_clip &operator=(const rt_dsp_clip &) = delete;
+    ~rt_dsp_clip()
+    {
+	if (map.idb_ptr)
+	    rt_db_free_internal(&map);
+    }
+};
+
+bool _rt_dsp_brep_tiles(ON_Brep &result, rt_dsp_clip *tiles, size_t count,
+	const struct bn_tol *tol, double &displacement, const ON_Sphere *sphere);
+#endif
+
 #endif /* LIBRT_PRIMITIVES_DSP_DSP_H */
 
 /*
