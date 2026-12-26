@@ -76,7 +76,12 @@ add_subdirectory(tests)
 
 cmakefiles(
   CMakeLists.txt
+  affine_surface.h
+  bezier_lift.h
+  boolean_caps.h
   PullbackCurve.h
+  boolean_gap.h
+  boolean_shell.h
   brep_defines.h
   brep_except.h
   cdt/assembly.h
@@ -91,6 +96,15 @@ cmakefiles(
   cdt/owned.h
   cdt/test_api.h
   debug_plot.h
+  ellipse_bounds.h
+  nurbs_closest.h
+  nurbs_overlap.h
+  pullback_seam_endpoint.h
+  quadratic_bounds.h
+  rim_separator.h
+  ssi_fit.h
+  spheroid_bounds.h
+  ssi_point_pair.h
   quality.cpp
   shape_recognition/shape_recognition.h
   shape_recognition/torus.cpp

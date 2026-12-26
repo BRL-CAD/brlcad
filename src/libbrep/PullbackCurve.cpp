@@ -710,13 +710,18 @@ surface_GetBoundingBox(
 
 	for (int j=0; j<2; j++) {
 	    if (domSplits[1][j] != ON_Interval::EmptyInterval) {
-		if (dynamic_cast<ON_RevSurface * >(const_cast<ON_Surface *>(surf)) != NULL) {
-		    ON_NurbsSurface *bounded = surf->NurbsSurface(
-			scratch.nurbs_surface, 0.0, &domSplits[0][i],
-			&domSplits[1][j]);
-		    if (!bounded ||
-			    !bounded->GetBoundingBox(bbox, growcurrent))
-			return false;
+		if (const auto *rev = dynamic_cast<const ON_RevSurface *>(surf)) {
+		    // NurbsSurface ignores its subdomain arguments, and its
+		    // angular parameter need not match the revolution.  Trim
+		    // in the original parameters before bounding either side
+		    // of a seam.  Very short arcs may be too small to trim.
+		    ON_RevSurface patch(*rev);
+		    if (!patch.Trim(0, domSplits[0][i]) ||
+			    !patch.Trim(1, domSplits[1][j]) ||
+			    !patch.GetBoundingBox(bbox, growcurrent)) {
+			if (!rev->GetBoundingBox(bbox, growcurrent))
+			    return false;
+		    }
 		    growcurrent = true;
 		} else if (dynamic_cast<ON_NurbsSurface * >(const_cast<ON_Surface *>(surf)) != NULL) {
 		    *scratch.nurbs_surface = *dynamic_cast<ON_NurbsSurface * >(const_cast<ON_Surface *>(surf));
@@ -832,6 +837,63 @@ face_GetBoundingBox(
     else
 	bbox = surface_box;
     return bbox.IsValid();
+}
+
+
+bool
+brep_GetTrimmedBoundingBox(
+    const ON_Brep &brep,
+    ON_BoundingBox &bbox,
+    bool bGrowBox
+    )
+{
+    ON_BoundingBox trimmed_bbox;
+    bool have_bounds = bGrowBox && bbox.IsValid();
+    if (have_bounds)
+	trimmed_bbox = bbox;
+
+    for (int face_index = 0; face_index < brep.m_F.Count(); ++face_index) {
+	ON_BoundingBox face_bbox;
+	if (!face_GetBoundingBox(brep.m_F[face_index], face_bbox, false) ||
+		!face_bbox.IsValid())
+	    return false;
+	if (have_bounds)
+	    trimmed_bbox.Union(face_bbox);
+	else {
+	    trimmed_bbox = face_bbox;
+	    have_bounds = true;
+	}
+    }
+
+    for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index) {
+	ON_3dPoint edge_min;
+	ON_3dPoint edge_max;
+	if (!brep.m_E[edge_index].GetBoundingBox(edge_min, edge_max, false))
+	    return false;
+	const ON_BoundingBox edge_bbox(edge_min, edge_max);
+	if (!edge_bbox.IsValid())
+	    return false;
+	if (have_bounds)
+	    trimmed_bbox.Union(edge_bbox);
+	else {
+	    trimmed_bbox = edge_bbox;
+	    have_bounds = true;
+	}
+    }
+
+    for (int vertex_index = 0; vertex_index < brep.m_V.Count(); ++vertex_index) {
+	const ON_3dPoint vertex_point = brep.m_V[vertex_index].point;
+	if (!vertex_point.IsValid())
+	    return false;
+	trimmed_bbox.Set(vertex_point, have_bounds);
+	have_bounds = true;
+    }
+
+    if (!have_bounds || !trimmed_bbox.IsValid())
+	return false;
+
+    bbox = trimmed_bbox;
+    return true;
 }
 
 
@@ -2229,8 +2291,10 @@ analytic_plane_closest_point(
 
     px = std::min(std::max(px, u_ext.Min()), u_ext.Max());
     py = std::min(std::max(py, v_ext.Min()), v_ext.Max());
-    const double u = u_dom.ParameterAt(u_ext.NormalizedParameterAt(px));
-    const double v = v_dom.ParameterAt(v_ext.NormalizedParameterAt(py));
+    // Round-tripping through [0,1] can lose a small offset on a large
+    // plane. A coordinate already in the surface domain needs no mapping.
+    const double u = u_dom == u_ext ? px : u_dom.ParameterAt(u_ext.NormalizedParameterAt(px));
+    const double v = v_dom == v_ext ? py : v_dom.ParameterAt(v_ext.NormalizedParameterAt(py));
     const ON_3dPoint pt = plane_surf->PointAt(u, v);
     if (!pt.IsValid())
 	return false;
