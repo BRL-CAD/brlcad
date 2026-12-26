@@ -636,6 +636,23 @@ exercise_analytic_revsurface_closest_point()
     if (!verify_surface(cyl_s.get(), 1.0e-6))
 	return false;
 
+    /* Horn/degenerate torus represented with a rational ON_NurbsCurve profile. */
+    ON_Plane prof_plane(ON_3dPoint(2.0, 0.0, 0.0), ON_3dVector::XAxis, ON_3dVector::ZAxis);
+    ON_Circle prof_circle(prof_plane, 2.0);
+    ON_NurbsCurve *prof_nurbs = ON_NurbsCurve::New();
+    if (!prof_circle.GetNurbForm(*prof_nurbs)) {
+	delete prof_nurbs;
+	return false;
+    }
+    std::unique_ptr<ON_RevSurface> horn_s(ON_RevSurface::New());
+    horn_s->m_curve = prof_nurbs;
+    horn_s->m_axis = ON_Line(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, 1.0));
+    horn_s->SetAngleRadians(0.0, 2.0 * ON_PI);
+    horn_s->m_t.Set(0.0, 2.0 * ON_PI);
+    horn_s->BoundingBox();
+    if (!verify_surface(horn_s.get(), 1.0e-6))
+	return false;
+
     return true;
 }
 

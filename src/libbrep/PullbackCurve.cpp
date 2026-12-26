@@ -1669,6 +1669,8 @@ surface_GetClosestPoint3dFirstOrderByRange(
 }
 
 
+enum class AnalyticRevProfile { None = 0, Line = 1, Arc = 2, NurbsCurve = 3 };
+
 static bool
 analytic_revsurface_frame(
     const ON_RevSurface *rev,
@@ -1676,8 +1678,9 @@ analytic_revsurface_frame(
     ON_3dVector &axis_z,
     ON_3dVector &axis_x,
     ON_3dVector &axis_y,
-    bool &is_line)
+    AnalyticRevProfile &profile_kind)
 {
+    profile_kind = AnalyticRevProfile::None;
     if (!rev || !rev->m_curve || !rev->m_angle.IsIncreasing() ||
 	    !rev->m_t.IsIncreasing() || !rev->m_curve->Domain().IsIncreasing())
 	return false;
@@ -1709,7 +1712,7 @@ analytic_revsurface_frame(
 	axis_z = Z;
 	axis_x = (lenA >= lenB) ? (vA / lenA) : (vB / lenB);
 	axis_y = ON_CrossProduct(Z, axis_x);
-	is_line = true;
+	profile_kind = AnalyticRevProfile::Line;
 	return true;
     }
 
@@ -1729,7 +1732,47 @@ analytic_revsurface_frame(
 	axis_z = Z;
 	axis_x = X;
 	axis_y = ON_CrossProduct(Z, X);
-	is_line = false;
+	profile_kind = AnalyticRevProfile::Arc;
+	return true;
+    }
+
+    if (const ON_NurbsCurve *nc = ON_NurbsCurve::Cast(rev->m_curve)) {
+	constexpr int kMaxAnalyticProfileSpans = 256;
+	const int span_count = nc->SpanCount();
+	const int cv_count = nc->CVCount();
+	if (span_count < 1 || span_count > kMaxAnalyticProfileSpans || cv_count < 2)
+	    return false;
+	double max_r = 0.0;
+	ON_3dVector best_v = ON_3dVector::ZeroVector;
+	for (int ci = 0; ci < cv_count; ++ci) {
+	    ON_3dPoint cv;
+	    if (!nc->GetCV(ci, cv) || !cv.IsValid())
+		return false;
+	    const ON_3dVector d = cv - O;
+	    const ON_3dVector v = d - (d * Z) * Z;
+	    const double r = v.Length();
+	    if (r > max_r) {
+		max_r = r;
+		best_v = v;
+	    }
+	}
+	if (!(max_r > ON_ZERO_TOLERANCE))
+	    return false;
+	const ON_3dVector X = best_v / max_r;
+	const ON_3dVector Y = ON_CrossProduct(Z, X);
+	/* Convex hull property: if every control point lies in the (O, X, Z)
+	 * plane, the entire NURBS curve lies in that plane. */
+	const double plane_tol = ON_SQRT_EPSILON * std::max(1.0, max_r);
+	for (int ci = 0; ci < cv_count; ++ci) {
+	    ON_3dPoint cv;
+	    if (!nc->GetCV(ci, cv) || fabs((cv - O) * Y) > plane_tol)
+		return false;
+	}
+	origin = O;
+	axis_z = Z;
+	axis_x = X;
+	axis_y = Y;
+	profile_kind = AnalyticRevProfile::NurbsCurve;
 	return true;
     }
 
@@ -1742,8 +1785,9 @@ static bool analytic_plane_closest_point(const ON_PlaneSurface *plane_surf,
 
 static bool analytic_revsurface_closest_point(const ON_RevSurface *rev,
     const ON_3dPoint &O, const ON_3dVector &Z, const ON_3dVector &X,
-    const ON_3dVector &Y, bool is_line, const ON_3dPoint &p, ON_2dPoint &p2d,
-    ON_3dPoint &p3d, double &distance, const double *preferred_angle = nullptr);
+    const ON_3dVector &Y, AnalyticRevProfile profile_kind, const ON_3dPoint &p,
+    ON_2dPoint &p2d, ON_3dPoint &p3d, double &distance,
+    const double *preferred_angle = nullptr);
 
 
 struct brlcad::PullbackContext::Impl {
@@ -1773,7 +1817,7 @@ struct brlcad::PullbackContext::Impl {
 	bool surface_closed[2] = {false, false};
 	ON_Interval surface_domains[2];
 	bool span_boxes_ready = false;
-	enum class AnalyticKind { None, Plane, RevLine, RevArc };
+	enum class AnalyticKind { None, Plane, RevLine, RevArc, RevNurbsCurve };
 	AnalyticKind analytic_kind = AnalyticKind::None;
 	/* Cached revolution frame for RevLine / RevArc. */
 	ON_3dPoint rev_origin = ON_3dPoint::Origin;
@@ -1853,12 +1897,15 @@ struct brlcad::PullbackContext::Impl {
 		next->analytic_kind = PreparedSurface::AnalyticKind::Plane;
 	    }
 	} else if (const ON_RevSurface *rev = ON_RevSurface::Cast(candidate)) {
-	    bool is_line = false;
+	    AnalyticRevProfile profile_kind = AnalyticRevProfile::None;
 	    if (analytic_revsurface_frame(rev, next->rev_origin, next->rev_z,
-		    next->rev_x, next->rev_y, is_line)) {
-		next->analytic_kind = is_line ?
-		    PreparedSurface::AnalyticKind::RevLine :
-		    PreparedSurface::AnalyticKind::RevArc;
+		    next->rev_x, next->rev_y, profile_kind)) {
+		if (profile_kind == AnalyticRevProfile::Line)
+		    next->analytic_kind = PreparedSurface::AnalyticKind::RevLine;
+		else if (profile_kind == AnalyticRevProfile::Arc)
+		    next->analytic_kind = PreparedSurface::AnalyticKind::RevArc;
+		else if (profile_kind == AnalyticRevProfile::NurbsCurve)
+		    next->analytic_kind = PreparedSurface::AnalyticKind::RevNurbsCurve;
 	    }
 	}
 
@@ -2083,12 +2130,16 @@ brlcad::PullbackContext::SurfaceClosestPointFromSeed(
 		const int ang_dir = rev->m_bTransposed ? 1 : 0;
 		const double pref_angle = rev->m_angle.ParameterAt(
 		    rev->m_t.NormalizedParameterAt(seed[ang_dir]));
+		const AnalyticRevProfile profile_kind =
+		    (m_impl->prepared->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevLine) ?
+		    AnalyticRevProfile::Line :
+		    (m_impl->prepared->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevArc) ?
+		    AnalyticRevProfile::Arc : AnalyticRevProfile::NurbsCurve;
 		analytic_handled = analytic_revsurface_closest_point(
 		    rev, m_impl->prepared->rev_origin, m_impl->prepared->rev_z,
 		    m_impl->prepared->rev_x, m_impl->prepared->rev_y,
-		    m_impl->prepared->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevLine,
-		    point, analytic_uv, analytic_lift, analytic_dist,
-		    &pref_angle);
+		    profile_kind, point, analytic_uv, analytic_lift,
+		    analytic_dist, &pref_angle);
 	    }
 	} else if (const ON_PlaneSurface *plane_surf = ON_PlaneSurface::Cast(surf)) {
 	    analytic_handled = analytic_plane_closest_point(plane_surf, point,
@@ -2096,13 +2147,13 @@ brlcad::PullbackContext::SurfaceClosestPointFromSeed(
 	} else if (const ON_RevSurface *rev = ON_RevSurface::Cast(surf)) {
 	    ON_3dPoint O;
 	    ON_3dVector Z, X, Y;
-	    bool is_line = false;
-	    if (analytic_revsurface_frame(rev, O, Z, X, Y, is_line)) {
+	    AnalyticRevProfile profile_kind = AnalyticRevProfile::None;
+	    if (analytic_revsurface_frame(rev, O, Z, X, Y, profile_kind)) {
 		const int ang_dir = rev->m_bTransposed ? 1 : 0;
 		const double pref_angle = rev->m_angle.ParameterAt(
 		    rev->m_t.NormalizedParameterAt(seed[ang_dir]));
 		analytic_handled = analytic_revsurface_closest_point(
-		    rev, O, Z, X, Y, is_line, point, analytic_uv,
+		    rev, O, Z, X, Y, profile_kind, point, analytic_uv,
 		    analytic_lift, analytic_dist, &pref_angle);
 	    }
 	}
@@ -2200,7 +2251,7 @@ analytic_revsurface_closest_point(
     const ON_3dVector &Z,
     const ON_3dVector &X,
     const ON_3dVector &Y,
-    bool is_line,
+    AnalyticRevProfile profile_kind,
     const ON_3dPoint &p,
     ON_2dPoint &p2d,
     ON_3dPoint &p3d,
@@ -2265,10 +2316,20 @@ analytic_revsurface_closest_point(
 	}
     };
 
-    const ON_LineCurve *line_curve = is_line ?
+    const ON_LineCurve *line_curve = (profile_kind == AnalyticRevProfile::Line) ?
 	static_cast<const ON_LineCurve *>(rev->m_curve) : nullptr;
-    const ON_ArcCurve *arc_curve = is_line ?
-	nullptr : static_cast<const ON_ArcCurve *>(rev->m_curve);
+    const ON_ArcCurve *arc_curve = (profile_kind == AnalyticRevProfile::Arc) ?
+	static_cast<const ON_ArcCurve *>(rev->m_curve) : nullptr;
+    const ON_NurbsCurve *nurbs_curve = (profile_kind == AnalyticRevProfile::NurbsCurve) ?
+	static_cast<const ON_NurbsCurve *>(rev->m_curve) : nullptr;
+
+    std::vector<double> nurbs_spans;
+    if (nurbs_curve) {
+	const int span_count = nurbs_curve->SpanCount();
+	nurbs_spans.resize(static_cast<size_t>(span_count) + 1);
+	if (!nurbs_curve->GetSpanVector(nurbs_spans.data()))
+	    return false;
+    }
 
     for (int ci = 0; ci < candidate_count; ++ci) {
 	const double alpha = candidate_angles[ci];
@@ -2286,7 +2347,7 @@ analytic_revsurface_closest_point(
 	    double frac = (len2 > 0.0) ? ((p_rot - A) * AB) / len2 : 0.0;
 	    frac = std::min(std::max(frac, 0.0), 1.0);
 	    eval_candidate(curve_dom.ParameterAt(frac), alpha);
-	} else {
+	} else if (arc_curve) {
 	    const ON_Arc &arc = arc_curve->m_arc;
 	    const ON_Interval arc_ang = arc.DomainRadians();
 	    const double a_min = arc_ang.Min();
@@ -2309,6 +2370,79 @@ analytic_revsurface_closest_point(
 		eval_candidate(curve_dom.Min(), alpha);
 		eval_candidate(curve_dom.Max(), alpha);
 	    }
+	} else if (nurbs_curve) {
+	    /* 1-D span sampling + Gauss-Newton refinement along the planar
+	     * NURBS generatrix curve.  Keep the two best separated seeds to
+	     * handle multi-lobe profiles (e.g. full circular arcs). */
+	    constexpr int kSamplesPerSpan = 4;
+	    double best_s[2] = {curve_dom.Min(), curve_dom.Max()};
+	    double best_d2[2] = {DBL_MAX, DBL_MAX};
+	    const double min_seed_sep = 0.05 * curve_dom.Length();
+	    const size_t nspans = nurbs_spans.size() - 1;
+	    for (size_t si = 0; si < nspans; ++si) {
+		const double s0 = nurbs_spans[si];
+		const double s1 = nurbs_spans[si + 1];
+		const int last_k = (si + 1 == nspans) ? kSamplesPerSpan : (kSamplesPerSpan - 1);
+		for (int k = 0; k <= last_k; ++k) {
+		    const double s = s0 + (s1 - s0) * (static_cast<double>(k) / kSamplesPerSpan);
+		    const ON_3dPoint c = nurbs_curve->PointAt(s);
+		    if (!c.IsValid())
+			continue;
+		    const double d2 = (c - p_rot).LengthSquared();
+		    if (d2 < best_d2[0]) {
+			if (fabs(s - best_s[0]) > min_seed_sep) {
+			    best_s[1] = best_s[0];
+			    best_d2[1] = best_d2[0];
+			}
+			best_s[0] = s;
+			best_d2[0] = d2;
+		    } else if (d2 < best_d2[1] && fabs(s - best_s[0]) > min_seed_sep) {
+			best_s[1] = s;
+			best_d2[1] = d2;
+		    }
+		}
+	    }
+	    const int seed_count = (best_d2[1] < DBL_MAX) ? 2 : 1;
+	    for (int si = 0; si < seed_count; ++si) {
+		double s = best_s[si];
+		double cur_d2 = best_d2[si];
+		int hint = 0;
+		for (int iter = 0; iter < 16; ++iter) {
+		    ON_3dPoint c;
+		    ON_3dVector dc;
+		    if (!nurbs_curve->Ev1Der(s, c, dc, 0, &hint) || !c.IsValid())
+			break;
+		    const ON_3dVector diff = p_rot - c;
+		    const double denom = dc.LengthSquared();
+		    if (!(denom > DBL_EPSILON))
+			break;
+		    const double step = (diff * dc) / denom;
+		    if (fabs(step) <= DBL_EPSILON * std::max(1.0, fabs(s)))
+			break;
+		    double scale = 1.0;
+		    bool improved = false;
+		    for (int ls = 0; ls < 8; ++ls) {
+			const double s_next = std::min(std::max(s + scale * step,
+			    curve_dom.Min()), curve_dom.Max());
+			const ON_3dPoint c_next = nurbs_curve->PointAt(s_next);
+			if (c_next.IsValid()) {
+			    const double next_d2 = (c_next - p_rot).LengthSquared();
+			    if (next_d2 < cur_d2) {
+				s = s_next;
+				cur_d2 = next_d2;
+				improved = true;
+				break;
+			    }
+			}
+			scale *= 0.5;
+		    }
+		    if (!improved)
+			break;
+		}
+		eval_candidate(s, alpha);
+	    }
+	    eval_candidate(curve_dom.Min(), alpha);
+	    eval_candidate(curve_dom.Max(), alpha);
 	}
     }
 
@@ -2398,12 +2532,16 @@ brlcad::PullbackContext::SurfaceClosestPoint(
 		static_cast<const ON_PlaneSurface *>(surf), p, p2d, p3d,
 		current_distance);
 	} else {
+	    const AnalyticRevProfile profile_kind =
+		(preparation->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevLine) ?
+		AnalyticRevProfile::Line :
+		(preparation->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevArc) ?
+		AnalyticRevProfile::Arc : AnalyticRevProfile::NurbsCurve;
 	    analytic_solved = analytic_revsurface_closest_point(
 		static_cast<const ON_RevSurface *>(surf),
 		preparation->rev_origin, preparation->rev_z,
 		preparation->rev_x, preparation->rev_y,
-		preparation->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevLine,
-		p, p2d, p3d, current_distance);
+		profile_kind, p, p2d, p3d, current_distance);
 	}
 	if (analytic_solved) {
 	    m_impl->statistics.primary_search_us += static_cast<uint64_t>(
