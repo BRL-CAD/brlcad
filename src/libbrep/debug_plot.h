@@ -29,14 +29,66 @@
 
 #ifndef DEBUG_PLOT_H
 #define DEBUG_PLOT_H
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
 #include "bu/list.h"
 #include "raytrace.h"
 
-struct TrimmedFace;
-struct LinkedCurve;
+class DebugPlot;
+
+// A retry or nested evaluation has its own files. Restoring the
+// caller on every return also covers exceptions during splitting.
+class BooleanPlotScope {
+    DebugPlot *previous;
+    std::unique_ptr<DebugPlot> plot;
+public:
+    BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int operation);
+    ~BooleanPlotScope();
+};
 
 class DebugPlot {
 public:
+    static thread_local DebugPlot *current;
+    bool collecting_isocurves = false;
+
+    std::ofstream pairs;
+    size_t cci_candidates = 0;
+    size_t csi_candidates = 0;
+    size_t ssi_candidates = 0;
+    void BeginPair(int left, int right, int peer, const char *ruled);
+    void EndPair(const char *method, int events);
+
+    std::ofstream loops;
+    size_t loop_count = 0;
+    std::ofstream coincidence;
+    std::ofstream trims;
+    std::ofstream sections;
+    std::ofstream splits;
+    std::ofstream probes;
+    int probe_face = -1;
+    int probe_piece = -1;
+    int peer_offset = 0;
+    size_t probe_number = 0;
+    void Inclusion(int face, int peer, const char *stage, char side, const ON_Interval *parts,
+	size_t count, double limit, const ON_Curve &curve, const ON_Surface *surface = nullptr);
+    std::ofstream inclusion;
+    size_t inclusion_event = 0;
+    std::ofstream clips;
+    std::ofstream crossings;
+    std::ofstream lifts;
+    std::ofstream edges;
+    std::ofstream connectors;
+
+    static const char *EdgeColumns();
+    std::ofstream BrepSnapshot(const char *stage, const ON_Brep &brep);
+    void LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
+	const ON_Surface *surface);
+    void UnpairedSplitSnapshot(int face, int group, int piece,
+	const ON_SimpleArray<ON_Curve *> &rim, const ON_Curve &chain,
+	const ON_Surface *surface);
+
     // prefix all dplot output files with 'basename'
     DebugPlot(const char *basename);
 
@@ -68,22 +120,13 @@ public:
     // navigate the generated plot files
     void WriteLog();
 
-    // get the number of intersecting surface pairs recorded
-    int SurfacePairs();
-
-    // get the number of isocurves that intersect either surface in
-    // given surface pair
-    int IntersectingIsocurves(int ssx_idx);
-
-    // get the number of linked curves recorded
-    int LinkedCurves();
-
-    void SplitFaces(
-	const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &split_faces);
+    void SplitFace(const ON_Surface *surface, int membership,
+	const ON_SimpleArray<ON_Curve *> &outer,
+	const std::vector<ON_SimpleArray<ON_Curve *>> &inner);
 
     void LinkedCurves(
 	const ON_Surface *surf,
-	ON_ClassArray<LinkedCurve> &linked_curves);
+	const ON_SimpleArray<const ON_Curve *> &linked_curves);
 
     void
     Plot3DCurveFrom2D(
@@ -104,7 +147,6 @@ public:
 private:
     struct bu_list vlist_free_list;
     std::string prefix;
-    bool have_surfaces;
     int brep1_surf_count;
     int brep2_surf_count;
     int linked_curve_count;
@@ -115,6 +157,13 @@ private:
     std::vector< std::pair<int, int> > ssx_clipped_curves; // num clipped intersection curves
     std::vector<int> split_face_outerloop_curves;
     std::vector<int> split_face_innerloop_curves;
+    bool save_breps = false;
+    size_t snapshot_count = 0;
+    size_t split_snapshot_count = 0;
+
+    void CurveSnapshot(const std::string &name,
+	const ON_SimpleArray<ON_Curve *> &first,
+	const ON_SimpleArray<ON_Curve *> &second, const ON_Surface *surface);
 
     void PlotSurface(
 	const ON_Surface &surf,
