@@ -103,6 +103,9 @@ int read_faces(struct model *m, FILE *fgeom, struct bu_list *vlfree)
 	if (fscanf(fgeom, "%d", &nedges) != 1) {
 	    bu_exit(1, "Not enough faces in geometry file.\n");
 	}
+	if (nedges < 1)
+	    bu_exit(1, "Invalid vertex count for face %d: %d\n", i+1, nedges);
+
 	/* Grab memory for list for this face. */
 	vlist = (struct vertex **) bu_malloc(sizeof(struct vertex *) * nedges, "vertex list");
 	pinds = (int *) bu_malloc(sizeof(int) * nedges, "point indices");
@@ -112,6 +115,9 @@ int read_faces(struct model *m, FILE *fgeom, struct bu_list *vlfree)
 	    if (fscanf(fgeom, "%d", &pinds[j]) != 1) {
 		bu_exit(1, "Not enough points on face.\n");
 	    }
+	    if (pinds[j] < 1 || pinds[j] > nverts)
+		bu_exit(1, "Invalid vertex index for face %d: %d (expected 1 to %d)\n", i+1, pinds[j], nverts);
+
 	    vlist[j] = verts[pinds[j]-1];
 	}
 
