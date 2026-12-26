@@ -16,6 +16,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -180,6 +181,121 @@ test_concurrent_imports(const struct bu_external *external)
 }
 
 
+// Thirteen unit boxes give multiple levels of uneven face groups.
+static constexpr int box_count = 13;
+
+static bool
+check_intervals(struct soltab *solid, struct application *ap, double x,
+	double dx, double dz, int expected)
+{
+    struct xray ray = {};
+    ray.magic = RT_RAY_MAGIC;
+    VSET(ray.r_pt, x, 0.5, ZERO(dz) ? 0.5 : -1.0);
+    VSET(ray.r_dir, dx, 0.0, dz);
+    struct seg head;
+    BU_LIST_INIT(&head.l);
+    int hits = solid->st_meth->ft_shot(solid, &ray, ap, &head);
+    std::vector<double> entries;
+    bool valid = hits >= 0;
+    struct seg *segment;
+    while (BU_LIST_WHILE(segment, seg, &head.l)) {
+	BU_LIST_DEQUEUE(&segment->l);
+	double entry = segment->seg_in.hit_dist;
+	entries.push_back(entry);
+	if (!NEAR_EQUAL(segment->seg_out.hit_dist, entry + 1.0, BN_TOL_DIST))
+	    valid = false;
+	RT_FREE_SEG(segment, ap->a_resource);
+    }
+    if (!valid || entries.size() != static_cast<size_t>(expected))
+	return false;
+    std::sort(entries.begin(), entries.end());
+    for (int i = 0; i < expected; ++i)
+	if (!NEAR_EQUAL(entries[i], 2*i + 1.0, BN_TOL_DIST))
+	    return false;
+    return true;
+}
+
+
+static bool
+check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
+	struct bu_external *cache, size_t *version, bool load)
+{
+    struct rt_brep_internal bi = {};
+    bi.magic = RT_BREP_INTERNAL_MAGIC;
+    bi.brep = new ON_Brep(boxes);
+    struct rt_db_internal ip;
+    RT_DB_INTERNAL_INIT(&ip);
+    ip.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    ip.idb_type = ID_BREP;
+    ip.idb_meth = &OBJ[ID_BREP];
+    ip.idb_ptr = &bi;
+
+    struct soltab solid = {};
+    solid.l.magic = RT_SOLTAB_MAGIC;
+    solid.l2.magic = RT_SOLTAB2_MAGIC;
+    solid.st_rtip = rtip;
+    solid.st_id = ID_BREP;
+    solid.st_meth = ip.idb_meth;
+
+    bool ok = load || !ip.idb_meth->ft_prep(&solid, &ip, rtip);
+    if (ok)
+	ok = !ip.idb_meth->ft_prep_serialize(&solid, &ip, cache, version);
+    // Existing caches store one record per face in original face order.
+    if (ok)
+	ok = cache->ext_nbytes >= SIZEOF_NETWORK_LONG &&
+	    BU_GLONG(cache->ext_buf) == static_cast<uint32_t>(boxes.m_F.Count());
+
+    struct resource resource = {};
+    rt_init_resource(&resource, 0, nullptr);
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = &resource;
+    if (ok)
+	ok = check_intervals(&solid, &ap, -1.0, 1.0, 0.0, box_count) &&
+	    check_intervals(&solid, &ap, 2*box_count, -1.0, 0.0, box_count);
+    for (int i = 0; ok && i < box_count; ++i)
+	ok = check_intervals(&solid, &ap, 2*i + 0.5, 0.0, 1.0, 1) &&
+	    check_intervals(&solid, &ap, 2*i + 1.5, 0.0, 1.0, 0);
+
+    rt_clean_resource_basic(nullptr, &resource);
+    if (solid.st_specific)
+	solid.st_meth->ft_free(&solid);
+    delete bi.brep;
+    return ok;
+}
+
+
+static int
+test_face_cache()
+{
+    ON_Brep boxes;
+    for (int i = 0; i < box_count; ++i) {
+	double x = 2*i;
+	const ON_3dPoint corners[] = {
+	    ON_3dPoint(x, 0, 0), ON_3dPoint(x+1, 0, 0), ON_3dPoint(x+1, 1, 0), ON_3dPoint(x, 1, 0),
+	    ON_3dPoint(x, 0, 1), ON_3dPoint(x+1, 0, 1), ON_3dPoint(x+1, 1, 1), ON_3dPoint(x, 1, 1)
+	};
+	ON_Brep box;
+	if (!ON_BrepBox(corners, &box))
+	    return BRLCAD_ERROR;
+	boxes.Append(box);
+    }
+    struct rt_i *rtip = rt_dirbuild_inmem(NULL, 0, NULL, 0);
+    if (!rtip)
+	return BRLCAD_ERROR;
+    struct bu_external cache = BU_EXTERNAL_INIT_ZERO;
+    size_t version = 0;
+    bool ok = check_face_cache(boxes, rtip, &cache, &version, false) &&
+	check_face_cache(boxes, rtip, &cache, &version, true);
+    bu_free_external(&cache);
+    rt_i_destroy(rtip);
+    if (!ok)
+	bu_log("BREP face cache or ray interval check failed\n");
+    return ok ? BRLCAD_OK : BRLCAD_ERROR;
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -196,6 +312,8 @@ main(int argc, char **argv)
     }
 
     int ret = test_concurrent_imports(&external);
+    if (test_face_cache() != BRLCAD_OK)
+	ret = BRLCAD_ERROR;
     if (import_brep_archive(&external, true) != BRLCAD_OK)
 	ret = BRLCAD_ERROR;
     if (test_adjust(&external) != BRLCAD_OK)

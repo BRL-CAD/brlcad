@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* improved B-Rep raytracing accuracy and speed - Cliff Yapp
 * improved displacement map raytracing accuracy - Cliff Yapp
 * fixed ray hits on tilted ellipses and tapered solids - Cliff Yapp
 * preserved multibyte BINUNIF values in ASCII imports - Cliff Yapp

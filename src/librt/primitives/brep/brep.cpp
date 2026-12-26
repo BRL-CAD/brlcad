@@ -35,6 +35,7 @@
 #include <cmath>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <stack>
@@ -345,21 +346,18 @@ toXRay(const struct xray* rp)
 
 //--------------------------------------------------------------------------------
 // specific
-static struct brep_specific*
-brep_specific_new()
-{
-    return (struct brep_specific*)bu_calloc(1, sizeof(struct brep_specific), "brep_specific_new");
-}
-
-
 static void
-brep_specific_delete(struct brep_specific* bs)
+brep_free_bvh(brep_specific &bs)
 {
-    if (bs != NULL) {
-	delete bs->brep;
-	delete bs->bvh;
-	bu_free(bs, "brep_specific_delete");
+    for (const auto *root : bs.roots) {
+	if (root)
+	    delete root->m_ctree;
+	if (!bs.bvh) // Preparation failed before the hierarchy took ownership.
+	    delete root;
     }
+    bs.roots.clear();
+    delete bs.bvh;
+    bs.bvh = nullptr;
 }
 
 
@@ -367,104 +365,83 @@ brep_specific_delete(struct brep_specific* bs)
 // prep
 
 struct brep_build_bvh_parallel {
-    struct brep_specific *bs;
-    SurfaceTree**faces;
+    const ON_BrepFaceArray &faces;
+    std::vector<BBNode *> &roots;
+    std::atomic<size_t> next{0};
 };
 
 
 static void
-brep_build_bvh_surface_tree(int cpu, void *data)
+brep_build_bvh_surface_tree(int UNUSED(cpu), void *data)
 {
-    struct brep_build_bvh_parallel *bbbp = (struct brep_build_bvh_parallel *)data;
-    int index;
-    const ON_BrepFaceArray& faces = bbbp->bs->brep->m_F;
-    size_t faceCount = faces.Count();
+    auto &work = *static_cast<brep_build_bvh_parallel *>(data);
+    for (;;) {
+	// Each face has a single writer. bu_parallel joins the workers
+	// before any of the roots are read.
+	const size_t i = work.next.fetch_add(1, std::memory_order_relaxed);
+	if (i >= work.roots.size())
+	    return;
+	SurfaceTree tree(&work.faces[static_cast<int>(i)]);
+	if (tree.m_ctree)
+	    work.roots[i] = tree.releaseRootNode();
+    }
+}
 
-    do {
-	index = -1;
 
-	/* figure out which face to work on next */
-	bu_semaphore_acquire(BU_SEM_GENERAL);
-	for (size_t i = 0; i < faceCount; i++) {
-	    if (bbbp->faces[i] == NULL) {
-		index = i;
-		bbbp->faces[i] = (SurfaceTree*)(intptr_t)(cpu+1); /* claim this one */
-		break;
-	    }
-	}
-	bu_semaphore_release(BU_SEM_GENERAL);
+// Adjacent faces often share a patch of a tessellated surface. Keep
+// consecutive ranges together to preserve tie order on coincident hits.
+// Branches have no trim tree. BuildBBox computes their bounds from the
+// same face boxes that would otherwise be tested one at a time.
+static void
+group_brep_faces(BBNode &node, const std::vector<BBNode *> &roots, size_t first, size_t end)
+{
+    constexpr size_t fanout = 8;
+    const size_t count = end - first;
+    if (count <= fanout) {
+	for (size_t i = first; i < end; ++i)
+	    node.addChild(roots[i]);
+	return;
+    }
 
-	if (index != -1) {
-	    /* bu_log("thread %d: preparing face %d of %d\n", cpu, index+1, faceCount); */
-	    SurfaceTree* st = new SurfaceTree(&faces[index], true, 8);
-	    bbbp->faces[index] = st;
-	}
+    const size_t width = (count + fanout - 1) / fanout;
+    for (size_t i = first; i < end; i += width) {
+	auto *branch = new BBNode(node.m_node);
+	node.addChild(branch);
+	group_brep_faces(*branch, roots, i, std::min(i + width, end));
+    }
+}
 
-	/* iterate until there is no more work left */
-    } while (index != -1);
+
+static void
+build_face_hierarchy(brep_specific &bs)
+{
+    bs.bvh = new BBNode(bs.brep->BoundingBox());
+    group_brep_faces(*bs.bvh, bs.roots, 0, bs.roots.size());
+    bs.bvh->BuildBBox();
 }
 
 
 static int
 brep_build_bvh(struct brep_specific* bs)
 {
-    // First, run the openNURBS validity check on the brep in question
-    ON_TextLog tl(stderr);
-    ON_Brep* brep = bs->brep;
-    //int64_t start;
-
-    if (brep == NULL) {
-	bu_log("NULL Brep");
+    if (!bs->brep || !bs->brep->m_F.Count()) {
+	bu_log("Cannot prepare an empty B-Rep\n");
 	return -1;
     }
 
-    /* Initialize the top level Bounding Box node for the entire
-     * surface tree.  The purpose of this node is to provide a parent
-     * node for the trees to be built on each BREP component surface.
-     * This takes no time.
-     */
-    bs->bvh = new BBNode(brep->BoundingBox());
-
-    ON_BrepFaceArray& faces = brep->m_F;
-    size_t faceCount = faces.Count();
-    if (faceCount == 0) {
-	bu_log("Empty Brep");
+    brep_free_bvh(*bs);
+    bs->roots.resize(bs->brep->m_F.Count());
+    brep_build_bvh_parallel work{bs->brep->m_F, bs->roots};
+    bu_parallel(brep_build_bvh_surface_tree, 0, &work);
+    // A partial tree would silently lose intersections and shift the
+    // remaining face records in the cache.
+    auto missing = std::find(bs->roots.begin(), bs->roots.end(), nullptr);
+    if (missing != bs->roots.end()) {
+	bu_log("Cannot prepare B-Rep face %zu\n", static_cast<size_t>(missing - bs->roots.begin()));
+	brep_free_bvh(*bs);
 	return -1;
     }
-
-    struct brep_build_bvh_parallel bbbp;
-    bbbp.bs = bs;
-    bbbp.faces = (SurfaceTree**)bu_calloc(faceCount, sizeof(SurfaceTree*), "alloc face array");
-
-    /* For each face in the brep, build its surface tree and add the
-     * root node of that tree as a child of the bvh master node
-     * defined above.  We do this in parallel in order to divy up work
-     * for objects comprised of many faces.
-     *
-     * A possible future refinement of this approach would be to build
-     * a tree structure on top of the collection of surface trees
-     * based on their 3D bounding volumes, as opposed to the current
-     * approach of simply having all surfaces be child nodes of the
-     * master node.  This would allow a ray intersection to avoid
-     * checking every surface tree bounding box, but should probably
-     * be undertaken only if this step proves to be a bottleneck for
-     * raytracing.
-     */
-
-    //start = bu_gettime();
-    bu_parallel(brep_build_bvh_surface_tree, 0, &bbbp);
-
-    for (int i = 0; (size_t)i < faceCount; i++) {
-	ON_BrepFace& face = faces[i];
-	face.m_face_user.p = bbbp.faces[i];
-	bs->bvh->addChild(bbbp.faces[i]->getRootNode());
-    }
-    //bu_log("!!! PREP FACES: %.2f sec\n", (bu_gettime() - start) / 1000000.0);
-
-    // note: the SurfaceTrees in bbbp.faces are never destroyed/freed
-    bu_free(bbbp.faces, "free face array");
-
-    bs->bvh->BuildBBox();
+    build_face_hierarchy(*bs);
     return 0;
 }
 
@@ -534,7 +511,7 @@ rt_brep_prep(struct soltab *stp, struct rt_db_internal* ip, struct rt_i* rtip)
 
     bs = (struct brep_specific*)stp->st_specific;
     if (bs == NULL) {
-	bs = brep_specific_new();
+	bs = new brep_specific{};
 	bs->brep = bi->brep;
 	plate_mode = rt_brep_plate_mode(ip);
 	bi->brep = NULL;
@@ -674,8 +651,28 @@ utah_pushBack(const BBNode* sbv, ON_2dPoint &uv)
 }
 
 
+static double
+utah_root_tolerance(const ON_Ray &ray, const ON_3dPoint &surface_point,
+    double model_tolerance)
+{
+    /* The Newton residual is the subtraction of two world-coordinate plane
+     * evaluations.  A fixed absolute threshold can be smaller than the
+     * representable cancellation error for large-coordinate models. */
+    const double coordinate_scale = std::max({1.0,
+	std::fabs(ray.m_origin.x), std::fabs(ray.m_origin.y),
+	std::fabs(ray.m_origin.z), std::fabs(surface_point.x),
+	std::fabs(surface_point.y), std::fabs(surface_point.z)});
+    const double roundoff_tolerance = 64.0 *
+	std::numeric_limits<double>::epsilon() * coordinate_scale;
+    return std::max({1.0e-7, model_tolerance, roundoff_tolerance});
+}
+
+
 static int
-utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r, ON_2dPoint* ouv, double* t, ON_3dVector* N, bool& converged, ON_2dPoint* suv, const int count, const int iu, const int iv)
+utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r,
+    ON_2dPoint* ouv, double* t, ON_3dVector* N, bool& converged,
+    ON_2dPoint* suv, const int count, const int iu, const int iv,
+    double model_tolerance)
 {
     int i = 0;
     int intersects = 0;
@@ -809,13 +806,7 @@ utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r, O
 	    }
 	}
 
-/* if we get this close to a root, good enough.  No particular
- * significance other than it's below our typical distance tol and
- * above double precision tol.
- */
-#define ROOT_TOL 1.E-7
-
-	if (rootdist < ROOT_TOL) {
+	if (rootdist < utah_root_tolerance(r, S, model_tolerance)) {
 	    int ulow = (sbv->m_u.m_t[0] <= sbv->m_u.m_t[1]) ? 0 : 1;
 	    int vlow = (sbv->m_v.m_t[0] <= sbv->m_v.m_t[1]) ? 0 : 1;
 	    if ((sbv->m_u.m_t[ulow] - VUNITIZE_TOL < uv.x && uv.x < sbv->m_u.m_t[1 - ulow] + VUNITIZE_TOL) &&
@@ -845,7 +836,9 @@ utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r, O
 
 
 static int
-utah_newton_4corner_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r, ON_2dPoint* ouv, double* t, ON_3dVector* N, bool& converged, int docorners)
+utah_newton_4corner_solver(const BBNode* sbv, const ON_Surface* surf,
+    const ON_Ray& r, ON_2dPoint* ouv, double* t, ON_3dVector* N,
+    bool& converged, int docorners, double model_tolerance)
 {
     int intersects = 0;
     converged = false;
@@ -855,7 +848,8 @@ utah_newton_4corner_solver(const BBNode* sbv, const ON_Surface* surf, const ON_R
 		ON_2dPoint uv;
 		uv.x = sbv->m_u[iu];
 		uv.y = sbv->m_v[iv];
-		intersects += utah_newton_solver(sbv, surf, r, ouv, t, N, converged, &uv, intersects, iu, iv);
+		intersects += utah_newton_solver(sbv, surf, r, ouv, t, N,
+		    converged, &uv, intersects, iu, iv, model_tolerance);
 	    }
 	}
     }
@@ -863,13 +857,87 @@ utah_newton_4corner_solver(const BBNode* sbv, const ON_Surface* surf, const ON_R
     ON_2dPoint uv;
     uv.x = sbv->m_u.Mid();
     uv.y = sbv->m_v.Mid();
-    intersects += utah_newton_solver(sbv, surf, r, ouv, t, N, converged, &uv, intersects, -1, -1);
+    intersects += utah_newton_solver(sbv, surf, r, ouv, t, N, converged,
+	&uv, intersects, -1, -1, model_tolerance);
     return intersects;
 }
 
 
+// A NURBS span with positive weights lies in the convex hull of its
+// active controls. Bounding the full curve is conservative even when
+// the edge uses only a reversed subinterval. If the bounds are unknown,
+// leave the decision to crack recovery.
+static bool
+brep_edge_may_reach(const ON_BrepEdge &edge, const ON_3dPoint &point, double tolerance)
+{
+    if (!(edge.m_tolerance >= 0.0))
+	return true;
+    const double limit = tolerance + edge.m_tolerance;
+    if (edge.Degree() == 1 && edge.SpanCount() == 1) {
+	const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+	return line.MinimumDistanceTo(point) <= limit;
+    }
+
+    const auto *curve = ON_NurbsCurve::Cast(edge.EdgeCurveOf());
+    if (!curve) {
+	const auto *polyline = ON_PolylineCurve::Cast(edge.EdgeCurveOf());
+	double t;
+	if (!polyline || !polyline->m_pline.ClosestPointTo(point, &t))
+	    return true;
+	return polyline->m_pline.PointAt(t).DistanceTo(point) <= limit;
+    }
+    const int order = curve->Order();
+    for (int k = 0; k <= curve->CVCount() - order; ++k) {
+	if (!(curve->Knot(k + order - 2) < curve->Knot(k + order - 1)))
+	    continue;
+	ON_BoundingBox box;
+	for (int c = k; c < k + order; ++c) {
+	    ON_3dPoint cv;
+	    if (!(curve->Weight(c) > 0.0) || !curve->GetCV(c, cv) || !box.Set(cv, c != k))
+		return true;
+	}
+	if (box.MinimumDistanceTo(point) <= limit)
+	    return true;
+    }
+    return false;
+}
+
+
+// A near miss in UV can lie millimetres outside the trimmed face.
+// Check every boundary since the closest trim in UV need not be the
+// closest in space. Only misses eligible for recovery pay this cost.
+static bool
+brep_near_boundary(const ON_BrepFace &face, const ON_3dPoint &point, double tolerance)
+{
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const auto *loop = face.Loop(i);
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const auto *trim = loop->Trim(j);
+	    const auto *edge = trim->Edge();
+	    if (edge) {
+		if (brep_edge_may_reach(*edge, point, tolerance))
+		    return true;
+		continue;
+	    }
+	    // A singular trim spans a parameter interval but collapses
+	    // to one model vertex. Its missing edge does not make the
+	    // entire face eligible for crack recovery.
+	    if (trim->m_type != ON_BrepTrim::singular || trim->m_vi[0] != trim->m_vi[1])
+		return true;
+	    const auto *pole = trim->Vertex(0);
+	    if (!pole || !(pole->m_tolerance >= 0.0) ||
+		!(pole->Point().DistanceTo(point) > tolerance + pole->m_tolerance))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static int
-utah_brep_intersect(const BBNode* sbv, const ON_BrepFace* face, const ON_Surface* surf, pt2d_t& uv, const ON_Ray& ray, std::list<brep_hit>& hits)
+utah_brep_intersect(const BBNode* sbv, const ON_BrepFace* face,
+    const ON_Surface* surf, pt2d_t& uv, const ON_Ray& ray,
+    std::list<brep_hit>& hits, double model_tolerance)
 {
 #define MAX_BREP_SUBDIVISION_INTERSECTS 5
     ON_3dVector N[MAX_BREP_SUBDIVISION_INTERSECTS];
@@ -882,9 +950,11 @@ utah_brep_intersect(const BBNode* sbv, const ON_BrepFace* face, const ON_Surface
     double grazing_float = sbv->m_normal * ray.m_dir;
 
     if (fabs(grazing_float) < 0.2) {
-	numhits = utah_newton_4corner_solver(sbv, surf, ray, ouv, t, N, converged, 1);
+	numhits = utah_newton_4corner_solver(sbv, surf, ray, ouv, t, N,
+	    converged, 1, model_tolerance);
     } else {
-	numhits = utah_newton_4corner_solver(sbv, surf, ray, ouv, t, N, converged, 0);
+	numhits = utah_newton_4corner_solver(sbv, surf, ray, ouv, t, N,
+	    converged, 0, model_tolerance);
     }
 
     if (converged) {
@@ -933,6 +1003,8 @@ utah_brep_intersect(const BBNode* sbv, const ON_BrepFace* face, const ON_Surface
 		vect_t vpt;
 		vect_t vnorm;
 		_pt = ray.m_origin + (ray.m_dir * t[i]);
+		if (!brep_near_boundary(*face, _pt, std::max(model_tolerance, BREP_EDGE_MISS_TOLERANCE)))
+		    continue;
 		VMOVE(vpt, _pt);
 		if (face->m_bRev) {
 		    //bu_log("Reversing normal for Face:%d\n", face->m_face_index);
@@ -1101,12 +1173,15 @@ rt_brep_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct
     // find all the hits (XXX very inefficient right now!)
     std::list<brep_hit> hits;
     MissList misses;
+    const double model_tolerance = (ap != NULL && ap->a_rt_i != NULL &&
+	ap->a_rt_i->rti_tol.dist > 0.0) ? ap->a_rt_i->rti_tol.dist :
+	BN_TOL_DIST;
     for (std::list<const BBNode*>::const_iterator i = inters.begin(); i != inters.end(); i++) {
 	const BBNode* sbv = (*i);
 	const ON_BrepFace* f = &sbv->get_face();
 	const ON_Surface* surf = f->SurfaceOf();
 	pt2d_t uv = {sbv->m_u.Mid(), sbv->m_v.Mid()};
-	utah_brep_intersect(sbv, f, surf, uv, r, hits);
+	utah_brep_intersect(sbv, f, surf, uv, r, hits, model_tolerance);
     }
 
     // sort the hits
@@ -1585,7 +1660,10 @@ rt_brep_free(struct soltab *stp)
     if (!bs)
 	return;
 
-    brep_specific_delete(bs);
+    brep_free_bvh(*bs);
+    delete bs->brep;
+    delete bs;
+    stp->st_specific = nullptr;
 }
 
 
@@ -3826,8 +3904,8 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
     if (brep_preserves_invalid_solid(ip))
 	return -1;
 
-    // Rebuild cached trees to restore adjacency on nonmanifold seams.
-    const size_t current_version = 1;
+    // Earlier trim trees can omit extrema inside a curve span.
+    const size_t current_version = 2;
 
     RT_CK_SOLTAB(stp);
     BU_CK_EXTERNAL(external);
@@ -3838,11 +3916,11 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 	const brep_specific &specific = *static_cast<brep_specific *>(stp->st_specific);
 
 	Serializer serializer;
-	serializer.write_uint32(specific.bvh->get_children().size());
-
-	for (std::vector<BBNode *>::const_iterator it = specific.bvh->get_children().begin(); it != specific.bvh->get_children().end(); ++it) {
-	    (*it)->m_ctree->serialize(serializer);
-	    (*it)->serialize(serializer);
+	// Only face roots belong in the cache. Groups are derived on load.
+	serializer.write_uint32(specific.roots.size());
+	for (const auto *root : specific.roots) {
+	    root->m_ctree->serialize(serializer);
+	    root->serialize(serializer);
 	}
 
 	*version = current_version;
@@ -3854,25 +3932,31 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 	if (*version != current_version)
 	    return 1;
 
-	brep_specific * const specific = brep_specific_new();
+	// Reject mismatched face tables before taking ownership. Once
+	// opened, the deserializer requires consumption of the full record.
+	const auto *bi = static_cast<const rt_brep_internal *>(ip->idb_ptr);
+	if (!bi || !bi->brep || !bi->brep->m_F.Count() ||
+		!external->ext_buf || external->ext_nbytes < SIZEOF_NETWORK_LONG ||
+		BU_GLONG(external->ext_buf) != static_cast<uint32_t>(bi->brep->m_F.Count()))
+	    return 1;
+
+	Deserializer deserializer(*external);
+	const uint32_t count = deserializer.read_uint32();
+
+	brep_specific * const specific = new brep_specific{};
 	stp->st_specific = specific;
 	specific->plate_mode = rt_brep_plate_mode(ip);
 	std::swap(specific->brep, static_cast<rt_brep_internal *>(ip->idb_ptr)->brep);
 	if (specific->plate_mode) {
 	    rt_brep_plate_mode_getvals(&specific->plate_mode_thickness, &specific->plate_mode_nocos, ip);
 	}
-	specific->bvh = new BBNode(specific->brep->BoundingBox());
-	specific->is_solid = specific->brep->IsSolid(); // recompute solidity
-
-	Deserializer deserializer(*external);
-	const uint32_t num_children = deserializer.read_uint32();
-
-	for (uint32_t i = 0; i < num_children; ++i) {
-	    const CurveTree * const ctree = new CurveTree(deserializer, *specific->brep->m_F.At(i));
-	    specific->bvh->addChild(new BBNode(deserializer, *ctree));
+	specific->is_solid = specific->brep->IsSolid();
+	specific->roots.reserve(count);
+	for (uint32_t i = 0; i < count; ++i) {
+	    const auto *ctree = new CurveTree(deserializer, *specific->brep->m_F.At(i));
+	    specific->roots.push_back(new BBNode(deserializer, *ctree));
 	}
-
-	specific->bvh->BuildBBox();
+	build_face_hierarchy(*specific);
 
 	{
 	    /* Once a proper SurfaceTree is built, finalize the bounding

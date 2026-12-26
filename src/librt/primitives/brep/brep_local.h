@@ -33,6 +33,9 @@
 struct brep_specific {
     ON_Brep* brep;
     BrepBoundingVolume* bvh;
+    // The hierarchy owns the nodes. Keep face order for the cache
+    // and release each face's shared trim tree exactly once.
+    std::vector<BrepBoundingVolume *> roots;
     int is_solid;
     int plate_mode;
     int plate_mode_nocos;

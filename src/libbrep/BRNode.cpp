@@ -305,7 +305,7 @@ BRNode::isTrimmed(const ON_2dPoint &uv, double &trimdist) const
     BRNode::GetBBox(bmin, bmax);
     if ((bmin[X] <= uv[X]) && (uv[X] <= bmax[X]))   /* if check trim and in BBox */
     {
-	fastf_t v = getCurveEstimateOfV(uv[X], 0.0000001);
+	fastf_t v = getCurveEstimateOfV(uv[X], ON_ZERO_TOLERANCE);
 	trimdist = v - uv[Y];
 	if (uv[Y] <= v) {
 	    if (m_XIncreasing) {
@@ -405,179 +405,71 @@ BRNode::getLinearEstimateOfV(fastf_t u) const
 }
 
 
+// Trim leaves are monotone between extrema. Solve for the requested
+// coordinate within that bracket. Neither a short parameter interval
+// nor a small change in U bounds the change in V near a vertical tangent.
+static fastf_t
+trim_coordinate(const ON_Curve &curve, const ON_Interval &domain,
+    const ON_3dPoint &start, const ON_3dPoint &end, int axis,
+    double target, double tolerance)
+{
+    const int other = axis == X ? Y : X;
+    const bool forward = start[axis] < end[axis];
+    const ON_3dPoint &first = forward ? start : end;
+    const ON_3dPoint &last = forward ? end : start;
+    double lo = first[axis], hi = last[axis];
+    if (target <= lo)
+	return first[other];
+    if (target >= hi)
+	return last[other];
+
+    double a = domain[forward ? 0 : 1], b = domain[forward ? 1 : 0];
+    // A secant is exact on a line. Require at least a quarter of the
+    // bracket to be discarded or bisect on the next iteration.
+    constexpr double minimum_progress = 0.25;
+    bool bisect = false;
+    for (;;) {
+	const double fraction = bisect ? 0.5 : (target - lo) / (hi - lo);
+	const double t = a + fraction * (b - a);
+	if (!(t > std::min(a, b) && t < std::max(a, b))) {
+	    // If even the midpoint rounds to an end, no representable
+	    // parameter remains between the two samples.
+	    if (bisect)
+		return curve.PointAt(target - lo < hi - target ? a : b)[other];
+	    bisect = true;
+	    continue;
+	}
+	const ON_3dPoint point = curve.PointAt(t);
+	if (!point.IsValid())
+	    return ON_UNSET_VALUE;
+	if (NEAR_EQUAL(point[axis], target, tolerance))
+	    return point[other];
+	if (point[axis] < target) {
+	    a = t;
+	    lo = point[axis];
+	    bisect = fraction < minimum_progress;
+	} else {
+	    b = t;
+	    hi = point[axis];
+	    bisect = fraction > 1.0 - minimum_progress;
+	}
+    }
+}
+
+
 fastf_t
 BRNode::getCurveEstimateOfV(fastf_t u, fastf_t tol) const
 {
-    point_t A, B;
-    double Ta, Tb;
-
-    if (m_start[X] < m_end[X]) {
-	VMOVE(A, m_start);
-	VMOVE(B, m_end);
-	Ta = m_t[0];
-	Tb = m_t[1];
-    } else {
-	VMOVE(A, m_end);
-	VMOVE(B, m_start);
-	Ta = m_t[1];
-	Tb = m_t[0];
-    }
-
-    fastf_t dU = B[X] - A[X];
-    if (NEAR_ZERO(dU, tol))    /* vertical */
-    {
-	return A[Y];
-    }
-
-    ON_3dVector Tan_start = m_trim->TangentAt(Ta);
-    ON_3dVector Tan_end = m_trim->TangentAt(Tb);
-
-    fastf_t dT = Tb - Ta;
-    fastf_t guess;
-    ON_3dPoint p;
-
-    /* Use quick binary subdivision until derivatives at end points in 'u' are within 5 percent */
-    while (!NEAR_ZERO(dU, tol) && !NEAR_ZERO(dT, tol)) {
-	guess = Ta + dT / 2;
-	p = m_trim->PointAt(guess);
-
-	if (UNLIKELY(NEAR_EQUAL(p[X], u, SMALL_FASTF))) {
-	    /* hit 'u' exactly, done deal */
-	    return p[Y];
-	}
-
-	if (p[X] > u) {
-	    /* v is behind us, back up the end */
-	    Tb = guess;
-	    VMOVE(B, p);
-	    Tan_end = m_trim->TangentAt(Tb);
-	} else {
-	    /* v is in front, move start forward */
-	    Ta = guess;
-	    VMOVE(A, p);
-	    Tan_start = m_trim->TangentAt(Ta);
-	}
-	dT = Tb - Ta;
-	dU = B[X] - A[X];
-    }
-
-    dU = B[X] - A[X];
-    if (NEAR_ZERO(dU, tol))    /* vertical */
-    {
-	return A[Y];
-    }
-
-    guess = Ta + (u - A[X]) * dT / dU;
-    p = m_trim->PointAt(guess);
-
-    int cnt = 0;
-    while ((cnt < 1000) && (!NEAR_EQUAL(p[X], u, tol))) {
-	if (p[X] < u) {
-	    Ta = guess;
-	    VMOVE(A, p);
-	} else {
-	    Tb = guess;
-	    VMOVE(B, p);
-	}
-	dU = B[X] - A[X];
-	if (NEAR_ZERO(dU, tol)) {  /* vertical */
-	    return A[Y];
-	}
-
-	dT = Tb - Ta;
-	guess = Ta + (u - A[X]) * dT / dU;
-	p = m_trim->PointAt(guess);
-	cnt++;
-    }
-    if (cnt > 999) {
-	bu_log("getCurveEstimateOfV(): estimate of 'v' given a trim curve and "
-	       "'u' did not converge within iteration bound(%d).\n", cnt);
-    }
-    return p[Y];
+    return trim_coordinate(*m_trim, m_t, m_start, m_end, X, u, tol);
 }
 
 
 fastf_t
 BRNode::getCurveEstimateOfU(fastf_t v, fastf_t tol) const
 {
-    point_t A, B;
-    double Ta, Tb;
-
-    if (m_start[Y] < m_end[Y]) {
-	VMOVE(A, m_start);
-	VMOVE(B, m_end);
-	Ta = m_t[0];
-	Tb = m_t[1];
-    } else {
-	VMOVE(A, m_end);
-	VMOVE(B, m_start);
-	Ta = m_t[1];
-	Tb = m_t[0];
-    }
-
-    fastf_t dV = B[Y] - A[Y];
-    if (NEAR_ZERO(dV, tol))    /* horizontal */
-    {
-	return A[X];
-    }
-
-    ON_3dVector Tan_start = m_trim->TangentAt(Ta);
-    ON_3dVector Tan_end = m_trim->TangentAt(Tb);
-
-    fastf_t dT = Tb - Ta;
-    fastf_t guess;
-    ON_3dPoint p;
-
-    /* Use quick binary subdivision until derivatives at end points in 'u' are within 5 percent */
-    while (!NEAR_ZERO(dV, tol) && !NEAR_ZERO(dT, tol)) {
-	guess = Ta + dT / 2;
-	p = m_trim->PointAt(guess);
-	if (p[Y] < v) {
-	    Ta = guess;
-	    VMOVE(A, p);
-	    Tan_start = m_trim->TangentAt(Ta);
-	} else {
-	    Tb = guess;
-	    VMOVE(B, p);
-	    Tan_end = m_trim->TangentAt(Tb);
-	}
-	dT = Tb - Ta;
-	dV = B[Y] - A[Y];
-    }
-
-    dV = B[Y] - A[Y];
-    if (NEAR_ZERO(dV, tol))    /* horizontal */
-    {
-	return A[X];
-    }
-
-    guess = Ta + (v - A[Y]) * dT / dV;
-    p = m_trim->PointAt(guess);
-
-    int cnt = 0;
-    while ((cnt < 1000) && (!NEAR_EQUAL(p[Y], v, tol))) {
-	if (p[Y] < v) {
-	    Ta = guess;
-	    VMOVE(A, p);
-	} else {
-	    Tb = guess;
-	    VMOVE(B, p);
-	}
-	dV = B[Y] - A[Y];
-	if (NEAR_ZERO(dV, tol)) {  /* horizontal */
-	    return A[X];
-	}
-	dT = Tb - Ta;
-	guess = Ta + (v - A[Y]) * dT / dV;
-	p = m_trim->PointAt(guess);
-	cnt++;
-    }
-    if (cnt > 999) {
-	bu_log("getCurveEstimateOfV(): estimate of 'u' given a trim curve and "
-	       "'v' did not converge within iteration bound(%d).\n", cnt);
-    }
-    return p[X];
+    return trim_coordinate(*m_trim, m_t, m_start, m_end, Y, v, tol);
 }
+
 }
 
 

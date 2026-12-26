@@ -100,6 +100,20 @@ namespace brlcad {
 	BBNode *getRootNode() const;
 
 	/**
+	 * Transfer a complete surface tree to a larger hierarchy. The
+	 * caller owns both the returned root and its shared m_ctree.
+	 * An unsuccessful build leaves ownership here.
+	 */
+	BBNode *releaseRootNode() {
+	    BBNode *root = m_root;
+	    if (root) {
+		m_root = nullptr;
+		m_ctree = nullptr;
+	    }
+	    return root;
+	}
+
+	/**
 	 * Calculate, using the surface bounding volume hierarchy, a uv
 	 * estimate for the closest point on the surface to the point in
 	 * 3-space.
