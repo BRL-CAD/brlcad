@@ -45,6 +45,7 @@ set(
   FindGTE.cmake
   FindIlmBase.cmake
   FindLEMON.cmake
+  FindLIB3MF.cmake
   FindLMDB.cmake
   FindLibUV.cmake
   FindLITEHTML.cmake
