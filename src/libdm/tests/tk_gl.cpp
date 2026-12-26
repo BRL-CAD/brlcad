@@ -106,6 +106,22 @@ render(struct dm *dmp, int list)
     }
 }
 
+/* Draw a line that only a widened depth range keeps visible. */
+static void
+render_deep(struct dm *dmp)
+{
+    point_t start = {-0.5, 0.0, 5.0};
+    point_t end = {0.5, 0.0, 5.0};
+    mat_t identity = MAT_INIT_IDN;
+    check(dm_draw_begin(dmp) == BRLCAD_OK, "Deep frame begin failed");
+    check(dm_set_light(dmp, 0) == BRLCAD_OK, "Deep lighting setup failed");
+    check(dm_loadmatrix(dmp, identity, 0) == BRLCAD_OK, "Deep matrix setup failed");
+    check(dm_set_fg(dmp, 0, 255, 0, 0, 1.0) == BRLCAD_OK, "Deep foreground failed");
+    check(dm_draw_line_3d(dmp, start, end) == BRLCAD_OK, "Deep line drawing failed");
+    check(dm_draw_end(dmp) == BRLCAD_OK, "Deep frame presentation failed");
+    check_image(dmp);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -183,21 +199,31 @@ main(int argc, char **argv)
     render(second, 0);
     exercise_screenshot_contract(second);
 
-    /* tkswrast has no GL context to share, and Togl cannot yet change the
-     * sharing of a context once its widget exists. */
-    if (!BU_STR_EQUAL(argv[1], "tkswrast") && !BU_STR_EQUAL(argv[1], "togl")) {
+    if (!BU_STR_EQUAL(argv[1], "tkswrast")) {
 	check(dm_make_current(first) == BRLCAD_OK, "Source context activation failed");
 	const int list = dm_gen_dlists(first, 1);
 	check(list > 0 && dm_begin_dlist(first, list) == BRLCAD_OK, "Display list creation failed");
 	check(dm_draw_line_2d(first, -0.5, 0, 0.5, 0) == BRLCAD_OK, "Display list geometry failed");
 	check(dm_end_dlist(first) == BRLCAD_OK, "Display list completion failed");
+	/* Togl keeps the depth range when its context is replaced. */
+	const bool keeps_bounds = BU_STR_EQUAL(argv[1], "togl");
+	fastf_t bounds[6] = {-10.0, 10.0, -10.0, 10.0, -10.0, 10.0};
+	if (keeps_bounds) {
+	    check(dm_make_current(second) == BRLCAD_OK, "Destination context activation failed");
+	    check(dm_set_win_bounds(second, bounds) == BRLCAD_OK, "Depth range setup failed");
+	    render_deep(second);
+	}
 	check(dm_share_dlist(first, second) == BRLCAD_OK, "Context sharing failed");
+	if (keeps_bounds)
+	    render_deep(second);
 	render(second, list);
 	check(dm_close(first) == BRLCAD_OK, "Source context close failed");
 	first = NULL;
 	render(second, list);
 	check(dm_free_dlists(second, list, 1) == BRLCAD_OK, "Shared display list cleanup failed");
 	check(dm_share_dlist(second, NULL) == BRLCAD_OK, "Context unsharing failed");
+	if (keeps_bounds)
+	    render_deep(second);
 	render(second, 0);
     }
     if (first)
