@@ -4861,6 +4861,95 @@ repair_face_bound_classification(ON_Brep *brep, STEPWrapper *wrapper,
 		    "classified a uniformly reversed FACE_BOUND loop set from its exact pcurves");
 		continue;
 	    }
+	    /* Some exporters emit all loops on a non-periodic face as clockwise
+	     * FACE_BOUND loops (computed_outer_count == 0).  When one closed
+	     * loop's 2-D UV bounding box strictly encloses every other loop on
+	     * the face, flip that unique enclosing loop to outer transactionally
+	     * and keep the change only if the face validates. */
+	    const ON_Surface *face_surface = face.SurfaceOf();
+	    if (outer_count == 0 && computed_classification_complete &&
+		    computed_outer_count == 0 &&
+		    computed_inner_count == face.m_li.Count() &&
+		    face.m_li.Count() >= 2 && face_surface &&
+		    !face_surface->IsClosed(0) && !face_surface->IsClosed(1)) {
+		std::vector<ON_BoundingBox> loop_boxes(face.m_li.Count());
+		bool all_boxes_valid = true;
+		for (int fli = 0; fli < face.m_li.Count(); ++fli) {
+		    const int li = face.m_li[fli];
+		    if (li < 0 || li >= brep->m_L.Count()) {
+			all_boxes_valid = false;
+			break;
+		    }
+		    const ON_BrepLoop &loop = brep->m_L[li];
+		    ON_BoundingBox box;
+		    for (int lti = 0; lti < loop.TrimCount(); ++lti) {
+			const ON_BrepTrim *trim = loop.Trim(lti);
+			if (!trim) {
+			    all_boxes_valid = false;
+			    break;
+			}
+			const ON_BoundingBox tbox = trim->BoundingBox();
+			if (!tbox.IsValid()) {
+			    all_boxes_valid = false;
+			    break;
+			}
+			box.Union(tbox);
+		    }
+		    if (!all_boxes_valid || !box.IsValid()) {
+			all_boxes_valid = false;
+			break;
+		    }
+		    loop_boxes[fli] = box;
+		}
+		int enclosing_fli = -1;
+		int enclosing_candidates = 0;
+		if (all_boxes_valid) {
+		    for (int i = 0; i < face.m_li.Count(); ++i) {
+			bool encloses_all = true;
+			for (int j = 0; j < face.m_li.Count(); ++j) {
+			    if (i == j)
+				continue;
+			    if (!(loop_boxes[i].m_min.x < loop_boxes[j].m_min.x - ON_ZERO_TOLERANCE &&
+				  loop_boxes[i].m_max.x > loop_boxes[j].m_max.x + ON_ZERO_TOLERANCE &&
+				  loop_boxes[i].m_min.y < loop_boxes[j].m_min.y - ON_ZERO_TOLERANCE &&
+				  loop_boxes[i].m_max.y > loop_boxes[j].m_max.y + ON_ZERO_TOLERANCE)) {
+				encloses_all = false;
+				break;
+			    }
+			}
+			if (encloses_all) {
+			    enclosing_fli = i;
+			    ++enclosing_candidates;
+			}
+		    }
+		}
+		if (enclosing_candidates == 1 && enclosing_fli >= 0) {
+		    const int enclosing_li = face.m_li[enclosing_fli];
+		    const ON_SimpleArray<int> saved_li = face.m_li;
+		    std::vector<ON_BrepLoop::TYPE> saved_types(face.m_li.Count());
+		    for (int fli = 0; fli < face.m_li.Count(); ++fli)
+			saved_types[fli] = brep->m_L[face.m_li[fli]].m_type;
+		    brep->FlipLoop(brep->m_L[enclosing_li]);
+		    for (int fli = 0; fli < face.m_li.Count(); ++fli) {
+			const int li = face.m_li[fli];
+			brep->m_L[li].m_type = (li == enclosing_li) ?
+			    ON_BrepLoop::outer : ON_BrepLoop::inner;
+		    }
+		    brep->SortFaceLoops(face);
+		    brep->SetTrimBoundingBoxes(face, false);
+		    if (brep->ComputeLoopType(brep->m_L[enclosing_li]) ==
+			    ON_BrepLoop::outer && face.IsValid()) {
+			wrapper->RecordRepair(entity_id, entity_type, "face_bound",
+			    "flipped a reversed enclosing FACE_BOUND loop to outer from its 2-D UV enclosure");
+			continue;
+		    }
+		    brep->FlipLoop(brep->m_L[enclosing_li]);
+		    face.m_li = saved_li;
+		    for (int fli = 0; fli < face.m_li.Count(); ++fli)
+			brep->m_L[face.m_li[fli]].m_type = saved_types[fli];
+		    brep->SetTrimBoundingBoxes(face, false);
+		}
+	    }
 	    if (computed_outer_count != 1)
 	    {
 		if (wrapper->Verbose() && face.m_li.Count() > 1) {
