@@ -389,7 +389,7 @@ public:
 	/* A positive-weight Bezier span lies inside the convex hull of its
 	 * Euclidean control points.  Cache those conservative boxes so a
 	 * tolerance query can rule out entire NURBS spans before examining their
-	 * 64 chord brackets.  If conversion or weight validation is incomplete,
+	 * chord brackets.  If conversion or weight validation is incomplete,
 	 * leave the cache empty and retain the unrestricted search. */
 	for (int nurbs_span = 0;
 		nurbs_span <= m_nurbs.m_cv_count - m_nurbs.m_order;
@@ -432,17 +432,24 @@ public:
 	    if (complete && m_curve_bounds.IsValid())
 		m_span_tree = std::move(span_tree);
 	}
+	/* A non-rational linear span is its chord, including its parameter
+	 * map.  Require one more control point than spans so every interior
+	 * knot has a unique endpoint.  Rational spans need the full search
+	 * because a chord fraction need not be a parameter fraction. */
+	if (m_nurbs.Degree() == 1 && !m_nurbs.IsRational() &&
+		m_nurbs.CVCount() == span_count + 1)
+	    m_brackets_per_span = 1;
 	m_bracket_points.resize(static_cast<size_t>(span_count));
 	int span_hint = 0;
 	for (int span = 0; span < span_count; ++span) {
 	    const ON_Interval domain(m_spans[span], m_spans[span + 1]);
 	    std::vector<ON_3dPoint> &points = m_bracket_points[span];
-	    points.reserve(kCurveClosestBracketsPerSpan + 1);
-	    for (int bracket = 0; bracket <= kCurveClosestBracketsPerSpan;
+	    points.reserve(m_brackets_per_span + 1);
+	    for (int bracket = 0; bracket <= m_brackets_per_span;
 		 ++bracket) {
 		points.push_back(PointAt(domain.ParameterAt(
 		    static_cast<double>(bracket) /
-		    kCurveClosestBracketsPerSpan), &span_hint));
+		    m_brackets_per_span), &span_hint));
 	    }
 	}
     }
@@ -473,7 +480,7 @@ public:
 	    const std::vector<ON_3dPoint> &points = m_bracket_points[span];
 	    int best_bracket = 0;
 	    double best_chord_distance = DBL_MAX;
-	    for (int bracket = 0; bracket < kCurveClosestBracketsPerSpan;
+	    for (int bracket = 0; bracket < m_brackets_per_span;
 		    ++bracket) {
 		double chord_parameter = 0.0;
 		const double chord_distance = ChordClosestDistance(
@@ -540,17 +547,17 @@ public:
 	    BracketCandidate nearby[2 * neighborhood_radius + 1];
 	    size_t nearby_count = 0;
 	    const long bracket_count = static_cast<long>(
-		m_bracket_points.size() * kCurveClosestBracketsPerSpan);
+		m_bracket_points.size() * m_brackets_per_span);
 	    const long previous = static_cast<long>(previous_span *
-		kCurveClosestBracketsPerSpan + previous_bracket);
+		m_brackets_per_span + previous_bracket);
 	    for (long offset = -neighborhood_radius; offset <= neighborhood_radius;
 		    ++offset) {
 		const long candidate = previous + offset;
 		if (candidate < 0 || candidate >= bracket_count) continue;
 		const size_t span = static_cast<size_t>(candidate /
-		    kCurveClosestBracketsPerSpan);
+		    m_brackets_per_span);
 		const int bracket = static_cast<int>(candidate %
-		    kCurveClosestBracketsPerSpan);
+		    m_brackets_per_span);
 		if (!m_span_bounds.empty() && m_span_bounds[span].MinimumDistanceTo(
 			point) > acceptable_distance)
 		    continue;
@@ -616,7 +623,7 @@ public:
 	double minimum_span_bound = DBL_MAX;
 	if (trace)
 	    trace("screening exact curve-span chord brackets", 0,
-		spans_to_test.size() * kCurveClosestBracketsPerSpan);
+		spans_to_test.size() * m_brackets_per_span);
 	for (std::vector<size_t>::const_iterator selected = spans_to_test.begin();
 		selected != spans_to_test.end(); ++selected) {
 	    const size_t span = *selected;
@@ -633,13 +640,13 @@ public:
 	    int best_bracket = 0;
 	    double best_chord_distance_sq = DBL_MAX;
 	    double span_min_point_distance_sq = DBL_MAX;
-	    for (int bracket = 0; bracket < kCurveClosestBracketsPerSpan;
+	    for (int bracket = 0; bracket < m_brackets_per_span;
 		 ++bracket) {
 		if (trace)
 		    trace("screening exact curve-span chord brackets",
 			static_cast<size_t>(selected - spans_to_test.begin()) *
-			    kCurveClosestBracketsPerSpan + bracket,
-			spans_to_test.size() * kCurveClosestBracketsPerSpan);
+			    m_brackets_per_span + bracket,
+			spans_to_test.size() * m_brackets_per_span);
 		if (trace && bracket == 0)
 		    trace("projecting onto the first curve-span chord", 0, 1);
 		const double chord_distance_sq = ChordClosestDistanceSquared(
@@ -849,12 +856,20 @@ private:
 	    int bracket, double *parameter = NULL,
 	    double acceptable_distance = 0.0) const
     {
-	const double golden_ratio = 0.5 * (sqrt(5.0) - 1.0);
 	const ON_Interval domain(m_spans[span], m_spans[span + 1]);
+	if (m_brackets_per_span == 1) {
+	    double fraction = 0.0;
+	    const auto &points = m_bracket_points[span];
+	    const double distance = ChordClosestDistance(points.front(),
+		points.back(), point, &fraction);
+	    if (parameter) *parameter = domain.ParameterAt(fraction);
+	    return distance;
+	}
+	const double golden_ratio = 0.5 * (sqrt(5.0) - 1.0);
 	double left = domain.ParameterAt(static_cast<double>(bracket) /
-	    kCurveClosestBracketsPerSpan);
+	    m_brackets_per_span);
 	double right = domain.ParameterAt(static_cast<double>(bracket + 1) /
-	    kCurveClosestBracketsPerSpan);
+	    m_brackets_per_span);
 	int span_hint = 0;
 	/* The bracket chord has already localized the closest curve region.  Use
 	 * its projected fraction to seed a safeguarded Newton solve for the
@@ -958,6 +973,7 @@ private:
     std::vector<ON_BoundingBox> m_span_bounds;
     ON_BoundingBox m_curve_bounds = ON_BoundingBox::EmptyBoundingBox;
     std::unique_ptr<ON_RTree> m_span_tree;
+    int m_brackets_per_span = kCurveClosestBracketsPerSpan;
     std::vector<std::vector<ON_3dPoint> > m_bracket_points;
     mutable bool m_have_previous = false;
     mutable size_t m_previous_span = 0;
@@ -1043,7 +1059,7 @@ step_curve_locus_contains_points(const ON_Curve *curve,
 	if (progress)
 	    progress(point, point_count, "starting curve-locus point");
 	/* A locus point is the useful progress unit.  Relaying every one of the
-	 * evaluator's 64 chord brackets through STEPWrapper::SetProgressDetail()
+	 * evaluator's chord brackets through STEPWrapper::SetProgressDetail()
 	 * made a tiny arithmetic loop perform thousands of mutex acquisitions,
 	 * string constructions, CPU-budget clock reads, and telemetry updates.
 	 * On large AP203 roots that instrumentation itself dominated—and could
@@ -6910,21 +6926,48 @@ pcurve_lift_error(const ON_Surface &surface, const ON_Curve &edge,
     const ON_Interval pcurve_domain = pcurve.Domain();
     if (!edge_domain.IsIncreasing() || !pcurve_domain.IsIncreasing())
 	return DBL_MAX;
-    double error = 0.0;
-    for (int sample = 0; sample <= kDenseLiftValidationSegments; ++sample) {
-	if (brlcad::PullbackWorkCancelled())
-	    return DBL_MAX;
-	const double fraction = static_cast<double>(sample) /
-	    kDenseLiftValidationSegments;
+    const auto lift_error = [&](double fraction) {
 	const ON_3dPoint uv = pcurve.PointAt(pcurve_domain.ParameterAt(fraction));
 	const ON_3dPoint lift = surface.PointAt(uv.x, uv.y);
 	const ON_3dPoint target = edge.PointAt(edge_domain.ParameterAt(
 	    reversed ? 1.0 - fraction : fraction));
 	if (!uv.IsValid() || !lift.IsValid() || !target.IsValid())
 	    return DBL_MAX;
-	error = std::max(error, lift.DistanceTo(target));
+	return lift.DistanceTo(target);
+    };
+    double error = 0.0;
+    for (int sample = 0; sample <= kDenseLiftValidationSegments; ++sample) {
+	if (brlcad::PullbackWorkCancelled())
+	    return DBL_MAX;
+	error = std::max(error, lift_error(static_cast<double>(sample) /
+	    kDenseLiftValidationSegments));
 	if (error > maximum_tolerance)
-	    break;
+	    return error;
+    }
+    /* Supplied curves can turn almost a quarter revolution in less
+     * than one uniform step near a pole.  Check each knot interval of
+     * both representations, including their different traversal senses. */
+    if (ON_NurbsSurface::Cast(&surface)) {
+	for (const ON_Curve *source : {&pcurve, &edge}) {
+	    const int spans = source->SpanCount();
+	    if (spans <= 1) continue;
+	    std::vector<double> knots(static_cast<size_t>(spans) + 1);
+	    if (!source->GetSpanVector(knots.data()))
+		return DBL_MAX;
+	    const ON_Interval domain = source->Domain();
+	    const int probes = source->Degree() + 1;
+	    for (int i = 0; i < spans; ++i) {
+		if (brlcad::PullbackWorkCancelled()) return DBL_MAX;
+		const ON_Interval span(knots[i], knots[i + 1]);
+		for (int k = 0; k < probes; ++k) {
+		    const double fraction = domain.NormalizedParameterAt(
+			span.ParameterAt(static_cast<double>(k) / probes));
+		    error = std::max(error, lift_error(source == &edge && reversed ?
+			1.0 - fraction : fraction));
+		    if (error > maximum_tolerance) return error;
+		}
+	    }
+	}
     }
     return error;
 }
@@ -6981,12 +7024,12 @@ validated_exact_pcurve(const ON_Surface *surface, const ON_Curve *curve,
 }
 
 
-/* On an unchanged open B-spline support, the authored parameter coordinates
- * can be used directly.  Decline ambiguous surface associations and verify
- * the lift before replacing the numerical pullback. */
+/* A hole can approach a seam or pole without crossing it.  The control
+ * hull of an interior spline proves that its lift stays in one chart.
+ * Decline ambiguous associations and check against the 3-D master. */
 static PBCData *
 authored_spline_pcurve(const OrientedEdge &oriented, const ON_BrepFace &face,
-    const ON_Curve *curve, double tolerance, ON_Curve **exact_curve)
+    const ON_Curve *curve, double tolerance, bool interior, ON_Curve **exact_curve)
 {
     const EdgeCurve *edge = dynamic_cast<const EdgeCurve *>(oriented.EdgeElement());
     const SurfaceCurve *geometry = edge ?
@@ -7016,11 +7059,13 @@ authored_spline_pcurve(const OrientedEdge &oriented, const ON_BrepFace &face,
 	return NULL;
     const ON_Surface *surface = face.SurfaceOf();
     const ON_BoundingBox bounds = pcurve->BoundingBox();
-    if (!bounds.IsValid() || !surface->Domain(0).Includes(bounds.m_min.x) ||
-	    !surface->Domain(0).Includes(bounds.m_max.x) ||
-	    !surface->Domain(1).Includes(bounds.m_min.y) ||
-	    !surface->Domain(1).Includes(bounds.m_max.y))
-	return NULL;
+    if (!bounds.IsValid()) return NULL;
+    for (int dir = 0; dir < 2; ++dir) {
+	const ON_Interval domain = surface->Domain(dir);
+	if (!domain.Includes(bounds.m_min[dir], interior) ||
+		!domain.Includes(bounds.m_max[dir], interior))
+	    return NULL;
+    }
     return validated_exact_pcurve(surface, curve, pcurve.release(), tolerance,
 	tolerance, exact_curve);
 }

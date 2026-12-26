@@ -27,6 +27,7 @@
 #include "bu/avs.h"
 #include "bu/malloc.h"
 #include "raytrace.h"
+#include "rt/comb.h"
 #include "rt/geom.h"
 #include "vmath.h"
 
@@ -258,28 +259,36 @@ resolve_configuration_records(StepExportPlan &plan)
     }
 }
 
+template <typename T>
+static bool
+set_rgb(brlcad::step::ExportMetadataPlan &metadata,
+    const T (&rgb)[3], double maximum)
+{
+    for (double channel : rgb)
+	if (channel < 0.0 || channel > maximum) return false;
+    for (size_t i = 0; i < metadata.rgb.size(); ++i)
+	metadata.rgb[i] = rgb[i] / maximum;
+    metadata.has_rgb = true;
+    metadata.presentation_requested = true;
+    return true;
+}
+
 static bool
 parse_rgb(const std::map<std::string, std::string> &attributes,
     brlcad::step::ExportMetadataPlan &metadata)
 {
+    // Native combinations written by libwdb can store the RGB bytes
+    // under "rgb". An explicit "color" attribute takes precedence.
     const std::string *value = attribute(attributes, "color");
+    if (!value) value = attribute(attributes, "rgb");
+    const std::string *normalized = attribute(attributes, "step:color_rgb");
+    if (!value && !normalized) return true;
+    metadata.presentation_requested = true;
     double rgb[3] = {0.0, 0.0, 0.0};
-    if (value && parse_numbers(*value, rgb, 3)) {
-	for (size_t i = 0; i < 3; ++i) {
-	    if (rgb[i] < 0.0 || rgb[i] > 255.0) return false;
-	    metadata.rgb[i] = rgb[i] / 255.0;
-	}
-	metadata.has_rgb = true;
-	return true;
-    }
-    value = attribute(attributes, "step:color_rgb");
-    if (!value || !parse_numbers(*value, rgb, 3)) return false;
-    for (size_t i = 0; i < 3; ++i) {
-	if (rgb[i] < 0.0 || rgb[i] > 1.0) return false;
-	metadata.rgb[i] = rgb[i];
-    }
-    metadata.has_rgb = true;
-    return true;
+    if (value && parse_numbers(*value, rgb, 3))
+	return set_rgb(metadata, rgb, UCHAR_MAX);
+    return normalized && parse_numbers(*normalized, rgb, 3) &&
+	set_rgb(metadata, rgb, 1.0);
 }
 
 static bool
@@ -655,10 +664,7 @@ resolve_metadata(ExportObjectPlan &object)
 	metadata.property_requested);
     if (metadata.property_requested) metadata.has_step_provenance = true;
 
-    const bool rgb_requested = attribute(object.attributes, "color") ||
-	attribute(object.attributes, "step:color_rgb");
-    metadata.presentation_requested = rgb_requested;
-    if (rgb_requested && !parse_rgb(object.attributes, metadata)) {
+    if (!parse_rgb(object.attributes, metadata)) {
 	metadata.presentation_malformed = true;
 	metadata.presentation_error = "RGB colour is not three values in its legal range";
     }
@@ -741,6 +747,14 @@ struct Planner {
 		    static_cast<const struct rt_comb_internal *>(internal.idb_ptr);
 		RT_CK_COMB(combination);
 		object_plan.region = combination->region_flag != 0;
+		// A region ID can supply a color even if the combination
+		// has no RGB attribute. Keep explicit STEP colors authoritative.
+		auto &metadata = object_plan.metadata;
+		unsigned char rgb[3];
+		if (object_plan.region && !metadata.has_rgb &&
+			!metadata.presentation_malformed &&
+			rt_comb_get_color(database, rgb, combination))
+		    set_rgb(metadata, rgb, UCHAR_MAX);
 	    }
 	    if (internal.idb_type == ID_BREP && internal.idb_ptr) {
 		struct rt_brep_internal *brep_internal =

@@ -1058,6 +1058,8 @@ cmakefiles(
 set(_ap203_generated_tests
   budget_controls
   closed_curve_seam_interval
+  closed_curve_seam_linear
+  closed_curve_seam_weighted
   closed_nurbs_interval
   closed_nurbs_interval_exact
   direct_manifold

@@ -46,9 +46,12 @@ if(BRLCAD_ENABLE_STEP)
   brlcad_addexec(g-step "../StepExportHost.cpp" "libbu" NO_STRICT FOLDER Conv)
   target_include_directories(g-step BEFORE PRIVATE ${gstep_INCLUDE_DIRS})
 
+  brlcad_addexec(test_step_curve_spans tests/curve_spans.cpp "libbrep;libbu" TEST)
+  brlcad_add_test(NAME g_step_curve_spans COMMAND test_step_curve_spans)
+
   # Converters are configured before MGED, including in component builds.
-  # Resolve this test's optional target dependency after target creation.
-  function(STEP_ADD_VALID_OUTPUT_TEST)
+  # Resolve the export tests' optional dependencies after target creation.
+  function(STEP_ADD_EXPORT_TESTS)
     if(NOT TARGET mged OR NOT TARGET g-step OR NOT TARGET step-g)
       return()
     endif()
@@ -64,8 +67,42 @@ if(BRLCAD_ENABLE_STEP)
       -DOUTPUT_DIR=${_step_export_binary}
       -P ${_step_export_source}/tests/g_step_valid_output.cmake
     )
+
+    if (TARGET asc2g)
+      brlcad_add_test(
+        NAME g_step_native_csg
+        COMMAND
+        ${CMAKE_COMMAND}
+        -DG_STEP=$<TARGET_FILE:g-step>
+        -DSTEP_G=$<TARGET_FILE:step-g>
+        -DMGED=$<TARGET_FILE:mged>
+        -DASC2G=$<TARGET_FILE:asc2g>
+        -DSOURCE_DB_DIR=${CMAKE_SOURCE_DIR}/db
+        -DOUTPUT_DIR=${_step_export_binary}
+        -P ${_step_export_source}/tests/g_step_native_csg.cmake
+      )
+    endif()
+
+    if (TARGET nirt AND TARGET brep_trimmed
+        AND TARGET brep_invalid AND TARGET brep_cobb)
+      brlcad_add_test(
+        NAME g_step_brep_matrix
+        COMMAND
+        ${CMAKE_COMMAND}
+        -DG_STEP=$<TARGET_FILE:g-step>
+        -DSTEP_G=$<TARGET_FILE:step-g>
+        -DMGED=$<TARGET_FILE:mged>
+        -DNIRT=$<TARGET_FILE:nirt>
+        -DBREP_TRIMMED=$<TARGET_FILE:brep_trimmed>
+        -DBREP_INVALID=$<TARGET_FILE:brep_invalid>
+        -DBREP_COBB=$<TARGET_FILE:brep_cobb>
+        -DVOID_INPUT=${_step_export_source}/../ap214/tests/ap214_brep_with_voids.stp
+        -DOUTPUT_DIR=${_step_export_binary}
+        -P ${_step_export_source}/tests/g_step_brep_matrix.cmake
+      )
+    endif()
   endfunction()
-  cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL STEP_ADD_VALID_OUTPUT_TEST)
+  cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL STEP_ADD_EXPORT_TESTS)
 
   distclean("${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output_input.g")
   foreach(_suffix IN ITEMS "" _ap203e2 _ap214 _ap242e1 _ap242e2 _ap242e3 _ap242e4)
@@ -73,21 +110,6 @@ if(BRLCAD_ENABLE_STEP)
       "${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}_roundtrip.g"
       "${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}_roundtrip.json")
   endforeach()
-
-  if (TARGET mged AND TARGET asc2g)
-    brlcad_add_test(
-      NAME g_step_native_csg
-      COMMAND
-      ${CMAKE_COMMAND}
-      -DG_STEP=$<TARGET_FILE:g-step>
-      -DSTEP_G=$<TARGET_FILE:step-g>
-      -DMGED=$<TARGET_FILE:mged>
-      -DASC2G=$<TARGET_FILE:asc2g>
-      -DSOURCE_DB_DIR=${CMAKE_SOURCE_DIR}/db
-      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/g_step_native_csg.cmake
-    )
-  endif()
 
   if (TARGET mged)
     brlcad_add_test(
@@ -98,25 +120,6 @@ if(BRLCAD_ENABLE_STEP)
       -DMGED=$<TARGET_FILE:mged>
       -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/g_step_coverage.cmake
-    )
-  endif()
-
-  if (TARGET mged AND TARGET nirt AND TARGET brep_trimmed
-      AND TARGET brep_invalid AND TARGET brep_cobb)
-    brlcad_add_test(
-      NAME g_step_brep_matrix
-      COMMAND
-      ${CMAKE_COMMAND}
-      -DG_STEP=$<TARGET_FILE:g-step>
-      -DSTEP_G=$<TARGET_FILE:step-g>
-      -DMGED=$<TARGET_FILE:mged>
-      -DNIRT=$<TARGET_FILE:nirt>
-      -DBREP_TRIMMED=$<TARGET_FILE:brep_trimmed>
-      -DBREP_INVALID=$<TARGET_FILE:brep_invalid>
-      -DBREP_COBB=$<TARGET_FILE:brep_cobb>
-      -DVOID_INPUT=${CMAKE_CURRENT_SOURCE_DIR}/../ap214/tests/ap214_brep_with_voids.stp
-      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/g_step_brep_matrix.cmake
     )
   endif()
 
@@ -251,6 +254,8 @@ set(
   Default_Geometric_Context.h
   G_Objects.h
   ON_Brep.h
+  curve_spans.h
+  tests/curve_spans.cpp
   Shape_Definition_Representation.h
   Shape_Representation.h
   Shape_Representation_Relationship.h

@@ -2690,12 +2690,15 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
     std::shared_ptr<brlcad::PullbackContext> loop_surface_cache = surface_cache;
     if (!loop_surface_cache)
 	loop_surface_cache.reset(new brlcad::PullbackContext());
-    const bool reuse_authored_pcurves = step &&
+    const bool spline_support = step &&
 	step->ImportOptions().repair == brlcad::step::RepairMode::Safe &&
-	ON_NurbsSurface::Cast(surface) && !surface->IsClosed(0) &&
-	!surface->IsClosed(1) && !surface->IsSingular(0) &&
-	!surface->IsSingular(1) && !surface->IsSingular(2) &&
-	!surface->IsSingular(3);
+	ON_NurbsSurface::Cast(surface);
+    const bool require_interior_pcurve = spline_support &&
+	(surface->IsClosed(0) || surface->IsClosed(1) ||
+	 surface->IsSingular(0) || surface->IsSingular(1) ||
+	 surface->IsSingular(2) || surface->IsSingular(3));
+    const bool reuse_authored_pcurves = spline_support &&
+	(!require_interior_pcurve || loop->m_type == ON_BrepLoop::inner);
     const auto construct_edge_pullback = [&](size_t edge_index) {
 	EdgePullbackResult &result = edge_results[edge_index];
 	result.oriented_edge = ordered_edges[edge_index];
@@ -2785,7 +2788,7 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	if (reuse_authored_pcurves) {
 	    const auto started = std::chrono::steady_clock::now();
 	    edge_data = authored_spline_pcurve(*result.oriented_edge, *face, curve,
-		LocalUnits::tolerance, &result.exact_curve);
+		LocalUnits::tolerance, require_interior_pcurve, &result.exact_curve);
 	    result.authored_pcurve = edge_data != NULL;
 	    if (edge_data)
 		step->RecordStageTiming("authored_parameter_curve_reuse",
@@ -3885,11 +3888,26 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	print_pullback_data("Before check_pullback_data", curve_pullback_samples, false);
     }
 #endif
-    // Exact affine planar pullbacks cannot cross a parametric seam or end at
-    // a surface singularity.  Preserve those curves verbatim; the general
-    // seam resolver is intentionally limited to periodic/non-planar results.
-    const bool exact_open_surface = exact_pullbacks.size() == curve_pullback_samples.size() &&
-	!surface->IsClosed(0) && !surface->IsClosed(1);
+    /* A complete interior loop already closing in native UV has no seam
+     * choice.  Resolving its near-pole endpoints independently can move
+     * them onto the pole and lose the supplied junctions.  Mixed or open
+     * chains still need the usual seam and singularity checks. */
+    const auto closed_interior_loop = [&]() {
+	if (!require_interior_pcurve || curve_pullback_samples.empty())
+	    return false;
+	const ON_Curve *previous = exact_pullbacks.at(curve_pullback_samples.back());
+	for (PBCData *pullback : curve_pullback_samples) {
+	    const ON_Curve *current = exact_pullbacks.at(pullback);
+	    if (!authored_pullbacks.count(pullback) ||
+		    previous->PointAtEnd().DistanceTo(current->PointAtStart()) >
+		    ON_ZERO_TOLERANCE)
+		return false;
+	    previous = current;
+	}
+	return true;
+    };
+    const bool resolved_branch = exact_pullbacks.size() == curve_pullback_samples.size() &&
+	((!surface->IsClosed(0) && !surface->IsClosed(1)) || closed_interior_loop());
     report_loop_phase("resolving STEP trim loop branches");
     const auto matches_saved_samples = [](const PBCData &pullback,
 	    const std::vector<ON_2dPointArray> &saved) {
@@ -4012,8 +4030,8 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	}
 	return retained_vertex[0] && retained_vertex[1];
     };
-    bool seam_resolution_input_valid = !exact_open_surface;
-    if (!exact_open_surface) {
+    bool seam_resolution_input_valid = !resolved_branch;
+    if (!resolved_branch) {
 	for (PBCData *pullback : curve_pullback_samples) {
 	    seam_resolution_input_valid = seam_resolution_input_valid &&
 		pullback_samples_follow_source(pullback) &&
@@ -4032,7 +4050,7 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
      * authorizes that search up to the same feature- and item-scale ceiling
      * used everywhere else, but acceptance remains tied to the largest error
      * actually measured over the complete recovered edge. */
-    if (!exact_open_surface && step && !step->ImportOptions().exact &&
+    if (!resolved_branch && step && !step->ImportOptions().exact &&
 	    step->ImportOptions().repair == brlcad::step::RepairMode::Safe) {
 	for (PBCData *pullback : curve_pullback_samples) {
 	    if (!pullback || !pullback->curve) continue;
@@ -4043,9 +4061,9 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	}
     }
     const auto check_started = LoopClock::now();
-    const bool seam_data_valid = exact_open_surface ||
+    const bool seam_data_valid = resolved_branch ||
 	check_pullback_data(curve_pullback_samples);
-    if (!exact_open_surface)
+    if (!resolved_branch)
 	record_loop_substage("trim_loop_branch_resolution/seam_and_pole_checks",
 	    check_started);
     if (!seam_data_valid) {
@@ -4087,7 +4105,7 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	     surface->IsSingular(2) || surface->IsSingular(3));
 	const bool doubly_periodic_surface = surface &&
 	    surface->IsClosed(0) && surface->IsClosed(1);
-	if (exact_open_surface || !seam_resolution_input_valid ||
+	if (resolved_branch || !seam_resolution_input_valid ||
 		(!has_tolerance_adjusted_edge && !doubly_periodic_surface) ||
 		(singular_surface && !doubly_periodic_surface))
 	    return false;
