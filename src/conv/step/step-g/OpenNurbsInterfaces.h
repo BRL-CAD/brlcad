@@ -28,12 +28,23 @@ class CurveDistanceEvaluator;
 /* Reuse the bounded source-curve search for related lift checks. */
 class STEPCurveLocus {
 public:
+    /* Caller-owned search hint for concurrent read-only queries on one
+     * immutable curve locus. */
+    struct SearchHint {
+	bool have_previous = false;
+	std::size_t previous_span = 0;
+	int previous_bracket = 0;
+    };
+
     explicit STEPCurveLocus(const ON_Curve *curve);
     ~STEPCurveLocus();
 
+    bool IsValid() const;
     /** Begin a separate query sequence on the same immutable curve. */
     void ResetSearchHint();
     double DistanceTo(const ON_3dPoint &point, double tolerance) const;
+    double DistanceTo(const ON_3dPoint &point, double tolerance,
+	    SearchHint &hint) const;
     /* Measure an exact point on the curve when a tolerance witness fails. */
     double MeasuredDistanceTo(const ON_3dPoint &point, double tolerance) const;
     bool ClosestParameter(const ON_3dPoint &point, double *parameter,

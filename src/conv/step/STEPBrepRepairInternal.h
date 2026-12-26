@@ -135,7 +135,8 @@ size_t repair_implicit_periodic_face_bands(ON_Brep *, STEPWrapper *, int,
 bool restrict_periodic_face_to_interior_pole_sheet(ON_Brep *, int, int,
     STEPWrapper *, int, const std::string &, bool = true);
 size_t finalize_brep_topology(ON_Brep *, bool, STEPWrapper *, int,
-    const std::string &, bool * = NULL);
+    const std::string &, bool * = NULL, std::set<int> * = NULL,
+    std::set<int> * = NULL);
 
 void closed_trim_endpoint_alignments(const ON_BrepTrim &, const ON_BrepEdge &,
     const ON_Surface *, double [2]);
@@ -230,6 +231,8 @@ bool retry_unique_face_bound_classification(ON_Brep *, STEPWrapper *, int,
 
 void repair_closed_trim_orientations(ON_Brep *, STEPWrapper *, int,
     const std::string &, bool = false);
+void repair_post_keyhole_modified_faces(ON_Brep *, STEPWrapper *, int,
+    const std::string &, const std::set<int> &, const std::set<int> &);
 bool retry_topological_keyhole_normalization(ON_Brep *, STEPWrapper *, int,
     const std::string &);
 

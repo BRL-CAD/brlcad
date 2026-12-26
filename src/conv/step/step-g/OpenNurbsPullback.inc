@@ -502,9 +502,16 @@ public:
     double DistanceTo(const ON_3dPoint &point,
 	    double acceptable_distance = 0.0,
 	    const std::function<void(const char *, size_t, size_t)> &trace =
-		std::function<void(const char *, size_t, size_t)>()) const
+		std::function<void(const char *, size_t, size_t)>(),
+	    STEPCurveLocus::SearchHint *external_hint = NULL) const
     {
 	if (!IsValid() || !point.IsValid()) return DBL_MAX;
+	bool &have_previous = external_hint ? external_hint->have_previous :
+	    m_have_previous;
+	size_t &previous_span = external_hint ? external_hint->previous_span :
+	    m_previous_span;
+	int &previous_bracket = external_hint ? external_hint->previous_bracket :
+	    m_previous_bracket;
 	if (trace) trace("checking analytic curve", 0, 0);
 	if (m_analytic_kind != AnalyticKind::None) {
 	    double parameter = 0.0;
@@ -528,14 +535,14 @@ public:
 	 * exact knot-span neighborhood first.  Returning early remains rigorous:
 	 * RefinedDistance evaluates the original NURBS curve and is used only when
 	 * that evaluated point already satisfies the acceptance tolerance. */
-	if (acceptable_distance > 0.0 && m_have_previous) {
+	if (acceptable_distance > 0.0 && have_previous) {
 	    constexpr long neighborhood_radius = 2;
 	    BracketCandidate nearby[2 * neighborhood_radius + 1];
 	    size_t nearby_count = 0;
 	    const long bracket_count = static_cast<long>(
 		m_bracket_points.size() * kCurveClosestBracketsPerSpan);
-	    const long previous = static_cast<long>(m_previous_span *
-		kCurveClosestBracketsPerSpan + m_previous_bracket);
+	    const long previous = static_cast<long>(previous_span *
+		kCurveClosestBracketsPerSpan + previous_bracket);
 	    for (long offset = -neighborhood_radius; offset <= neighborhood_radius;
 		    ++offset) {
 		const long candidate = previous + offset;
@@ -548,8 +555,9 @@ public:
 			point) > acceptable_distance)
 		    continue;
 		const std::vector<ON_3dPoint> &points = m_bracket_points[span];
-		nearby[nearby_count++] = {ChordClosestDistance(points[bracket],
-		    points[bracket + 1], point, NULL), span, bracket};
+		nearby[nearby_count++] = {ChordClosestDistanceSquared(
+		    points[bracket], points[bracket + 1], point, NULL),
+		    span, bracket};
 	    }
 	    /* Ordered samples often stay in the same bracket.  Rank the cheap
 	     * chord estimates before spending spline evaluations on neighboring
@@ -561,8 +569,8 @@ public:
 		const double distance = RefinedDistance(point, candidate.span,
 		    candidate.bracket, NULL, acceptable_distance);
 		if (distance <= acceptable_distance) {
-		    m_previous_span = candidate.span;
-		    m_previous_bracket = candidate.bracket;
+		    previous_span = candidate.span;
+		    previous_bracket = candidate.bracket;
 		    return distance;
 		}
 	    }
@@ -623,7 +631,8 @@ public:
 	    }
 	    const std::vector<ON_3dPoint> &points = m_bracket_points[span];
 	    int best_bracket = 0;
-	    double best_chord_distance = DBL_MAX;
+	    double best_chord_distance_sq = DBL_MAX;
+	    double span_min_point_distance_sq = DBL_MAX;
 	    for (int bracket = 0; bracket < kCurveClosestBracketsPerSpan;
 		 ++bracket) {
 		if (trace)
@@ -633,22 +642,27 @@ public:
 			spans_to_test.size() * kCurveClosestBracketsPerSpan);
 		if (trace && bracket == 0)
 		    trace("projecting onto the first curve-span chord", 0, 1);
-		double chord_parameter = 0.0;
-		const double chord_distance = ChordClosestDistance(
-		    points[bracket], points[bracket + 1], point,
-		    &chord_parameter);
+		const double chord_distance_sq = ChordClosestDistanceSquared(
+		    points[bracket], points[bracket + 1], point, NULL);
 		if (trace && bracket == 0)
 		    trace("completed the first curve-span chord", 1, 1);
-		if (chord_distance < best_chord_distance) {
-		    best_chord_distance = chord_distance;
+		if (chord_distance_sq < best_chord_distance_sq) {
+		    best_chord_distance_sq = chord_distance_sq;
 		    best_bracket = bracket;
 		}
-		minimum_distance = std::min(minimum_distance,
-		    point.DistanceTo(points[bracket]));
+		const double pt_dist_sq = PointDistanceSquared(point,
+		    points[bracket]);
+		if (pt_dist_sq < span_min_point_distance_sq)
+		    span_min_point_distance_sq = pt_dist_sq;
 	    }
-	    minimum_distance = std::min(minimum_distance,
-		point.DistanceTo(points.back()));
-	    candidates.push_back({best_chord_distance, span, best_bracket});
+	    const double back_dist_sq = PointDistanceSquared(point,
+		points.back());
+	    if (back_dist_sq < span_min_point_distance_sq)
+		span_min_point_distance_sq = back_dist_sq;
+	    if (span_min_point_distance_sq < DBL_MAX)
+		minimum_distance = std::min(minimum_distance,
+		    sqrt(span_min_point_distance_sq));
+	    candidates.push_back({best_chord_distance_sq, span, best_bracket});
 	}
 	if (candidates.empty() && minimum_span_bound < DBL_MAX)
 	    return minimum_span_bound;
@@ -674,9 +688,9 @@ public:
 	     * refined and the global measured distance is retained. */
 	    if (acceptable_distance > 0.0 &&
 		    minimum_distance <= acceptable_distance) {
-		m_have_previous = true;
-		m_previous_span = span;
-		m_previous_bracket = best_bracket;
+		have_previous = true;
+		previous_span = span;
+		previous_bracket = best_bracket;
 		return minimum_distance;
 	    }
 	}
@@ -704,30 +718,62 @@ private:
 	double nearest;
     };
 
-    /* Exact closest point on a bounded chord, expressed directly to avoid
-     * constructing and dispatching an ON_Line object in the innermost
-     * knot-span screening loops.  The endpoint-relative projection is the
-     * same numerically stable formulation used by ON_Line::ClosestPointTo(). */
-    static double ChordClosestDistance(const ON_3dPoint &from,
+    static double PointDistanceSquared(const ON_3dPoint &a,
+	    const ON_3dPoint &b)
+    {
+	const double dx = a.x - b.x;
+	const double dy = a.y - b.y;
+	const double dz = a.z - b.z;
+	return dx * dx + dy * dy + dz * dz;
+    }
+
+    /* Exact squared closest distance on a bounded chord using inline scalar
+     * arithmetic to avoid out-of-line ON_3dPoint/ON_Length3d calls and sqrt()
+     * in the innermost knot-span screening loops.  The endpoint-relative
+     * projection is the same numerically stable formulation used by
+     * ON_Line::ClosestPointTo(). */
+    static double ChordClosestDistanceSquared(const ON_3dPoint &from,
 	    const ON_3dPoint &to, const ON_3dPoint &point,
 	    double *parameter)
     {
-	const ON_3dVector direction = to - from;
-	const double denominator = direction.LengthSquared();
+	const double dir_x = to.x - from.x;
+	const double dir_y = to.y - from.y;
+	const double dir_z = to.z - from.z;
+	const double denominator = dir_x * dir_x + dir_y * dir_y + dir_z * dir_z;
 	double fraction = 0.0;
 	if (denominator > 0.0) {
-	    fraction = (point - from).LengthSquared() <=
-		(point - to).LengthSquared() ?
-		((point - from) * direction) / denominator :
-		1.0 + ((point - to) * direction) / denominator;
+	    const double pf_x = point.x - from.x;
+	    const double pf_y = point.y - from.y;
+	    const double pf_z = point.z - from.z;
+	    const double pt_x = point.x - to.x;
+	    const double pt_y = point.y - to.y;
+	    const double pt_z = point.z - to.z;
+	    const double pf_sq = pf_x * pf_x + pf_y * pf_y + pf_z * pf_z;
+	    const double pt_sq = pt_x * pt_x + pt_y * pt_y + pt_z * pt_z;
+	    fraction = pf_sq <= pt_sq ?
+		(pf_x * dir_x + pf_y * dir_y + pf_z * dir_z) / denominator :
+		1.0 + (pt_x * dir_x + pt_y * dir_y + pt_z * dir_z) / denominator;
 	}
 	fraction = std::max(0.0, std::min(1.0, fraction));
 	if (parameter)
 	    *parameter = fraction;
-	const ON_3dPoint closest = fraction < 0.5 ?
-	    from + fraction * direction :
-	    to + (1.0 - fraction) * (from - to);
-	return point.DistanceTo(closest);
+	const double cx = fraction < 0.5 ?
+	    from.x + fraction * dir_x : to.x - (1.0 - fraction) * dir_x;
+	const double cy = fraction < 0.5 ?
+	    from.y + fraction * dir_y : to.y - (1.0 - fraction) * dir_y;
+	const double cz = fraction < 0.5 ?
+	    from.z + fraction * dir_z : to.z - (1.0 - fraction) * dir_z;
+	const double dx = point.x - cx;
+	const double dy = point.y - cy;
+	const double dz = point.z - cz;
+	return dx * dx + dy * dy + dz * dz;
+    }
+
+    static double ChordClosestDistance(const ON_3dPoint &from,
+	    const ON_3dPoint &to, const ON_3dPoint &point,
+	    double *parameter)
+    {
+	return sqrt(ChordClosestDistanceSquared(from, to, point, parameter));
     }
 
     static bool ON_CALLBACK_CDECL NearestSpanBoundCallback(
@@ -928,6 +974,13 @@ STEPCurveLocus::STEPCurveLocus(const ON_Curve *curve)
 STEPCurveLocus::~STEPCurveLocus() = default;
 
 
+bool
+STEPCurveLocus::IsValid() const
+{
+    return evaluator && evaluator->IsValid();
+}
+
+
 void
 STEPCurveLocus::ResetSearchHint()
 {
@@ -939,6 +992,15 @@ double
 STEPCurveLocus::DistanceTo(const ON_3dPoint &point, double tolerance) const
 {
     return evaluator->DistanceTo(point, tolerance);
+}
+
+
+double
+STEPCurveLocus::DistanceTo(const ON_3dPoint &point, double tolerance,
+	SearchHint &hint) const
+{
+    return evaluator->DistanceTo(point, tolerance,
+	std::function<void(const char *, size_t, size_t)>(), &hint);
 }
 
 

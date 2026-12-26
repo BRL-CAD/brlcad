@@ -20,6 +20,70 @@ namespace step_brep_detail {
 using namespace step_import_detail;
 
 void
+repair_post_keyhole_modified_faces(ON_Brep *brep, STEPWrapper *wrapper,
+	int entity_id, const std::string &entity_type,
+	const std::set<int> &face_source_tags,
+	const std::set<int> &loop_source_tags)
+{
+    if (!brep || !wrapper ||
+	    wrapper->ImportOptions().repair != brlcad::step::RepairMode::Safe ||
+	    face_source_tags.empty() || brlcad::PullbackWorkCancelled())
+	return;
+
+    std::set<int> validated_trim_loci;
+    repair_invalid_open_pcurves(brep, wrapper, entity_id, entity_type, false,
+	&validated_trim_loci, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    if (repair_closed_surface_seam_crossings(brep, wrapper, entity_id,
+	    entity_type, &validated_trim_loci, &face_source_tags)) {
+	repair_invalid_open_pcurves(brep, wrapper, entity_id, entity_type,
+	    false, NULL, &face_source_tags);
+    }
+    if (brlcad::PullbackWorkCancelled()) return;
+    if (!loop_source_tags.empty())
+	repair_implicit_periodic_face_bands(brep, wrapper, entity_id,
+	    entity_type, &loop_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_exact_periodic_loop_branches(brep, wrapper, entity_id, entity_type,
+	&face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_adjacent_trim_endpoints(brep, wrapper, entity_id, entity_type, -1,
+	true, false, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    for (int fi = 0; fi < brep->m_F.Count(); ++fi) {
+	if (face_source_tags.find(brep->m_F[fi].m_face_user.i) !=
+		face_source_tags.end())
+	    brep->SortFaceLoops(brep->m_F[fi]);
+    }
+    refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
+	entity_id, &entity_type);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_face_bound_classification(brep, wrapper, entity_id, entity_type,
+	&face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_seam_pair_from_exact_edge(brep, wrapper, entity_id, entity_type,
+	NULL, NULL, false, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    normalize_exact_paired_seam_loops_to_native_domain(brep, wrapper,
+	entity_id, entity_type, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_paired_seam_loop_endpoints(brep, wrapper, entity_id, entity_type,
+	&face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_adjacent_trim_endpoints(brep, wrapper, entity_id, entity_type, -1,
+	true, false, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_single_singular_periodic_loop_branches(brep, wrapper, entity_id,
+	entity_type, true, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    repair_multi_singular_periodic_loop_branches(brep, wrapper, entity_id,
+	entity_type, true, &face_source_tags);
+    if (brlcad::PullbackWorkCancelled()) return;
+    brep->SetTrimBoundingBoxes(false);
+}
+
+
+void
 repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	int entity_id, const std::string &entity_type,
 	bool allow_surface_alignment)
@@ -146,8 +210,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	    if (!candidate || !brep || !wrapper ||
 		    brlcad::PullbackWorkCancelled())
 		return;
-	    std::unique_ptr<ON_Brep> final_probe(new ON_Brep(*brep));
-	    if (final_probe->IsValid())
+	    if (brep->IsValid())
 		return;
 	    *brep = *candidate;
 	    wrapper->RecordRepair(entity_id, entity_type, "bounded_repair",
@@ -160,10 +223,11 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	{
 	    if (candidate || !brep || brlcad::PullbackWorkCancelled())
 		return;
-	    std::unique_ptr<ON_Brep> probe(new ON_Brep(*brep));
-	    if (!probe->IsValid())
+	    /* ON_Brep::IsValid() is const; avoid deep-copying large BREPs
+	     * unless the candidate actually validates. */
+	    if (!brep->IsValid())
 		return;
-	    candidate = std::move(probe);
+	    candidate.reset(new ON_Brep(*brep));
 	    phase = completed_phase;
 	}
 
@@ -183,9 +247,11 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	&tracked_same_loop_seam_sources, &tracked_source_signatures,
 	&source_topology_signature, &previous_stage, &repair_stage_started,
 	&repair_stage_active, &repair_stage_timing,
-	&valid_repair_checkpoint](const char *phase) {
+	&valid_repair_checkpoint](const char *phase,
+	    bool check_valid_checkpoint = false) {
 	repair_stage_timing.Finish();
-	valid_repair_checkpoint.Check(previous_stage);
+	if (check_valid_checkpoint)
+	    valid_repair_checkpoint.Check(previous_stage);
 	repair_stage_started = std::chrono::steady_clock::now();
 	repair_stage_active = true;
 	if (wrapper->Verbose()) {
@@ -1126,7 +1192,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
     repair_paired_seam_loop_endpoints(brep, wrapper, entity_id, entity_type);
     if (brlcad::PullbackWorkCancelled()) return;
 
-    report_stage("refreshing exact OpenNURBS trim topology");
+    report_stage("refreshing exact OpenNURBS trim topology", true);
 	/* Curve replacement and orientation repair invalidate derived p-space
 	 * state.  Refresh it once, after all bounded repairs, using the same
 	 * routines ON_Brep::IsValid() uses.  Do not call ON_Brep::FlipLoop merely
@@ -1799,7 +1865,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 		restored++)
 	    wrapper->RecordRepair(entity_id, entity_type, "trim_orientation",
 		"restored an authoritative closed STEP edge-use orientation across an exact split subchain");
-	report_stage("refreshing final exact seam topology");
+	report_stage("refreshing final exact seam topology", true);
 	/* The completed STEP face-bound graph is authoritative when an exporter
 	 * omitted FACE_OUTER_BOUND.  The final closed-edge tangent pass does not
 	 * reverse pcurves, so refreshing loop types here would only discard the
@@ -1842,7 +1908,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	report_stage("refreshing final exact trim bounding boxes");
 	brep->SetTrimBoundingBoxes(false);
 	if (brlcad::PullbackWorkCancelled()) return;
-	report_stage("validating completed bounded trim repair");
+	report_stage("validating completed bounded trim repair", true);
 	if (!allow_surface_alignment) {
 	    ON_wString validation_messages;
 	    ON_TextLog validation_log(validation_messages);
@@ -1965,7 +2031,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 		/* Apply seam relocation to the already completed bounded repairs.
 		 * Restarting from retry_source repeated every dense regeneration and
 		 * routinely exhausted an item's budget before validation. */
-		report_stage("retrying exact periodic surface alignment");
+		report_stage("retrying exact periodic surface alignment", true);
 		repair_closed_trim_orientations(brep, wrapper, entity_id,
 		    entity_type, true);
 		if (brlcad::PullbackWorkCancelled()) return;

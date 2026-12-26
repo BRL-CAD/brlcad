@@ -1468,10 +1468,98 @@ regenerate_trim_polyline(ON_Brep *brep, ON_BrepTrim &trim,
 			    static_cast<uint64_t>(total), "points",
 			    detail.str());
 		    };
-		if (!step_curve_locus_contains_points(&edge_nurbs,
+		bool locus_valid = false;
+		constexpr size_t kParallelLocusPointThreshold = 256;
+		constexpr size_t kParallelLocusChunkSize = 64;
+		if (wrapper &&
+			locus_points.size() >= kParallelLocusPointThreshold) {
+		    STEPCurveLocus edge_locus(&edge_nurbs);
+		    if (edge_locus.IsValid()) {
+			const size_t total_points = locus_points.size();
+			const size_t chunk_count =
+			    (total_points + kParallelLocusChunkSize - 1) /
+			    kParallelLocusChunkSize;
+			std::atomic<size_t> first_rejected(total_points);
+			std::atomic<size_t> completed_points(0);
+			std::vector<size_t> chunk_rejected_index(chunk_count,
+			    total_points);
+			std::vector<double> chunk_rejected_distance(chunk_count,
+			    DBL_MAX);
+			wrapper->ParallelForGeometry(chunk_count,
+			    [&edge_locus, &locus_points, total_points,
+			     tolerance, &first_rejected, &completed_points,
+			     &chunk_rejected_index, &chunk_rejected_distance,
+			     &locus_progress](size_t chunk) {
+				const size_t start =
+				    chunk * kParallelLocusChunkSize;
+				const size_t end = std::min(total_points,
+				    start + kParallelLocusChunkSize);
+				if (first_rejected.load(
+					std::memory_order_relaxed) <= start ||
+					brlcad::PullbackWorkCancelled())
+				    return;
+				STEPCurveLocus::SearchHint hint;
+				size_t local_done = 0;
+				for (size_t point = start; point < end;
+					++point) {
+				    if (first_rejected.load(
+					    std::memory_order_relaxed) <=
+						point ||
+					    brlcad::PullbackWorkCancelled())
+					break;
+				    const double distance =
+					edge_locus.DistanceTo(
+					    locus_points[point], tolerance,
+					    hint);
+				    ++local_done;
+				    if (distance > tolerance) {
+					chunk_rejected_index[chunk] = point;
+					chunk_rejected_distance[chunk] =
+					    distance;
+					size_t prev = first_rejected.load(
+					    std::memory_order_relaxed);
+					while (point < prev &&
+						!first_rejected.
+						    compare_exchange_weak(
+							prev, point,
+							std::memory_order_relaxed))
+					    ;
+					break;
+				    }
+				}
+				const size_t done = completed_points.fetch_add(
+				    local_done, std::memory_order_relaxed) +
+				    local_done;
+				locus_progress(done, total_points,
+				    "completed curve-locus chunk");
+			    });
+			const size_t lowest = first_rejected.load(
+			    std::memory_order_relaxed);
+			if (lowest < total_points) {
+			    const size_t owning_chunk =
+				lowest / kParallelLocusChunkSize;
+			    rejected_index =
+				chunk_rejected_index[owning_chunk];
+			    rejected_distance =
+				chunk_rejected_distance[owning_chunk];
+			    locus_valid = false;
+			} else if (brlcad::PullbackWorkCancelled()) {
+			    rejected_index = 0;
+			    rejected_distance = DBL_MAX;
+			    locus_valid = false;
+			} else {
+			    locus_progress(total_points, total_points,
+				"curve-locus batch complete");
+			    rejected_distance = 0.0;
+			    locus_valid = true;
+			}
+		    }
+		} else {
+		    locus_valid = step_curve_locus_contains_points(&edge_nurbs,
 			locus_points.data(), locus_points.size(), tolerance,
-			&rejected_index, &rejected_distance,
-			locus_progress)) {
+			&rejected_index, &rejected_distance, locus_progress);
+		}
+		if (!locus_valid) {
 		    const size_t dense_index = rejected_index <
 			locus_dense_indices.size() ?
 			locus_dense_indices[rejected_index] : 0;

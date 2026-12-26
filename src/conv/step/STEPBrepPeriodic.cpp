@@ -3145,7 +3145,123 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 	    }
 	}
 
-	std::unique_ptr<ON_Brep> rollback(new ON_Brep(*brep));
+	struct SavedBandTrim {
+	    int trim_index;
+	    int c2i;
+	    int li;
+	    bool bRev3d;
+	    bool proxy_reversed;
+	    int vi[2];
+	    ON_BrepTrim::TYPE type;
+	    ON_Surface::ISO iso;
+	    ON_BoundingBox pbox;
+	    double tolerance[2];
+	    ON_Interval domain;
+	    ON_Interval proxy_domain;
+	};
+	const int orig_c2_count = brep->m_C2.Count();
+	const int orig_c3_count = brep->m_C3.Count();
+	const int orig_e_count = brep->m_E.Count();
+	const int orig_t_count = brep->m_T.Count();
+	const ON_SimpleArray<int> orig_face_li = brep->m_F[fi].m_li;
+	const ON_SimpleArray<int> orig_lower_ti =
+	    brep->m_L[lower.loop_index].m_ti;
+	const ON_BrepLoop::TYPE orig_lower_type =
+	    brep->m_L[lower.loop_index].m_type;
+	const ON_BoundingBox orig_lower_pbox =
+	    brep->m_L[lower.loop_index].m_pbox;
+	const ON_SimpleArray<int> orig_upper_ti =
+	    brep->m_L[upper.loop_index].m_ti;
+	const ON_BrepLoop::TYPE orig_upper_type =
+	    brep->m_L[upper.loop_index].m_type;
+	const ON_BoundingBox orig_upper_pbox =
+	    brep->m_L[upper.loop_index].m_pbox;
+	const int orig_upper_fi = brep->m_L[upper.loop_index].m_fi;
+	const ON_U orig_upper_user = brep->m_L[upper.loop_index].m_loop_user;
+	const ON_SimpleArray<int> orig_lower_v_ei =
+	    brep->m_V[lower.vertex_index].m_ei;
+	const ON_SimpleArray<int> orig_upper_v_ei =
+	    brep->m_V[upper.vertex_index].m_ei;
+	std::vector<SavedBandTrim> saved_trims;
+	const auto save_boundary_trims = [brep, &saved_trims](
+		const BoundaryCandidate &boundary) {
+	    for (size_t offset = 0; offset < boundary.trim_indices.size();
+		    ++offset) {
+		const int ti = boundary.trim_indices[offset];
+		if (ti < 0 || ti >= brep->m_T.Count())
+		    continue;
+		const ON_BrepTrim &trim = brep->m_T[ti];
+		SavedBandTrim state;
+		state.trim_index = ti;
+		state.c2i = trim.m_c2i;
+		state.li = trim.m_li;
+		state.bRev3d = trim.m_bRev3d;
+		state.proxy_reversed = trim.ProxyCurveIsReversed();
+		state.vi[0] = trim.m_vi[0];
+		state.vi[1] = trim.m_vi[1];
+		state.type = trim.m_type;
+		state.iso = trim.m_iso;
+		state.pbox = trim.m_pbox;
+		state.tolerance[0] = trim.m_tolerance[0];
+		state.tolerance[1] = trim.m_tolerance[1];
+		state.domain = trim.Domain();
+		state.proxy_domain = trim.ProxyCurveDomain();
+		saved_trims.push_back(state);
+	    }
+	};
+	save_boundary_trims(lower);
+	save_boundary_trims(upper);
+	const auto rollback_band = [&]() {
+	    brep->m_V[lower.vertex_index].m_ei = orig_lower_v_ei;
+	    brep->m_V[upper.vertex_index].m_ei = orig_upper_v_ei;
+	    brep->m_F[fi].m_li = orig_face_li;
+	    ON_BrepLoop &restored_lower = brep->m_L[lower.loop_index];
+	    restored_lower.m_loop_index = lower.loop_index;
+	    restored_lower.m_fi = fi;
+	    restored_lower.m_ti = orig_lower_ti;
+	    restored_lower.m_type = orig_lower_type;
+	    restored_lower.m_pbox = orig_lower_pbox;
+	    ON_BrepLoop &restored_upper = brep->m_L[upper.loop_index];
+	    restored_upper.m_loop_index = upper.loop_index;
+	    restored_upper.m_fi = orig_upper_fi;
+	    restored_upper.m_ti = orig_upper_ti;
+	    restored_upper.m_type = orig_upper_type;
+	    restored_upper.m_pbox = orig_upper_pbox;
+	    restored_upper.m_loop_user = orig_upper_user;
+	    for (size_t i = 0; i < saved_trims.size(); ++i) {
+		const SavedBandTrim &state = saved_trims[i];
+		ON_BrepTrim &trim = brep->m_T[state.trim_index];
+		trim.m_c2i = state.c2i;
+		if (state.c2i >= 0 && state.c2i < orig_c2_count) {
+		    trim.SetProxyCurve(brep->m_C2[state.c2i],
+			state.proxy_domain);
+		    if (state.proxy_reversed)
+			trim.ON_CurveProxy::Reverse();
+		    trim.SetDomain(state.domain);
+		}
+		trim.m_li = state.li;
+		trim.m_bRev3d = state.bRev3d;
+		trim.m_vi[0] = state.vi[0];
+		trim.m_vi[1] = state.vi[1];
+		trim.m_type = state.type;
+		trim.m_iso = state.iso;
+		trim.m_pbox = state.pbox;
+		trim.m_tolerance[0] = state.tolerance[0];
+		trim.m_tolerance[1] = state.tolerance[1];
+	    }
+	    brep->m_T.SetCount(orig_t_count);
+	    brep->m_E.SetCount(orig_e_count);
+	    for (int i = orig_c3_count; i < brep->m_C3.Count(); ++i) {
+		delete brep->m_C3[i];
+		brep->m_C3[i] = NULL;
+	    }
+	    brep->m_C3.SetCount(orig_c3_count);
+	    for (int i = orig_c2_count; i < brep->m_C2.Count(); ++i) {
+		delete brep->m_C2[i];
+		brep->m_C2[i] = NULL;
+	    }
+	    brep->m_C2.SetCount(orig_c2_count);
+	};
 	const auto install_period_shifts = [brep, surface, closed_direction,
 		open_direction, &closed_domain, &open_domain](
 		const BoundaryCandidate &boundary) {
@@ -3180,7 +3296,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 	};
 	if (!install_period_shifts(lower) || !install_period_shifts(upper)) {
 	    report_rejection("an integral-period boundary translation failed dense lift validation");
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 	size_t snapped_band_joins = 0;
@@ -3441,7 +3557,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 	};
 	if (!snap_boundary_joins(lower) || !snap_boundary_joins(upper)) {
 	    report_rejection("a proven boundary join could not be closed within its measured topology tolerance");
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 	if (!snap_boundary_sides(lower) || !snap_boundary_sides(upper)) {
@@ -3449,7 +3565,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		"a proven boundary seam endpoint could not be closed: " +
 		boundary_side_failure;
 	    report_rejection(reason.c_str());
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 	const auto orient_boundary = [brep, closed_direction, closed_min,
@@ -3484,7 +3600,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		(!orient_boundary(lower.trim_indices, true) ||
 		 !orient_boundary(upper.trim_indices, false))) {
 	    report_rejection("the supplied boundary directions were inconsistent");
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 
@@ -3502,7 +3618,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		upper_start.DistanceTo(upper_uv_max) > parameter_tolerance ||
 		upper_end.DistanceTo(upper_uv_min) > parameter_tolerance)) {
 	    report_rejection("the supplied boundaries were not on the native periodic sides");
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 	/* The reciprocal full-domain pair must be literal OpenNURBS seam sides,
@@ -3601,7 +3717,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		!install_exact_side(upper.trim_indices.front(), upper_uv_max,
 		    upper_uv_min)) {
 		report_rejection("the reciprocal full-domain sides did not densely match their exact STEP edge");
-		*brep = *rollback;
+		rollback_band();
 		continue;
 	    }
 	}
@@ -3615,7 +3731,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		!minimum_trim_curve->ChangeDimension(2) ||
 		!maximum_trim_curve->IsValid() ||
 		!minimum_trim_curve->IsValid()) {
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 
@@ -3625,7 +3741,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 	const int minimum_c2 = brep->AddTrimCurve(minimum_trim_curve.release());
 	if ((!collapsed_singular_seam && seam_c3 < 0) ||
 		maximum_c2 < 0 || minimum_c2 < 0) {
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 	const ON_Surface::ISO maximum_iso = closed_direction == 0 ?
@@ -3656,7 +3772,7 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		brep->m_L[lower.loop_index], minimum_c2).m_trim_index;
 	}
 	if (maximum_trim_index < 0 || minimum_trim_index < 0) {
-	    *brep = *rollback;
+	    rollback_band();
 	    continue;
 	}
 
@@ -3706,21 +3822,12 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 	brep->m_T[minimum_trim_index].m_iso = minimum_iso;
 	discarded_loop.m_ti.SetCount(0);
 	brep->DeleteLoop(discarded_loop, false);
-	if (!brep->Compact()) {
-	    *brep = *rollback;
-	    continue;
-	}
-	std::string unsafe_topology;
-	if (!brep_topology_references_are_safe(brep, &unsafe_topology)) {
-	    *brep = *rollback;
-	    continue;
-	}
 	/* Candidate discovery proves periodic winding and model-space lift, but a
 	 * boundary reversal also changes each trim's directed 3-D edge use.  Make
 	 * the face modification transactional with respect to OpenNURBS' own trim,
-	 * loop, and face invariants; otherwise an ambiguous torus band can survive
-	 * this pass and fail much later with a pcurve endpoint attached to the wrong
-	 * end of an otherwise exact edge. */
+	 * loop, and face invariants before compacting the BREP; otherwise an
+	 * ambiguous torus band can survive this pass and fail much later with a
+	 * pcurve endpoint attached to the wrong end of an otherwise exact edge. */
 	ON_wString band_messages;
 	ON_TextLog band_log(band_messages);
 	bool valid_band = fi >= 0 && fi < brep->m_F.Count();
@@ -3750,7 +3857,11 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 		    << " failed transactional OpenNURBS validation:\n"
 		    << text.Array();
 	    }
-	    *brep = *rollback;
+	    rollback_band();
+	    continue;
+	}
+	if (!brep->Compact()) {
+	    rollback_band();
 	    continue;
 	}
 	++repaired;
@@ -3873,13 +3984,44 @@ repair_implicit_periodic_face_bands(ON_Brep *brep, STEPWrapper *wrapper,
 size_t
 finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 	STEPWrapper *wrapper, int entity_id, const std::string &entity_type,
-	bool *topology_changed)
+	bool *topology_changed, std::set<int> *modified_face_source_tags,
+	std::set<int> *modified_loop_source_tags)
 {
     if (topology_changed) *topology_changed = false;
+    if (modified_face_source_tags) modified_face_source_tags->clear();
+    if (modified_loop_source_tags) modified_loop_source_tags->clear();
     if (!brep)
 	return 0;
     if (wrapper && wrapper->ImportOptions().exact)
 	normalize_keyholes = false;
+    bool global_topology_change = false;
+    const auto record_modified_loop = [brep, modified_face_source_tags,
+	    modified_loop_source_tags, &global_topology_change](int loop_index) {
+	if (!modified_face_source_tags && !modified_loop_source_tags)
+	    return;
+	if (loop_index < 0 || loop_index >= brep->m_L.Count()) {
+	    global_topology_change = true;
+	    return;
+	}
+	const ON_BrepLoop &loop = brep->m_L[loop_index];
+	const ON_BrepFace *face = loop.Face();
+	if (!face || face->m_face_user.i <= 0 || loop.m_loop_user.i <= 0) {
+	    global_topology_change = true;
+	    return;
+	}
+	if (modified_face_source_tags)
+	    modified_face_source_tags->insert(face->m_face_user.i);
+	if (modified_loop_source_tags) {
+	    modified_loop_source_tags->insert(loop.m_loop_user.i);
+	    for (int fli = 0; fli < face->m_li.Count(); ++fli) {
+		const int sibling_li = face->m_li[fli];
+		if (sibling_li >= 0 && sibling_li < brep->m_L.Count() &&
+			brep->m_L[sibling_li].m_loop_user.i > 0)
+		    modified_loop_source_tags->insert(
+			brep->m_L[sibling_li].m_loop_user.i);
+	    }
+	}
+    };
 
     /* FACE_OUTER_BOUND and FACE_BOUND are authoritative.  Recomputing loop
      * types from still-unrepaired pcurves can turn a declared outer loop into
@@ -3917,6 +4059,7 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 		    "removed an exact zero-area face whose cancelling edge uses "
 		    "duplicated the two neighboring shell uses");
 	    if (topology_changed) *topology_changed = true;
+	    global_topology_change = true;
 	    refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
 		entity_id, &entity_type);
 	    classify_exact_polyline_seams(brep);
@@ -3925,6 +4068,7 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 	    wrapper->SetProgressDetail("normalizing exact BREP keyhole loops",
 		entity_id, 0, static_cast<uint64_t>(brep->m_L.Count()), "loops",
 		entity_type);
+	bool any_slit_removed = false;
 	bool removed_slit = true;
 	while (removed_slit) {
 	    if (brlcad::PullbackWorkCancelled())
@@ -3938,6 +4082,9 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 		int removed_edge_step_id = 0;
 		double source_edge_mismatch = 0.0;
 		bool removed_source_slit = false;
+		const ON_BrepFace *slit_face = brep->m_L[li].Face();
+		const int slit_face_tag = slit_face ? slit_face->m_face_user.i : 0;
+		const int slit_loop_tag = brep->m_L[li].m_loop_user.i;
 		if (!remove_adjacent_zero_area_slit(brep, li, &slit_failure,
 			&removed_loop_step_id, &removed_edge_step_id,
 			&source_edge_mismatch, &removed_source_slit)) {
@@ -3948,6 +4095,17 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 			++slit_rejections;
 		    }
 		    continue;
+		}
+		if (slit_face_tag > 0 && slit_loop_tag > 0) {
+		    if (modified_face_source_tags)
+			modified_face_source_tags->insert(slit_face_tag);
+		    if (modified_loop_source_tags)
+			modified_loop_source_tags->insert(slit_loop_tag);
+		    if (li < brep->m_L.Count() &&
+			    brep->m_L[li].m_loop_user.i == slit_loop_tag)
+			record_modified_loop(li);
+		} else {
+		    global_topology_change = true;
 		}
 		if (wrapper) {
 		    const int repair_id = removed_loop_step_id > 0 ?
@@ -3977,12 +4135,16 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 			    "removed only the source-authored zero-width topology");
 		}
 		if (topology_changed) *topology_changed = true;
-		refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
-		    entity_id, &entity_type);
-		classify_exact_polyline_seams(brep);
+		brep->SetTrimTypeFlags();
+		any_slit_removed = true;
 		removed_slit = true;
 		break;
 	    }
+	}
+	if (any_slit_removed) {
+	    refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
+		entity_id, &entity_type);
+	    classify_exact_polyline_seams(brep);
 	}
 	/* Distinct reciprocal source edges are not provably redundant until the
 	 * neighboring zero-width excursions above have been removed.  At that
@@ -4011,6 +4173,7 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 		    "face_bound", repair.str());
 	    }
 	    if (topology_changed) *topology_changed = true;
+	    global_topology_change = true;
 	    refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
 		entity_id, &entity_type);
 	    classify_exact_polyline_seams(brep);
@@ -4024,16 +4187,29 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 		if (brlcad::PullbackWorkCancelled())
 		    return keyhole_splits;
 		std::string split_failure;
+		const ON_BrepFace *split_face = brep->m_L[li].Face();
+		const int split_face_tag = split_face ?
+		    split_face->m_face_user.i : 0;
+		const int split_loop_tag = brep->m_L[li].m_loop_user.i;
 		if (split_keyhole_loop(brep, li, &split_failure)) {
 		    ++keyhole_splits;
+		    if (split_face_tag > 0 && split_loop_tag > 0) {
+			if (modified_face_source_tags)
+			    modified_face_source_tags->insert(split_face_tag);
+			if (modified_loop_source_tags)
+			    modified_loop_source_tags->insert(split_loop_tag);
+			if (li < brep->m_L.Count() &&
+				brep->m_L[li].m_loop_user.i == split_loop_tag)
+			    record_modified_loop(li);
+		    } else {
+			global_topology_change = true;
+		    }
 		    if (wrapper && wrapper->Verbose() &&
 			    !split_failure.empty())
 			std::cerr << entity_type << " #" << entity_id << ": "
 			    << split_failure << std::endl;
 		    if (topology_changed) *topology_changed = true;
-		    refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
-			entity_id, &entity_type);
-		    classify_exact_polyline_seams(brep);
+		    brep->SetTrimTypeFlags();
 		    changed = true;
 		    break;
 		}
@@ -4049,6 +4225,11 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 		}
 	    }
 	}
+	if (keyhole_splits > 0) {
+	    refresh_brep_flags_preserving_singular_isos(brep, false, wrapper,
+		entity_id, &entity_type);
+	    classify_exact_polyline_seams(brep);
+	}
     }
     if (wrapper && wrapper->Verbose() && keyhole_rejections > keyhole_diagnostic_limit)
 	std::cerr << entity_type << " #" << entity_id << ": suppressed "
@@ -4062,6 +4243,10 @@ finalize_brep_topology(ON_Brep *brep, bool normalize_keyholes,
 	if (brlcad::PullbackWorkCancelled())
 	    return keyhole_splits;
 	brep->SortFaceLoops(brep->m_F[fi]);
+    }
+    if (global_topology_change) {
+	if (modified_face_source_tags) modified_face_source_tags->clear();
+	if (modified_loop_source_tags) modified_loop_source_tags->clear();
     }
     return keyhole_splits;
 }

@@ -2006,6 +2006,22 @@ retry_detached_brep_with_curve_inference(DetachedBrepJob &job,
 	return false;
     }
 
+    const auto sync_remaining_retry_budget = [&job]() {
+	if (!job.work_budget_milliseconds)
+	    return true;
+	if (brlcad::PullbackWorkCancelled())
+	    return false;
+	const uint64_t remaining = brlcad::PullbackWorkRemainingMilliseconds();
+	if (remaining == 0)
+	    return false;
+	if (remaining != UINT64_MAX)
+	    job.remaining_work_milliseconds = std::min(
+		job.work_budget_milliseconds, remaining);
+	return true;
+    };
+    if (!sync_remaining_retry_budget())
+	return false;
+
     std::shared_ptr<STEPWrapper::CurveInferenceTransaction> transaction(
 	new STEPWrapper::CurveInferenceTransaction());
     {
@@ -2054,7 +2070,7 @@ retry_detached_brep_with_curve_inference(DetachedBrepJob &job,
 	 * catastrophe guard and the transaction is published only when the
 	 * completed object is a structurally valid, closed, oriented manifold
 	 * solid with no unresolved construction diagnostics. */
-	if (job.is_region && !brlcad::PullbackWorkCancelled()) {
+	if (job.is_region && sync_remaining_retry_budget()) {
 	    std::shared_ptr<STEPWrapper::CurveInferenceTransaction>
 		whole_item_transaction(
 		    new STEPWrapper::CurveInferenceTransaction());
@@ -2496,9 +2512,11 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	/* This repair traverses a finite sequence of topology passes.  On the
 	 * largest solids the amount of work per loop varies with the periodic
 	 * trim geometry, so the face-count CPU allowance can expire while the
-	 * repair is still advancing normally. */
+	 * repair is still advancing normally.  Speculative curve-inference
+	 * trials remain bounded by the remaining item work budget. */
 	const bool stall_only = job.solid && job.work_budget_milliseconds &&
 	    !options.item_budget_milliseconds &&
+	    !wrapper->CurveInferenceTrialEnabled() &&
 	    options.repair == brlcad::step::RepairMode::Safe &&
 	    job.topology_face_count >= kExclusivePullbackTopologyFaceThreshold;
 	uint64_t remaining_work = 0;
@@ -2543,22 +2561,31 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
     if (needs_post_repair_topology &&
 	    wrapper->ImportOptions().repair == brlcad::step::RepairMode::Safe) {
 	bool topology_changed = false;
+	std::set<int> modified_face_source_tags;
+	std::set<int> modified_loop_source_tags;
 	const size_t post_repair_splits = finalize_brep_topology(job.brep.get(), true,
-	    wrapper, job.entity_id, job.entity_type, &topology_changed);
+	    wrapper, job.entity_id, job.entity_type, &topology_changed,
+	    &modified_face_source_tags, &modified_loop_source_tags);
 	finish_stage("topology_post_repair_finalize");
 	keyhole_splits += post_repair_splits;
 	if (work_expired("post-repair topology finalization"))
 	    return;
 	/* Re-run geometric trim repair only if keyhole/slit normalization actually
-	 * changed topology.  A flags-only refresh leaves every repaired pcurve and
-	 * edge use intact; repeating the complete dense regeneration pass is both
-	 * redundant and capable of consuming the entire per-item budget. */
-	if (!job.faceted && topology_changed)
-	    repair_closed_trim_orientations(job.brep.get(), wrapper, job.entity_id,
-		job.entity_type);
-	else if (!job.faceted)
+	 * changed topology.  When every mutation was confined to tagged faces,
+	 * repair only those modified faces instead of repeating the whole-BREP
+	 * pass over every already-repaired face. */
+	if (!job.faceted && topology_changed) {
+	    if (!modified_face_source_tags.empty())
+		repair_post_keyhole_modified_faces(job.brep.get(), wrapper,
+		    job.entity_id, job.entity_type, modified_face_source_tags,
+		    modified_loop_source_tags);
+	    else
+		repair_closed_trim_orientations(job.brep.get(), wrapper,
+		    job.entity_id, job.entity_type);
+	} else if (!job.faceted) {
 	    repair_face_bound_classification(job.brep.get(), wrapper, job.entity_id,
 		job.entity_type);
+	}
 	finish_stage("post_repair_trim_orientation");
 	if (work_expired("post-repair trim orientation repair"))
 	    return;
