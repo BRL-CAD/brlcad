@@ -162,6 +162,16 @@ main(int argc, char **argv)
     check(dm_configure_win(first, 1) == BRLCAD_OK, "Toplevel configure failed");
     check_size(first, image_size);
     render(first, 0);
+    if (BU_STR_EQUAL(argv[1], "togl")) {
+	/* A capture may fail while the window is off the screen, but it must
+	 * not take the application down. */
+	unsigned char *image = NULL;
+	check(Tcl_Eval(interp, "set home [wm geometry .first]; wm geometry .first +20000+20000; update") == TCL_OK, "Moving off screen failed");
+	if (dm_get_display_image(first, &image, 0, 1) == BRLCAD_OK && image)
+	    bu_free(image, "Tk captured image");
+	check(Tcl_Eval(interp, "wm geometry .first $home; raise .first; update") == TCL_OK, "Moving back on screen failed");
+	render(first, 0);
+    }
     const char *second_args[] = {"attach", "-n", ".host.second", "-t", "0", "-s", requested_size.c_str()};
     struct dm *second = dm_open(&second_view, interp, argv[1], sizeof(second_args) / sizeof(second_args[0]), second_args);
     check(second != NULL, "Embedded backend could not open");
