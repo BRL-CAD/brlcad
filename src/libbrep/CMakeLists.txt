@@ -1,4 +1,5 @@
 brlcad_find_package(OPENNURBS REQUIRED SYSPATTERN openNURBS)
+brlcad_find_package(manifold REQUIRED)
 
 set(
   LIBBREP_SOURCES
@@ -9,6 +10,11 @@ set(
   Subcurve.cpp
   Subsurface.cpp
   boolean.cpp
+  boolean_caps.cpp
+  boolean_convex.cpp
+  boolean_manifold.cpp
+  boolean_planar.cpp
+  boolean_topology.cpp
   cdt/assembly.cpp
   cdt/chart.cpp
   cdt/cdt.cpp
@@ -61,6 +67,7 @@ set(BREP_LOCAL_INCLUDE_DIRS
 set(BREP_PUBLIC_LIBS ${libbrep_deps} OPENNURBS::OPENNURBS Threads::Threads)
 set(
   BREP_PRIVATE_LIBS
+  manifold::manifold
   ${WINSOCK_LIB}
   ${RPCRT_LIB}
   ${STDCXX_LIBRARIES}
@@ -77,11 +84,23 @@ add_subdirectory(tests)
 cmakefiles(
   CMakeLists.txt
   affine_surface.h
+  boolean_assembly.h
   bezier_lift.h
   boolean_caps.h
   PullbackCurve.h
+  boolean_endpoint_pair.h
+  boolean_provenance.h
   boolean_gap.h
+  boolean_loop.h
+  boolean_section.h
+  boolean_contacts.h
+  boolean_chart.h
+  boolean_separation.h
   boolean_shell.h
+  boolean_source.h
+  boolean_topology.h
+  boolean_manifold.h
+  boolean_planar.h
   brep_defines.h
   brep_except.h
   cdt/assembly.h

@@ -16615,6 +16615,49 @@ brep_boolean_complete_ellipsoid(const ON_Surface *surface)
 }
 
 
+// An affine image of the box is the convex hull of its eight corners.
+// Strict clearance at every corner excludes even tangential contact.
+bool
+brep_boolean_ellipsoid_contains(const ON_Brep &solid, const ON_BoundingBox &box, double tol)
+{
+    ON_3dPoint corners[8];
+    if (!solid.IsSurface() || !solid.IsSolid() || !box.IsValid() || !box.GetCorners(corners))
+	return false;
+    const auto &face = solid.m_F[0];
+    const auto *surface = face.SurfaceOf();
+    if (ON_RevSurface::Cast(surface)) {
+	for (const auto &point : corners) {
+	    bool inside;
+	    if (!brep_boolean_spheroid_side(solid, point, tol, inside) || !inside)
+		return false;
+	}
+	return true;
+    }
+
+    const auto *shell = ON_NurbsSurface::Cast(surface);
+    bool whole;
+    if (!shell || !elliptical_sections::ellipsoid_quadrants(*shell, whole) || !whole)
+	return false;
+    elliptical_sections::EllipsoidFrame frame;
+    const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*shell), tol);
+    if (!frame.load(*shell, tol, roundoff))
+	return false;
+    ON_3dPoint point;
+    ON_3dVector normal;
+    if (!shell->EvNormal(shell->Domain(0).Mid(), shell->Domain(1).Mid(), point, normal) ||
+	!((point - frame.origin) * (face.m_bRev ? -normal : normal) > tol))
+	return false;
+
+    // Each reciprocal axis bounds one coordinate error, so the
+    // Euclidean error is at most sqrt(3) times the largest bound.
+    const double margin = std::sqrt(3.0) * (tol + roundoff) * frame.inverse_scale;
+    for (const auto &corner : corners)
+	if (!(frame.unit_coordinates(corner - frame.origin).Length() < 1.0 - margin))
+	    return false;
+    return true;
+}
+
+
 // A supporting strip may run past the rim of its face. Restrict the
 // ruling parameter to the outer loop before testing for an end contact.
 static bool
