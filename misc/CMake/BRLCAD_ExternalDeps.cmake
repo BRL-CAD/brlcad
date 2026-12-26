@@ -2191,6 +2191,15 @@ function(find_package_openvdb)
   endif()
   set(CMAKE_FIND_PACKAGE_PREFER_CONFIG ON)
   find_package(OpenVDB REQUIRED)
+
+  # A system TBB may be outside PATH even when bundled OpenVDB links to it.
+  # Make its DLLs available to build tools without installing system
+  # libraries.
+  if(COMMAND brlcad_stage_runtime_libraries AND TARGET TBB::tbb)
+    get_tgt_locs(TBB::tbb _tbb_runtime_libraries)
+    list(FILTER _tbb_runtime_libraries INCLUDE REGEX "\\.[dD][lL][lL]$")
+    brlcad_stage_runtime_libraries(${_tbb_runtime_libraries})
+  endif()
 endfunction()
 
 # OpenGL can get complicated.  Define a macro to centralize the "right" way to
