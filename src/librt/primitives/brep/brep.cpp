@@ -2927,13 +2927,9 @@ public:
     bool SeekFromStart(size_t);
     bool AtEnd() const override;
 
-    size_t Size() const;
-    /**
-     * Generate a byte-array copy of this memory archive.  Allocates
-     * memory using bu_malloc, so must be freed with bu_free
-     */
-    uint8_t* CreateCopy() const;
-
+    size_t Size() const { return length; }
+    const uint8_t *Data() const { return input ? input : output; }
+    void Transfer(struct bu_external *external);
 
 protected:
     size_t Read(size_t, void*);
@@ -2947,26 +2943,31 @@ protected:
     size_t Internal_WriteOverride( size_t, const void* ) override;
 
 private:
-    size_t pos;
-    std::vector<char> m_buffer;
+    size_t pos = 0;
+    size_t length = 0;
+    const uint8_t *input = nullptr;
+    uint8_t *output = nullptr;
+    size_t capacity = 0;
 };
 
 
 RT_MemoryArchive::RT_MemoryArchive()
-    : ON_BinaryArchive(ON::archive_mode::write3dm), pos(0), m_buffer()
+    : ON_BinaryArchive(ON::archive_mode::write3dm)
 {
 }
 
 
 RT_MemoryArchive::RT_MemoryArchive(const void *memory, size_t len)
-    : ON_BinaryArchive(ON::archive_mode::read3dm), pos(0),
-      m_buffer((char *)memory, (char *)memory + len)
+    : ON_BinaryArchive(ON::archive_mode::read3dm), length(len),
+      input(static_cast<const uint8_t *>(memory))
 {
 }
 
 
 RT_MemoryArchive::~RT_MemoryArchive()
 {
+    if (output)
+	bu_free(output, "B-Rep archive");
 }
 
 
@@ -2986,7 +2987,7 @@ RT_MemoryArchive::Internal_CurrentPositionOverride() const
 bool
 RT_MemoryArchive::SeekFromCurrentPosition(int seek_to)
 {
-    if (pos > m_buffer.size())
+    if (pos > length)
 	return false;
 
     if (seek_to < 0) {
@@ -2998,7 +2999,7 @@ RT_MemoryArchive::SeekFromCurrentPosition(int seek_to)
     }
 
     const size_t distance = (size_t)seek_to;
-    if (distance > m_buffer.size() - pos)
+    if (distance > length - pos)
 	return false;
     pos += distance;
     return true;
@@ -3020,7 +3021,7 @@ RT_MemoryArchive::Internal_SeekToStartOverride()
 bool
 RT_MemoryArchive::SeekFromStart(size_t seek_to)
 {
-    if (seek_to > m_buffer.size())
+    if (seek_to > length)
 	return false;
     pos = seek_to;
     return true;
@@ -3041,23 +3042,17 @@ RT_MemoryArchive::Internal_WriteOverride(size_t amount, const void* buf)
 bool
 RT_MemoryArchive::AtEnd() const
 {
-    return pos >= m_buffer.size();
+    return pos >= length;
 }
 
 
-size_t
-RT_MemoryArchive::Size() const
+void
+RT_MemoryArchive::Transfer(struct bu_external *external)
 {
-    return m_buffer.size();
-}
-
-
-uint8_t*
-RT_MemoryArchive::CreateCopy() const
-{
-    uint8_t *memory = (uint8_t *)bu_malloc(m_buffer.size() * sizeof(uint8_t), "rt_memoryarchive createcopy");
-    std::copy(m_buffer.begin(), m_buffer.end(), memory);
-    return memory;
+    external->ext_nbytes = length;
+    external->ext_buf = output;
+    output = nullptr;
+    pos = length = capacity = 0;
 }
 
 
@@ -3066,12 +3061,13 @@ RT_MemoryArchive::Read(size_t amount, void* buf)
 {
     if (!amount)
 	return 0;
-    if (!buf || pos > m_buffer.size())
+    if (!buf || pos > length)
 	return 0;
 
-    const size_t available = m_buffer.size() - pos;
+    const size_t available = length - pos;
     const size_t read_amount = std::min(amount, available);
-    std::copy(m_buffer.begin() + pos, m_buffer.begin() + pos + read_amount, (char *)buf);
+    if (read_amount)
+	memcpy(buf, Data() + pos, read_amount);
     pos += read_amount;
     return read_amount;
 }
@@ -3082,14 +3078,20 @@ RT_MemoryArchive::Write(const size_t amount, const void* buf)
 {
     if (!amount)
 	return 0;
-    if (!buf || amount > std::numeric_limits<size_t>::max() - pos)
+    const size_t maximum = std::numeric_limits<size_t>::max();
+    if (input || !buf || amount > maximum - pos)
 	return 0;
 
     const size_t end = pos + amount;
-    if (m_buffer.size() < end)
-	m_buffer.resize(end);
-
-    std::copy((const char *)buf, (const char *)buf + amount, m_buffer.begin() + pos);
+    if (capacity < end) {
+	// Use the external object's allocator throughout. Large models
+	// otherwise need a second complete archive just to change owners.
+	const size_t growth = capacity / 2;
+	capacity = capacity <= maximum - growth ? std::max(end, capacity + growth) : end;
+	output = static_cast<uint8_t *>(bu_realloc(output, capacity, "B-Rep archive"));
+    }
+    memcpy(output + pos, buf, amount);
+    length = std::max(length, end);
     pos = end;
     return amount;
 }
@@ -3123,47 +3125,57 @@ brep_read_archive(const void *buffer, size_t buffer_size, ON_TextLog *log)
     std::lock_guard<std::mutex> archive_guard(rt_brep_archive_read_mutex());
     ON::Begin();
 
+    // The input belongs to the caller for the duration of this read.
+    // Keep ownership of the first geometry. The model manages all other
+    // components and must be destroyed before that geometry on failure.
     RT_MemoryArchive archive(buffer, buffer_size);
+    std::unique_ptr<ON_Geometry> geometry;
     ONX_Model model;
-    const unsigned int object_filter = ON::brep_object;
-    if (!model.Read(archive, 0, object_filter, log))
-	return NULL;
-
-    const ON_ComponentManifestItem *geometry =
-	model.Manifest().FirstItem(ON_ModelComponent::Type::ModelGeometry);
-    if (!geometry)
-	return NULL;
-
-    if (model.Manifest().NextItem(geometry))
+    if (!model.IncrementalReadBegin(archive, true, 0, log))
+	return nullptr;
+    bool extra = false;
+    for (;;) {
+	ON_ModelComponentReference ref;
+	if (!model.IncrementalReadModelGeometry(archive, true, geometry != nullptr,
+		true, ON::brep_object, ref))
+	    return nullptr;
+	if (ref.IsEmpty())
+	    break;
+	if (geometry) {
+	    extra = true;
+	    continue;
+	}
+	const auto *component = ON_ModelGeometryComponent::Cast(ref.ModelComponent());
+	if (!component)
+	    return nullptr;
+	geometry.reset(component->ExclusiveGeometry());
+	if (!geometry)
+	    return nullptr;
+    }
+    // Read through the archive footer even if the first object is usable.
+    if (!model.IncrementalReadFinish(archive, true, 0, log) ||
+	archive.CriticalErrorCount() || archive.BadCRCCount())
+	return nullptr;
+    if (extra)
 	bu_log("WARNING: geometry may be getting lost\n");
-
-    ON_ModelComponentReference geometry_ref = model.ModelGeometryFromId(geometry->Id());
-    const ON_ModelGeometryComponent *geometry_component =
-	ON_ModelGeometryComponent::Cast(geometry_ref.ModelComponent());
-    if (!geometry_component)
-	return NULL;
-
-    const ON_Brep *brep = ON_Brep::Cast(geometry_component->Geometry(NULL));
-    return brep ? ON_Brep::New(*brep) : NULL;
+    ON_Brep *brep = ON_Brep::Cast(geometry.get());
+    if (brep)
+	geometry.release();
+    return brep;
 }
 
 #define ON_opennurbs4_id { 0x17b3ecda, 0x17ba, 0x4e45,{ 0x9e, 0x67, 0xa2, 0xb8, 0xd9, 0xbe, 0x52, 0xd } }
 #define ON_brlcad_default_layer_id { 0xc4b29a7d, 0x766e, 0x478f,{ 0xa4, 0xe2, 0x5b, 0x61, 0xd4, 0xaf, 0x23, 0x91 } }
 
-static void
+static bool
 brep_dbi2on(const struct rt_db_internal *intern, ONX_Model& model)
 {
     struct rt_brep_internal *bi = (struct rt_brep_internal *)intern->idb_ptr;
     RT_BREP_CK_MAGIC(bi);
 
-#if 0
-    ON_Layer default_layer;
-    default_layer.Default();
-    default_layer.SetLayerIndex(0);
-    default_layer.SetLayerName("Default");
-    model.m_layer_table.Reserve(1);
-    model.m_layer_table.Append(default_layer);
-#endif
+    if (!bi->brep)
+	return false;
+
     /* ONX_Model::AddDefaultLayer assigns a random component UUID.  A BREP
      * primitive serializes a self-contained model, so that otherwise makes
      * identical BRL-CAD databases differ on every write. */
@@ -3180,22 +3192,15 @@ brep_dbi2on(const struct rt_db_internal *intern, ONX_Model& model)
     model.m_settings.SetCurrentLayerId(default_layer_id);
     model.m_settings.SetV5CurrentLayerIndex(0);
 
-#if 0
-    ON_DimStyle default_style;
-    default_style.SetDefaults();
-    model.m_dimstyle_table.Reserve(1);
-    model.m_dimstyle_table.Append(default_style);
-
-    model.m_object_table.SetCapacity(1);
-#endif
-
-    ON_3dmObjectAttributes* attributes = new ON_3dmObjectAttributes();
+    // Both writers finish before the database internal is released.
+    // Borrow its geometry directly. Adding a component by value causes
+    // the model to duplicate every surface, curve and topology array.
+    ON_3dmObjectAttributes *attributes = new ON_3dmObjectAttributes();
     attributes->m_uuid = ON_opennurbs4_id;
     attributes->m_name = "brep";
-    ON_ModelGeometryComponent *gc = ON_ModelGeometryComponent::CreateForExperts(false, ON_Geometry::Cast(bi->brep), true, attributes, NULL);
-    ON_ModelGeometryComponent ngc(*gc);
-    delete gc;
-    model.AddModelComponent(ngc);
+    if (model.AddModelGeometryComponentForExperts(false, bi->brep, true,
+	    attributes, true).IsEmpty())
+	return false;
 
     /* ONX_Model::Write creates a current-time revision when the count is
      * zero.  BREP primitives do not need an edit history; use a fixed valid
@@ -3208,7 +3213,7 @@ brep_dbi2on(const struct rt_db_internal *intern, ONX_Model& model)
     revision.m_create_time.tm_mday = 1;
     revision.m_last_edit_time = revision.m_create_time;
     model.m_properties.m_Application.m_application_name = "BRL-CAD B-Rep primitive";
-    //model.Polish();
+    return true;
 }
 
 static int
@@ -3245,17 +3250,17 @@ rt_brep_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const ch
 	bu_vls_sprintf(logstr, "brep");
 
 	ONX_Model model;
-	brep_dbi2on(intern, model);
+	if (!brep_dbi2on(intern, model))
+	    return -1;
 
 	/* Create a serialized version for base-64 encoding */
 	RT_MemoryArchive archive;
 	ON_TextLog err(stderr);
 	bool ok = model.Write(archive, brep_archive_version(intern), &err);
 	if (ok) {
-	    void *archive_cp = archive.CreateCopy();
-	    signed char *brep64 = bu_b64_encode_block((const signed char *)archive_cp, archive.Size());
+	    signed char *brep64 = bu_b64_encode_block(
+		reinterpret_cast<const signed char *>(archive.Data()), archive.Size());
 	    bu_vls_printf(logstr, " \"%s\"", brep64);
-	    bu_free(archive_cp, "free archive copy");
 	    bu_free(brep64, "free encoded brep string");
 	    return 0;
 	}
@@ -3309,14 +3314,14 @@ rt_brep_export5(struct bu_external *ep, const struct rt_db_internal *ip, double 
     BU_EXTERNAL_INIT(ep);
 
     ONX_Model model;
-    brep_dbi2on(ip, model);
+    if (!brep_dbi2on(ip, model))
+	return -1;
 
     RT_MemoryArchive archive;
     ON_TextLog err(stderr);
     bool ok = model.Write(archive, brep_archive_version(ip), &err);
     if (ok) {
-	ep->ext_nbytes = (long)archive.Size();
-	ep->ext_buf = archive.CreateCopy();
+	archive.Transfer(ep);
 	return 0;
     } else {
 	return -1;
