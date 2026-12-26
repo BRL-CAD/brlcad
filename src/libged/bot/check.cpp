@@ -502,7 +502,7 @@ _bot_cmd_flipped_edges(void *bs, int argc, const char **argv)
 	}
     } else {
 	/* fast path - exit on first error */
-	flipped_edges = bg_trimesh_excess_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
+	flipped_edges = bg_trimesh_misoriented_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
     }
 
     bu_free(edge_list, "edge list");
@@ -593,7 +593,7 @@ _bot_cmd_open_edges(void *bs, int argc, const char **argv)
 	}
     } else {
 	/* fast path - exit on first error */
-	open_edges = bg_trimesh_excess_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
+	open_edges = bg_trimesh_unmatched_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
     }
 
     bu_free(edge_list, "edge list");

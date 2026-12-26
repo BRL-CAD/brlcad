@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed bot check flipped_edges and open_edges results - Erik Greenwald
 * added REVOLVE primitive tessellation support- Cliff Yapp
 * improved REVOLVE primitive raytracing support - Cliff Yapp
 * gqa reports overlaps by estimated volume - Sean Morrison
