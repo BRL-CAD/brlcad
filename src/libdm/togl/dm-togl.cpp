@@ -33,6 +33,11 @@
 #include "tcl.h"
 #include "tk.h"
 #include "togl/togl.h"
+#if !defined(_WIN32) && !defined(MAC_OSX_TK)
+#  include <X11/Xproto.h>
+#  include <X11/Xutil.h>
+#  define DM_TOGL_X11
+#endif
 
 #include "bu/malloc.h"
 #include "bu/str.h"
@@ -132,6 +137,70 @@ togl_present(void *data)
     return BRLCAD_OK;
 }
 
+#ifdef DM_TOGL_X11
+static int
+togl_configure(struct dm *dmp, int force)
+{
+    const int old_width = dm_get_width(dmp);
+    const int old_height = dm_get_height(dmp);
+    if (dm_gl_configure(dmp, force) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    /* GLX may keep drawing at the old size until a swap after a resize. */
+    if (old_width != dm_get_width(dmp) || old_height != dm_get_height(dmp))
+	return togl_present(dm_gl_data(dmp));
+    return BRLCAD_OK;
+}
+#endif
+
+#ifdef DM_TOGL_X11
+/* Some GLX providers expose the presented image only through the X window,
+ * while GL_FRONT reads an empty buffer. */
+static int
+togl_capture_window(struct togl_vars *vars, unsigned char **image, int flip, int alpha)
+{
+    *image = NULL;
+    Tk_Window tkwin = Togl3d_TkWindow(togl_widget(vars));
+    const int width = dm_get_pixel_width(vars->dmp);
+    const int height = dm_get_pixel_height(vars->dmp);
+    if (!tkwin || width <= 0 || height <= 0)
+	return BRLCAD_ERROR;
+
+    /* X refuses to read a window that is hidden or partly off the screen,
+     * and Tk exits on X errors nobody handles. */
+    Tk_ErrorHandler handler = Tk_CreateErrorHandler(Tk_Display(tkwin),
+	BadMatch, X_GetImage, -1, NULL, NULL);
+    XImage *captured = XGetImage(Tk_Display(tkwin), Tk_WindowId(tkwin),
+	0, 0, width, height, AllPlanes, ZPixmap);
+    Tk_DeleteErrorHandler(handler);
+    if (!captured)
+	return BRLCAD_ERROR;
+    const unsigned long masks[3] = {captured->red_mask, captured->green_mask, captured->blue_mask};
+    if (!masks[0] || !masks[1] || !masks[2]) {
+	XDestroyImage(captured);
+	return BRLCAD_ERROR;
+    }
+
+    const size_t channels = alpha ? 4 : 3;
+    *image = (unsigned char *)bu_malloc((size_t)width * height * channels, "X window image");
+    unsigned char *output = *image;
+    for (int row = 0; row < height; ++row) {
+	const int source_row = flip ? row : height - row - 1;
+	for (int column = 0; column < width; ++column, output += channels) {
+	    const unsigned long pixel = XGetPixel(captured, column, source_row);
+	    for (size_t i = 0; i < 3; ++i) {
+		/* Dividing by a mask's lowest bit shifts its channel down. */
+		const unsigned long unit = masks[i] & (~masks[i] + 1);
+		output[i] = (unsigned char)((pixel & masks[i]) / unit * 255 / (masks[i] / unit));
+	    }
+	    if (alpha)
+		output[3] = 255;
+	}
+    }
+    XDestroyImage(captured);
+    return BRLCAD_OK;
+}
+#endif
+
 /* Read the presented frame: after a swap the back buffer no longer holds
  * the image the user sees. */
 static int
@@ -141,7 +210,11 @@ togl_capture(void *data, unsigned char **image, int flip, int alpha)
     if (togl_make_current(vars) != BRLCAD_OK)
 	return BRLCAD_ERROR;
     glFinish();
+#ifdef DM_TOGL_X11
+    return togl_capture_window(vars, image, flip, alpha);
+#else
     return gl_capture_buffer(vars->dmp, image, flip, alpha, GL_FRONT);
+#endif
 }
 
 static int
@@ -412,6 +485,9 @@ togl_event_cmp(struct dm *dmp, dm_event_t type, int event)
 static struct dm_impl dm_togl_impl = []() {
     struct dm_impl impl = {};
     impl.dm_open = togl_open;
+#ifdef DM_TOGL_X11
+    impl.dm_configureWin = togl_configure;
+#endif
     impl.dm_viable = togl_viable;
     impl.dm_displaylist = 1;
     impl.dm_graphical = 1;

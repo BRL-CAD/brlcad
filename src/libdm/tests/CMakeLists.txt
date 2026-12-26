@@ -163,6 +163,12 @@ if(BRLCAD_ENABLE_TK AND TCL_FOUND AND TK_FOUND)
       set_tests_properties(dm_tk_${backend} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30
         ENVIRONMENT "BRLCAD_ROOT=${CMAKE_BINARY_DIR}")
     endforeach()
+    # Togl captures read the X window, which other tests' windows can cover.
+    foreach(togl_test dm_tk_togl dm_tk_static_togl)
+      if(TEST ${togl_test})
+        set_tests_properties(${togl_test} PROPERTIES RUN_SERIAL TRUE)
+      endif()
+    endforeach()
   endif()
 endif()
 
