@@ -3513,6 +3513,7 @@ rt_brep_boolean(struct rt_db_internal *out, const struct rt_db_internal *ip1, co
 {
     RT_CK_DB_INTERNAL(ip1);
     RT_CK_DB_INTERNAL(ip2);
+    RT_DB_INTERNAL_INIT(out);
     struct rt_brep_internal *bip1, *bip2;
     bip1 = (struct rt_brep_internal *)ip1->idb_ptr;
     bip2 = (struct rt_brep_internal *)ip2->idb_ptr;
@@ -3536,21 +3537,23 @@ rt_brep_boolean(struct rt_db_internal *out, const struct rt_db_internal *ip1, co
 	    operation_type = BOOLEAN_INTERSECT;
 	    break;
 	default:
-	    return -1;
+	    return BREP_BOOLEAN_UNSUPPORTED;
     }
 
     brep_out = ON_Brep::New();
 
-    int ret;
-    if ((ret = ON_Boolean(brep_out, brep1, brep2, operation_type)) < 0)
+
+    int ret = ON_Boolean(brep_out, brep1, brep2, operation_type);
+    if (ret != BREP_BOOLEAN_SUCCESS) {
+	delete brep_out;
 	return ret;
+	}
 
     // make the final rt_db_internal
     struct rt_brep_internal *bip_out;
     BU_ALLOC(bip_out, struct rt_brep_internal);
     bip_out->magic = RT_BREP_INTERNAL_MAGIC;
     bip_out->brep = brep_out;
-    RT_DB_INTERNAL_INIT(out);
     out->idb_ptr = (void *)bip_out;
     out->idb_major_type = DB5_MAJORTYPE_BRLCAD;
     out->idb_meth = &OBJ[ID_BREP];
