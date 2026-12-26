@@ -567,6 +567,79 @@ exercise_collapsed_surface_bounding_boxes()
 }
 
 
+static bool
+exercise_analytic_revsurface_closest_point()
+{
+    auto verify_surface = [](const ON_Surface *surf, double tol) -> bool {
+	if (!surf || !surf->IsValid())
+	    return false;
+	const ON_Interval udom = surf->Domain(0);
+	const ON_Interval vdom = surf->Domain(1);
+	brlcad::PullbackContext ctx;
+	for (int iu = 0; iu <= 6; ++iu) {
+	    const double u = udom.ParameterAt(static_cast<double>(iu) / 6.0);
+	    for (int iv = 0; iv <= 4; ++iv) {
+		const double v = vdom.ParameterAt(static_cast<double>(iv) / 4.0);
+		const ON_3dPoint target = surf->PointAt(u, v);
+		ON_2dPoint uv = ON_2dPoint::UnsetPoint;
+		ON_3dPoint lift = ON_3dPoint::UnsetPoint;
+		double dist = DBL_MAX;
+		if (!ctx.SurfaceClosestPoint(surf, target, uv, lift, dist, 0,
+			1.0e-9, tol))
+		    return false;
+		if (dist > tol || lift.DistanceTo(target) > tol)
+		    return false;
+
+		/* Seeded query with unwrapped periodic seed must preserve branch. */
+		ON_2dPoint seed(u + (surf->IsClosed(0) ? 2.0 * udom.Length() : 0.0) + 0.01,
+		    v + (surf->IsClosed(1) ? -1.0 * vdom.Length() : 0.0) - 0.01);
+		ON_2dPoint suv = ON_2dPoint::UnsetPoint;
+		ON_3dPoint slift = ON_3dPoint::UnsetPoint;
+		double sdist = DBL_MAX;
+		if (!ctx.SurfaceClosestPointFromSeed(surf, target, seed, suv,
+			slift, sdist, tol))
+		    return false;
+		if (sdist > tol || slift.DistanceTo(target) > tol)
+		    return false;
+	    }
+	}
+	/* Point far off surface must return false with finite closest point. */
+	const ON_3dPoint far_pt(1000.0, -500.0, 250.0);
+	ON_2dPoint fuv = ON_2dPoint::UnsetPoint;
+	ON_3dPoint flift = ON_3dPoint::UnsetPoint;
+	double fdist = DBL_MAX;
+	if (ctx.SurfaceClosestPoint(surf, far_pt, fuv, flift, fdist, 0,
+		1.0e-9, 1.0e-5))
+	    return false;
+	if (!fuv.IsValid() || !flift.IsValid() || !(fdist > 100.0 && fdist < DBL_MAX))
+	    return false;
+	return true;
+    };
+
+    ON_Cylinder cyl(ON_Circle(ON_xy_plane, 3.5), 10.0);
+    std::unique_ptr<ON_RevSurface> cyl_s(cyl.RevSurfaceForm());
+    if (!verify_surface(cyl_s.get(), 1.0e-6))
+	return false;
+
+    ON_Sphere sph(ON_3dPoint(1.0, -2.0, 3.0), 4.0);
+    std::unique_ptr<ON_RevSurface> sph_s(sph.RevSurfaceForm(false, nullptr));
+    if (!verify_surface(sph_s.get(), 1.0e-6))
+	return false;
+
+    ON_Torus tor(ON_xy_plane, 6.0, 1.5);
+    std::unique_ptr<ON_RevSurface> tor_s(tor.RevSurfaceForm());
+    if (!verify_surface(tor_s.get(), 1.0e-6))
+	return false;
+
+    /* Partial revolution (quarter cylinder). */
+    cyl_s->SetAngleRadians(0.25, 1.75);
+    if (!verify_surface(cyl_s.get(), 1.0e-6))
+	return false;
+
+    return true;
+}
+
+
 int
 main(int, const char **argv)
 {
@@ -776,6 +849,10 @@ main(int, const char **argv)
      * direction.  Their line or point image still has a finite 3-D bound. */
     if (!exercise_collapsed_surface_bounding_boxes())
 	std::cerr << "collapsed surface bounding-box check failed" << std::endl,
+	valid.store(false);
+
+    if (!exercise_analytic_revsurface_closest_point())
+	std::cerr << "analytic revsurface closest-point check failed" << std::endl,
 	valid.store(false);
 
     return valid.load() ? 0 : 1;

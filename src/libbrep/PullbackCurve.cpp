@@ -1669,6 +1669,83 @@ surface_GetClosestPoint3dFirstOrderByRange(
 }
 
 
+static bool
+analytic_revsurface_frame(
+    const ON_RevSurface *rev,
+    ON_3dPoint &origin,
+    ON_3dVector &axis_z,
+    ON_3dVector &axis_x,
+    ON_3dVector &axis_y,
+    bool &is_line)
+{
+    if (!rev || !rev->m_curve || !rev->m_angle.IsIncreasing() ||
+	    !rev->m_t.IsIncreasing() || !rev->m_curve->Domain().IsIncreasing())
+	return false;
+
+    const ON_3dPoint O = rev->m_axis.from;
+    ON_3dVector Z = rev->m_axis.to - O;
+    const double axis_len = Z.Length();
+    if (!(axis_len > ON_ZERO_TOLERANCE))
+	return false;
+    Z /= axis_len;
+
+    if (const ON_LineCurve *lc = ON_LineCurve::Cast(rev->m_curve)) {
+	const ON_3dPoint A = lc->m_line.from;
+	const ON_3dPoint B = lc->m_line.to;
+	if (!A.IsValid() || !B.IsValid())
+	    return false;
+	const ON_3dVector dA = A - O;
+	const ON_3dVector dB = B - O;
+	const ON_3dVector vA = dA - (dA * Z) * Z;
+	const ON_3dVector vB = dB - (dB * Z) * Z;
+	const double lenA = vA.Length();
+	const double lenB = vB.Length();
+	if (!(std::max(lenA, lenB) > ON_ZERO_TOLERANCE))
+	    return false;
+	if (ON_CrossProduct(vA, vB).Length() >
+		ON_SQRT_EPSILON * std::max(1.0, lenA * lenB))
+	    return false;
+	origin = O;
+	axis_z = Z;
+	axis_x = (lenA >= lenB) ? (vA / lenA) : (vB / lenB);
+	axis_y = ON_CrossProduct(Z, axis_x);
+	is_line = true;
+	return true;
+    }
+
+    if (const ON_ArcCurve *ac = ON_ArcCurve::Cast(rev->m_curve)) {
+	const ON_Arc &arc = ac->m_arc;
+	if (!arc.IsValid() || !(arc.radius > ON_ZERO_TOLERANCE))
+	    return false;
+	const ON_3dVector N = arc.plane.zaxis;
+	const ON_3dVector dC = arc.plane.origin - O;
+	if (fabs(N * Z) > ON_SQRT_EPSILON ||
+		fabs(dC * N) > ON_SQRT_EPSILON * std::max(1.0, dC.Length() + arc.radius))
+	    return false;
+	ON_3dVector X = ON_CrossProduct(N, Z);
+	if (!X.Unitize())
+	    return false;
+	origin = O;
+	axis_z = Z;
+	axis_x = X;
+	axis_y = ON_CrossProduct(Z, X);
+	is_line = false;
+	return true;
+    }
+
+    return false;
+}
+
+
+static bool analytic_plane_closest_point(const ON_PlaneSurface *plane_surf,
+    const ON_3dPoint &p, ON_2dPoint &p2d, ON_3dPoint &p3d, double &distance);
+
+static bool analytic_revsurface_closest_point(const ON_RevSurface *rev,
+    const ON_3dPoint &O, const ON_3dVector &Z, const ON_3dVector &X,
+    const ON_3dVector &Y, bool is_line, const ON_3dPoint &p, ON_2dPoint &p2d,
+    ON_3dPoint &p3d, double &distance, const double *preferred_angle = nullptr);
+
+
 struct brlcad::PullbackContext::Impl {
     struct PreparedSurface {
 	struct SpanBoxNode {
@@ -1695,6 +1772,14 @@ struct brlcad::PullbackContext::Impl {
 	int span_box_root = -1;
 	bool surface_closed[2] = {false, false};
 	ON_Interval surface_domains[2];
+	bool span_boxes_ready = false;
+	enum class AnalyticKind { None, Plane, RevLine, RevArc };
+	AnalyticKind analytic_kind = AnalyticKind::None;
+	/* Cached revolution frame for RevLine / RevArc. */
+	ON_3dPoint rev_origin = ON_3dPoint::Origin;
+	ON_3dVector rev_z = ON_3dVector::ZAxis;
+	ON_3dVector rev_x = ON_3dVector::XAxis;
+	ON_3dVector rev_y = ON_3dVector::YAxis;
     };
 
     /* A loop's edge jobs all query the same immutable surface.  Keep the
@@ -1713,9 +1798,11 @@ struct brlcad::PullbackContext::Impl {
     std::shared_ptr<const PreparedSurface> prepared;
     brlcad::PullbackStatistics statistics;
 
-    bool Prepare(const ON_Surface *candidate, double same_point_tol)
+    bool Prepare(const ON_Surface *candidate, double same_point_tol,
+	bool need_span_boxes = true)
     {
-	if (prepared && candidate == prepared->surface) {
+	if (prepared && candidate == prepared->surface &&
+		(!need_span_boxes || prepared->span_boxes_ready)) {
 	    ++statistics.surface_cache_hits;
 	    return true;
 	}
@@ -1733,19 +1820,59 @@ struct brlcad::PullbackContext::Impl {
 	    guard.unlock();
 	    surface_cache = std::make_shared<SurfaceCacheSlot>();
 	    prepared.reset();
-	    return Prepare(candidate, same_point_tol);
+	    return Prepare(candidate, same_point_tol, need_span_boxes);
 	}
 	if (slot->attempted) {
-	    prepared = slot->prepared;
-	    if (prepared) ++statistics.surface_cache_hits;
-	    return prepared != NULL;
+	    if (!slot->prepared || !need_span_boxes ||
+		    slot->prepared->span_boxes_ready) {
+		prepared = slot->prepared;
+		if (prepared) ++statistics.surface_cache_hits;
+		return prepared != NULL;
+	    }
+	    /* Upgrade an analytic-only entry with span boxes for a quadrant query. */
 	}
+	const bool first_attempt = !slot->attempted;
 	slot->attempted = true;
 	slot->candidate = candidate;
 
 	std::shared_ptr<PreparedSurface> next =
 	    std::make_shared<PreparedSurface>();
 	next->surface = candidate;
+	next->surface_closed[0] = candidate->IsClosed(0);
+	next->surface_closed[1] = candidate->IsClosed(1);
+	next->surface_domains[0] = candidate->Domain(0);
+	next->surface_domains[1] = candidate->Domain(1);
+
+	/* Detect exact analytic surface families once per surface. */
+	if (const ON_PlaneSurface *plane_surf = ON_PlaneSurface::Cast(candidate)) {
+	    if (plane_surf->m_plane.IsValid() &&
+		    next->surface_domains[0].IsIncreasing() &&
+		    next->surface_domains[1].IsIncreasing() &&
+		    plane_surf->Extents(0).IsIncreasing() &&
+		    plane_surf->Extents(1).IsIncreasing()) {
+		next->analytic_kind = PreparedSurface::AnalyticKind::Plane;
+	    }
+	} else if (const ON_RevSurface *rev = ON_RevSurface::Cast(candidate)) {
+	    bool is_line = false;
+	    if (analytic_revsurface_frame(rev, next->rev_origin, next->rev_z,
+		    next->rev_x, next->rev_y, is_line)) {
+		next->analytic_kind = is_line ?
+		    PreparedSurface::AnalyticKind::RevLine :
+		    PreparedSurface::AnalyticKind::RevArc;
+	    }
+	}
+
+	if (!need_span_boxes &&
+		next->analytic_kind != PreparedSurface::AnalyticKind::None) {
+	    slot->prepared = next;
+	    prepared = next;
+	    if (first_attempt)
+		++statistics.surfaces_prepared;
+	    statistics.preparation_us += static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::microseconds>(
+		    std::chrono::steady_clock::now() - started).count());
+	    return true;
+	}
 
 	const int original_u_span_count = candidate->SpanCount(0);
 	const int original_v_span_count = candidate->SpanCount(1);
@@ -1877,10 +2004,12 @@ struct brlcad::PullbackContext::Impl {
 	};
 	next->span_box_root = build_span_box_tree(0, next->u_span_count, 0,
 	    next->v_span_count);
+	next->span_boxes_ready = true;
 
 	slot->prepared = next;
 	prepared = next;
-	++statistics.surfaces_prepared;
+	if (first_attempt)
+	    ++statistics.surfaces_prepared;
 	statistics.span_boxes_built +=
 	    static_cast<uint64_t>(next->u_span_count) *
 	    static_cast<uint64_t>(next->v_span_count);
@@ -1937,10 +2066,71 @@ brlcad::PullbackContext::SurfaceClosestPointFromSeed(
     ++m_impl->statistics.continuity_seed_searches;
     uint64_t completed_iterations = 0;
     uint64_t line_searches = 0;
-    const bool result = surface_closest_point_seeded(surf, point, seed,
-	surface_point, lifted_point, distance, tolerance, cached_closed,
-	cached_domains, refinement_tolerance, &completed_iterations,
-	&line_searches);
+    bool result = false;
+    bool analytic_handled = false;
+    if (surf && seed.IsValid()) {
+	ON_2dPoint analytic_uv = ON_2dPoint::UnsetPoint;
+	ON_3dPoint analytic_lift = ON_3dPoint::UnsetPoint;
+	double analytic_dist = DBL_MAX;
+	if (m_impl->prepared && m_impl->prepared->surface == surf &&
+		m_impl->prepared->analytic_kind != Impl::PreparedSurface::AnalyticKind::None) {
+	    if (m_impl->prepared->analytic_kind == Impl::PreparedSurface::AnalyticKind::Plane) {
+		analytic_handled = analytic_plane_closest_point(
+		    static_cast<const ON_PlaneSurface *>(surf), point,
+		    analytic_uv, analytic_lift, analytic_dist);
+	    } else {
+		const ON_RevSurface *rev = static_cast<const ON_RevSurface *>(surf);
+		const int ang_dir = rev->m_bTransposed ? 1 : 0;
+		const double pref_angle = rev->m_angle.ParameterAt(
+		    rev->m_t.NormalizedParameterAt(seed[ang_dir]));
+		analytic_handled = analytic_revsurface_closest_point(
+		    rev, m_impl->prepared->rev_origin, m_impl->prepared->rev_z,
+		    m_impl->prepared->rev_x, m_impl->prepared->rev_y,
+		    m_impl->prepared->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevLine,
+		    point, analytic_uv, analytic_lift, analytic_dist,
+		    &pref_angle);
+	    }
+	} else if (const ON_PlaneSurface *plane_surf = ON_PlaneSurface::Cast(surf)) {
+	    analytic_handled = analytic_plane_closest_point(plane_surf, point,
+		analytic_uv, analytic_lift, analytic_dist);
+	} else if (const ON_RevSurface *rev = ON_RevSurface::Cast(surf)) {
+	    ON_3dPoint O;
+	    ON_3dVector Z, X, Y;
+	    bool is_line = false;
+	    if (analytic_revsurface_frame(rev, O, Z, X, Y, is_line)) {
+		const int ang_dir = rev->m_bTransposed ? 1 : 0;
+		const double pref_angle = rev->m_angle.ParameterAt(
+		    rev->m_t.NormalizedParameterAt(seed[ang_dir]));
+		analytic_handled = analytic_revsurface_closest_point(
+		    rev, O, Z, X, Y, is_line, point, analytic_uv,
+		    analytic_lift, analytic_dist, &pref_angle);
+	    }
+	}
+	if (analytic_handled) {
+	    /* Preserve the seed's periodic branch on closed directions. */
+	    for (int dir = 0; dir < 2; ++dir) {
+		const bool is_closed = cached_closed ? cached_closed[dir] : surf->IsClosed(dir);
+		if (!is_closed)
+		    continue;
+		const ON_Interval dom = cached_domains ? cached_domains[dir] : surf->Domain(dir);
+		const double period = dom.Length();
+		if (period > ON_ZERO_TOLERANCE) {
+		    analytic_uv[dir] += std::round((seed[dir] - analytic_uv[dir]) / period) * period;
+		}
+	    }
+	    surface_point = analytic_uv;
+	    lifted_point = analytic_lift;
+	    distance = analytic_dist;
+	    completed_iterations = 1;
+	    result = analytic_dist <= tolerance;
+	}
+    }
+    if (!analytic_handled) {
+	result = surface_closest_point_seeded(surf, point, seed,
+	    surface_point, lifted_point, distance, tolerance, cached_closed,
+	    cached_domains, refinement_tolerance, &completed_iterations,
+	    &line_searches);
+    }
     m_impl->statistics.continuity_seed_us += static_cast<uint64_t>(
 	std::chrono::duration_cast<std::chrono::microseconds>(
 	    std::chrono::steady_clock::now() - started).count());
@@ -1960,6 +2150,175 @@ brlcad::PullbackContext::SurfaceClosestPointFromSeed(
 	m_impl->statistics.maximum_continuity_seed_line_searches, line_searches);
     PullbackWorkProgress(completed_iterations ? completed_iterations : 1);
     return result;
+}
+
+
+static bool
+analytic_plane_closest_point(
+    const ON_PlaneSurface *plane_surf,
+    const ON_3dPoint &p,
+    ON_2dPoint &p2d,
+    ON_3dPoint &p3d,
+    double &distance)
+{
+    if (!plane_surf || !plane_surf->m_plane.IsValid())
+	return false;
+    const ON_Interval u_dom = plane_surf->Domain(0);
+    const ON_Interval v_dom = plane_surf->Domain(1);
+    const ON_Interval u_ext = plane_surf->Extents(0);
+    const ON_Interval v_ext = plane_surf->Extents(1);
+    if (!u_dom.IsIncreasing() || !v_dom.IsIncreasing() ||
+	    !u_ext.IsIncreasing() || !v_ext.IsIncreasing())
+	return false;
+
+    double px = 0.0;
+    double py = 0.0;
+    if (!plane_surf->m_plane.ClosestPointTo(p, &px, &py))
+	return false;
+
+    px = std::min(std::max(px, u_ext.Min()), u_ext.Max());
+    py = std::min(std::max(py, v_ext.Min()), v_ext.Max());
+    const double u = u_dom.ParameterAt(u_ext.NormalizedParameterAt(px));
+    const double v = v_dom.ParameterAt(v_ext.NormalizedParameterAt(py));
+    const ON_3dPoint pt = plane_surf->PointAt(u, v);
+    if (!pt.IsValid())
+	return false;
+    const double d = pt.DistanceTo(p);
+    if (!std::isfinite(d))
+	return false;
+    p2d.Set(u, v);
+    p3d = pt;
+    distance = d;
+    return true;
+}
+
+
+static bool
+analytic_revsurface_closest_point(
+    const ON_RevSurface *rev,
+    const ON_3dPoint &O,
+    const ON_3dVector &Z,
+    const ON_3dVector &X,
+    const ON_3dVector &Y,
+    bool is_line,
+    const ON_3dPoint &p,
+    ON_2dPoint &p2d,
+    ON_3dPoint &p3d,
+    double &distance,
+    const double *preferred_angle)
+{
+    const ON_Interval curve_dom = rev->m_curve->Domain();
+    const ON_3dVector w = p - O;
+    const double zP = w * Z;
+    const double xP = w * X;
+    const double yP = w * Y;
+    const double rP = std::hypot(xP, yP);
+
+    const double ang_min = rev->m_angle.Min();
+    const double ang_max = rev->m_angle.Max();
+    const double ang_len = rev->m_angle.Length();
+    const double two_pi = 2.0 * ON_PI;
+
+    double candidate_angles[4];
+    int candidate_count = 0;
+    const auto add_wrapped_angle = [&](double raw_angle) {
+	const double k = std::ceil((ang_min - raw_angle) / two_pi - 1e-12);
+	double a = raw_angle + k * two_pi;
+	if (a >= ang_min - 1e-12 && a <= ang_max + 1e-12) {
+	    a = std::min(std::max(a, ang_min), ang_max);
+	    candidate_angles[candidate_count++] = a;
+	}
+    };
+
+    if (rP > ON_ZERO_TOLERANCE) {
+	const double phi = std::atan2(yP, xP);
+	add_wrapped_angle(phi);
+	add_wrapped_angle(phi + ON_PI);
+    } else if (preferred_angle) {
+	add_wrapped_angle(*preferred_angle);
+	if (candidate_count == 0)
+	    candidate_angles[candidate_count++] = ang_min;
+    } else {
+	candidate_angles[candidate_count++] = ang_min;
+    }
+    if (ang_len < two_pi - ON_ZERO_TOLERANCE) {
+	candidate_angles[candidate_count++] = ang_min;
+	candidate_angles[candidate_count++] = ang_max;
+    }
+
+    double best_dist = DBL_MAX;
+    ON_2dPoint best_uv = ON_2dPoint::UnsetPoint;
+    ON_3dPoint best_pt = ON_3dPoint::UnsetPoint;
+
+    const auto eval_candidate = [&](double s, double alpha) {
+	const double t = rev->m_t.ParameterAt(rev->m_angle.NormalizedParameterAt(alpha));
+	const double u = rev->m_bTransposed ? s : t;
+	const double v = rev->m_bTransposed ? t : s;
+	const ON_3dPoint pt = rev->PointAt(u, v);
+	if (!pt.IsValid())
+	    return;
+	const double d = pt.DistanceTo(p);
+	if (std::isfinite(d) && d < best_dist) {
+	    best_dist = d;
+	    best_uv.Set(u, v);
+	    best_pt = pt;
+	}
+    };
+
+    const ON_LineCurve *line_curve = is_line ?
+	static_cast<const ON_LineCurve *>(rev->m_curve) : nullptr;
+    const ON_ArcCurve *arc_curve = is_line ?
+	nullptr : static_cast<const ON_ArcCurve *>(rev->m_curve);
+
+    for (int ci = 0; ci < candidate_count; ++ci) {
+	const double alpha = candidate_angles[ci];
+	const double ca = std::cos(alpha);
+	const double sa = std::sin(alpha);
+	/* Rotate query point by -alpha around m_axis into the generatrix frame. */
+	const ON_3dPoint p_rot = O + zP * Z +
+	    (xP * ca + yP * sa) * X +
+	    (-xP * sa + yP * ca) * Y;
+
+	if (line_curve) {
+	    const ON_3dPoint A = line_curve->m_line.from;
+	    const ON_3dVector AB = line_curve->m_line.to - A;
+	    const double len2 = AB.LengthSquared();
+	    double frac = (len2 > 0.0) ? ((p_rot - A) * AB) / len2 : 0.0;
+	    frac = std::min(std::max(frac, 0.0), 1.0);
+	    eval_candidate(curve_dom.ParameterAt(frac), alpha);
+	} else {
+	    const ON_Arc &arc = arc_curve->m_arc;
+	    const ON_Interval arc_ang = arc.DomainRadians();
+	    const double a_min = arc_ang.Min();
+	    const double a_max = arc_ang.Max();
+	    const ON_3dVector d = p_rot - arc.plane.origin;
+	    const double ax = d * arc.plane.xaxis;
+	    const double ay = d * arc.plane.yaxis;
+	    if (ax * ax + ay * ay > 0.0) {
+		const double raw_beta = std::atan2(ay, ax);
+		const double kb = std::ceil((a_min - raw_beta) / two_pi - 1e-12);
+		double beta = raw_beta + kb * two_pi;
+		if (beta >= a_min - 1e-12 && beta <= a_max + 1e-12) {
+		    beta = std::min(std::max(beta, a_min), a_max);
+		    eval_candidate(curve_dom.ParameterAt(
+			arc_ang.NormalizedParameterAt(beta)), alpha);
+		}
+	    }
+	    if (arc_ang.Length() < two_pi - ON_ZERO_TOLERANCE ||
+		    ZERO(ax * ax + ay * ay)) {
+		eval_candidate(curve_dom.Min(), alpha);
+		eval_candidate(curve_dom.Max(), alpha);
+	    }
+	}
+    }
+
+    if (!best_uv.IsValid() || !best_pt.IsValid() || !std::isfinite(best_dist) ||
+	    !(best_dist < DBL_MAX))
+	return false;
+    p2d = best_uv;
+    p3d = best_pt;
+    distance = best_dist;
+    return true;
 }
 
 
@@ -1996,7 +2355,12 @@ brlcad::PullbackContext::SurfaceClosestPoint(
 
     if (!surf)
 	return false;
-    if (!m_impl->Prepare(surf, same_point_tol)) {
+
+    /* Exact closed-form global closest point for planes and planar-generatrix
+     * surfaces of revolution (cylinders, cones, spheres, tori).  Use Prepare()
+     * first so shared surface cache statistics remain exact and span-box trees
+     * are skipped when the analytic solver handles quadrant == 0 queries. */
+    if (!m_impl->Prepare(surf, same_point_tol, quadrant != 0)) {
 	PullbackWorkProgress();
 	m_impl->statistics.primary_search_us += static_cast<uint64_t>(
 	    std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2025,6 +2389,37 @@ brlcad::PullbackContext::SurfaceClosestPoint(
     const std::shared_ptr<const Impl::PreparedSurface> preparation =
 	m_impl->prepared;
     if (!preparation) return false;
+
+    if (quadrant == 0 &&
+	    preparation->analytic_kind != Impl::PreparedSurface::AnalyticKind::None) {
+	bool analytic_solved = false;
+	if (preparation->analytic_kind == Impl::PreparedSurface::AnalyticKind::Plane) {
+	    analytic_solved = analytic_plane_closest_point(
+		static_cast<const ON_PlaneSurface *>(surf), p, p2d, p3d,
+		current_distance);
+	} else {
+	    analytic_solved = analytic_revsurface_closest_point(
+		static_cast<const ON_RevSurface *>(surf),
+		preparation->rev_origin, preparation->rev_z,
+		preparation->rev_x, preparation->rev_y,
+		preparation->analytic_kind == Impl::PreparedSurface::AnalyticKind::RevLine,
+		p, p2d, p3d, current_distance);
+	}
+	if (analytic_solved) {
+	    m_impl->statistics.primary_search_us += static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::microseconds>(
+		    std::chrono::steady_clock::now() - primary_started).count());
+	    const bool within_tol = current_distance <= within_distance_tol;
+	    if (within_tol)
+		++m_impl->statistics.primary_search_successes;
+	    PullbackWorkProgress();
+	    return within_tol;
+	}
+	/* If an analytic surface ever failed unexpectedly, ensure span boxes exist. */
+	if (!preparation->span_boxes_ready &&
+		!m_impl->Prepare(surf, same_point_tol, true))
+	    return false;
+    }
     const int u_spancnt = preparation->u_span_count;
     const int v_spancnt = preparation->v_span_count;
     const int umid_index = preparation->u_mid_index;
