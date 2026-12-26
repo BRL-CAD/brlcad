@@ -21,7 +21,7 @@ One of the more common problems a modeler faces when working with triangle based
 
 To help recognize when this is happening, the *bot check* provides users with a variety of routines to look for problems. By default _all_ checks are applied (the _solid_ test). If a "1" is returned, all tests passed and the mesh is a valid solid, defining an inside and an outside. Otherwise, a "0" is returned to indicate failure.
 
-If more specific information is needed, subcommands can be added to individually run specific checks, returning the same "1" and "0" results as the full solidity test.
+If more specific information is needed, subcommands can be added to individually run specific checks. The __solid__ and __manifold__ checks return "1" if the mesh passes and "0" if it does not. The __degen_faces__, __extra_edges__, __flipped_edges__, and __open_edges__ checks each look for one kind of problem and do the opposite: they return "1" if that problem is found and "0" if it is not.
 
 
 [[bot_check_subcommands]]
@@ -35,7 +35,7 @@ Look for faces that have zero surface area (for example, if a triangle is specif
 
 
 *extra_edges*::
-Look for an edge that is not part of a triangle, or duplicates an already defined edge.
+Look for an edge that is shared by more than two triangles.
 
 
 
@@ -85,7 +85,7 @@ Run all checks on _input.bot_. Returns "1" if successful, and "0" if a problem w
 mged> bot check open_edges input.bot
 ----
 
-Run just the __open_edges__ test on input.bot, reporting "1" if everything looks valid and "0" if one or more open edges are found.
+Run just the __open_edges__ test on input.bot, reporting "1" if one or more open edges are found and "0" if there are none.
 
 ====
 

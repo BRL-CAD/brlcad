@@ -17,7 +17,7 @@ bot [-v] [-V] [-C [0-255|0-255|0-255]] {subcommand} {subcommand arguments}
 
 [source]
 ----
-check {degen_faces | extra_edges | flipped_edges | open_edges | solid} {objname}
+check {degen_faces | extra_edges | flipped_edges | manifold | open_edges | solid} {objname}
 ----
 
 
@@ -226,7 +226,7 @@ Set the RGB plotting color used by visualization-oriented subcommands.
 
 
 *check*::
-Performs the requested check on the provided solid. Checks are __degen_faces__, __extra_edges__, __flipped_edges__, __open_edges__, or _solid_. The command will return a 1 (if the specified check finds an issue) or 0.
+Performs the requested check on the provided solid. Checks are __degen_faces__, __extra_edges__, __flipped_edges__, __manifold__, __open_edges__, or _solid_. The __manifold__ and _solid_ checks return 1 if the solid passes and 0 if it does not. The other checks return 1 if they find an issue and 0 if they do not.
 
 
 *chull*::
