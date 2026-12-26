@@ -191,9 +191,9 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
      * later periodic alternative can regress a candidate which an earlier
      * set of repairs had already made structurally valid.  The caller can
      * retain a candidate which was valid before this function, but it cannot
-     * see a valid intermediate.  Probe on private copies (ON_Brep::IsValid()
-     * refreshes derived state), retain the first proven intermediate, and
-     * restore it only when every later alternative finishes invalid. */
+     * see a valid intermediate.  Probe after every stage, retain a copy of the
+     * first proven intermediate, and restore it only when every later
+     * alternative finishes invalid. */
     class ValidRepairCheckpoint {
     public:
 	ValidRepairCheckpoint(ON_Brep *checkpoint_brep,
@@ -247,11 +247,9 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	&tracked_same_loop_seam_sources, &tracked_source_signatures,
 	&source_topology_signature, &previous_stage, &repair_stage_started,
 	&repair_stage_active, &repair_stage_timing,
-	&valid_repair_checkpoint](const char *phase,
-	    bool check_valid_checkpoint = false) {
+	&valid_repair_checkpoint](const char *phase) {
 	repair_stage_timing.Finish();
-	if (check_valid_checkpoint)
-	    valid_repair_checkpoint.Check(previous_stage);
+	valid_repair_checkpoint.Check(previous_stage);
 	repair_stage_started = std::chrono::steady_clock::now();
 	repair_stage_active = true;
 	if (wrapper->Verbose()) {
@@ -1192,7 +1190,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
     repair_paired_seam_loop_endpoints(brep, wrapper, entity_id, entity_type);
     if (brlcad::PullbackWorkCancelled()) return;
 
-    report_stage("refreshing exact OpenNURBS trim topology", true);
+    report_stage("refreshing exact OpenNURBS trim topology");
 	/* Curve replacement and orientation repair invalidate derived p-space
 	 * state.  Refresh it once, after all bounded repairs, using the same
 	 * routines ON_Brep::IsValid() uses.  Do not call ON_Brep::FlipLoop merely
@@ -1865,7 +1863,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 		restored++)
 	    wrapper->RecordRepair(entity_id, entity_type, "trim_orientation",
 		"restored an authoritative closed STEP edge-use orientation across an exact split subchain");
-	report_stage("refreshing final exact seam topology", true);
+	report_stage("refreshing final exact seam topology");
 	/* The completed STEP face-bound graph is authoritative when an exporter
 	 * omitted FACE_OUTER_BOUND.  The final closed-edge tangent pass does not
 	 * reverse pcurves, so refreshing loop types here would only discard the
@@ -1908,7 +1906,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 	report_stage("refreshing final exact trim bounding boxes");
 	brep->SetTrimBoundingBoxes(false);
 	if (brlcad::PullbackWorkCancelled()) return;
-	report_stage("validating completed bounded trim repair", true);
+	report_stage("validating completed bounded trim repair");
 	if (!allow_surface_alignment) {
 	    ON_wString validation_messages;
 	    ON_TextLog validation_log(validation_messages);
@@ -2031,7 +2029,7 @@ repair_closed_trim_orientations(ON_Brep *brep, STEPWrapper *wrapper,
 		/* Apply seam relocation to the already completed bounded repairs.
 		 * Restarting from retry_source repeated every dense regeneration and
 		 * routinely exhausted an item's budget before validation. */
-		report_stage("retrying exact periodic surface alignment", true);
+		report_stage("retrying exact periodic surface alignment");
 		repair_closed_trim_orientations(brep, wrapper, entity_id,
 		    entity_type, true);
 		if (brlcad::PullbackWorkCancelled()) return;
