@@ -1470,7 +1470,7 @@ regenerate_trim_polyline(ON_Brep *brep, ON_BrepTrim &trim,
 		    };
 		bool locus_valid = false;
 		constexpr size_t kParallelLocusPointThreshold = 256;
-		constexpr size_t kParallelLocusChunkSize = 64;
+		static constexpr size_t kParallelLocusChunkSize = 64;
 		if (wrapper &&
 			locus_points.size() >= kParallelLocusPointThreshold) {
 		    STEPCurveLocus edge_locus(&edge_nurbs);
