@@ -368,6 +368,68 @@ _bot_cmd_degen_faces(void *bs, int argc, const char **argv)
     return BRLCAD_OK;
 }
 
+typedef int (*edge_test_func_t)(int, struct bg_trimesh_halfedge *, bg_edge_error_funct_t, void *);
+
+/**
+ * Report whether edge_test finds any defective edges, drawing them
+ * under a name ending in test_name if visualization is on.
+ */
+static int
+check_edges(struct _ged_bot_icheck *gib, edge_test_func_t edge_test, const char *test_name)
+{
+    struct rt_bot_internal *bot = (struct rt_bot_internal *)(gib->gb->intern->idb_ptr);
+    const int num_faces = (int)bot->num_faces;
+    const int num_edges = num_faces * 3;
+
+    struct bg_trimesh_halfedge *edge_list = bg_trimesh_generate_edge_list(num_faces, bot->faces);
+    if (!edge_list) {
+	bu_vls_printf(gib->vls, "ERROR: failed to generate an edge list\n");
+	return BRLCAD_ERROR;
+    }
+
+    int found = 0;
+
+    if (gib->gb->visualize) {
+	/* first pass - count errors */
+	found = edge_test(num_edges, edge_list, bg_trimesh_edge_continue, NULL);
+
+	if (found) {
+	    /* second pass - generate error edge array and draw it */
+	    struct bg_trimesh_edges error_edges = BG_TRIMESH_EDGES_INIT_NULL;
+	    error_edges.edges = (int *)bu_calloc(found * 2, sizeof(int), "error edges");
+	    found = edge_test(num_edges, edge_list, bg_trimesh_edge_gather, &error_edges);
+
+	    struct bg_trimesh_edges *all_edges = edges_from_half_edges(edge_list, num_edges);
+	    struct bg_trimesh_edges *other_edges = edges_not_in_lists(*all_edges, &error_edges, 1);
+	    bg_free_trimesh_edges(all_edges);
+	    BU_FREE(all_edges, struct bg_trimesh_edges);
+
+	    struct bu_vls name = BU_VLS_INIT_ZERO;
+	    bu_vls_sprintf(&name, "%s_%s", gib->gb->dp->d_namep, test_name);
+
+	    draw_edges(gib->gb->gedp, bot, error_edges.count, error_edges.edges, gib->gb->color, bu_vls_cstr(&name));
+	    struct bu_color red = BU_COLOR_INIT_ZERO;
+	    bu_color_from_str(&red, "255/0/0");
+	    draw_edges(gib->gb->gedp, bot, other_edges->count, other_edges->edges, &red, bu_vls_cstr(&name));
+
+	    bu_vls_free(&name);
+
+	    bg_free_trimesh_edges(&error_edges);
+	    bg_free_trimesh_edges(other_edges);
+	    BU_FREE(other_edges, struct bg_trimesh_edges);
+	}
+    } else {
+	/* fast path - exit on first error */
+	found = edge_test(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
+    }
+
+    bu_free(edge_list, "edge list");
+
+    bu_vls_printf(gib->vls, found ? "1" : "0");
+
+    return BRLCAD_OK;
+}
+
 extern "C" int
 _bot_cmd_extra_edges(void *bs, int argc, const char **argv)
 {
@@ -377,68 +439,7 @@ _bot_cmd_extra_edges(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
     }
 
-    argc--;argv++;
-
-    struct _ged_bot_icheck *gib = (struct _ged_bot_icheck *)bs;
-
-    struct rt_bot_internal *bot = (struct rt_bot_internal *)(gib->gb->intern->idb_ptr);
-    struct bu_color *color = gib->gb->color;
-
-    int num_faces, num_edges;
-    num_faces = (int)bot->num_faces;
-    num_edges = num_faces * 3;
-
-    /* generate half-edge list */
-    struct bg_trimesh_halfedge *edge_list;
-    if (!(edge_list = bg_trimesh_generate_edge_list(num_faces, bot->faces))) {
-	bu_vls_printf(gib->vls, "ERROR: failed to generate an edge list\n");
-	return BRLCAD_ERROR;
-    }
-
-    int extra_edges = 0;
-
-    if (gib->gb->visualize) {
-	/* first pass - count errors */
-	struct bg_trimesh_edges error_edges = BG_TRIMESH_EDGES_INIT_NULL;
-	struct bg_trimesh_edges *all_edges, *other_edges;
-
-	extra_edges = bg_trimesh_excess_edges(num_edges, edge_list, bg_trimesh_edge_continue, NULL);
-
-	if (extra_edges) {
-	    /* second pass - generate error edge array and draw it */
-	    error_edges.count = 0;
-	    error_edges.edges = (int *)bu_calloc(extra_edges * 2, sizeof(int), "error edges");
-	    extra_edges = bg_trimesh_excess_edges(num_edges, edge_list, bg_trimesh_edge_gather, &error_edges);
-
-	    all_edges = edges_from_half_edges(edge_list, num_edges);
-	    other_edges = edges_not_in_lists(*all_edges, &error_edges, 1);
-	    bg_free_trimesh_edges(all_edges);
-	    BU_FREE(all_edges, struct bg_trimesh_edges);
-
-	    struct bu_vls ee_name = BU_VLS_INIT_ZERO;
-	    bu_vls_sprintf(&ee_name, "%s_extra_edges", gib->gb->dp->d_namep);
-
-	    draw_edges(gib->gb->gedp, bot, error_edges.count, error_edges.edges, color, bu_vls_cstr(&ee_name));
-	    struct bu_color red = BU_COLOR_INIT_ZERO;
-	    bu_color_from_str(&red, "255/0/0");
-	    draw_edges(gib->gb->gedp, bot, other_edges->count, other_edges->edges, &red, bu_vls_cstr(&ee_name));
-
-	    bu_vls_free(&ee_name);
-
-	    bg_free_trimesh_edges(&error_edges);
-	    bg_free_trimesh_edges(other_edges);
-	    BU_FREE(other_edges, struct bg_trimesh_edges);
-	}
-    } else {
-	/* fast path - exit on first error */
-	extra_edges = bg_trimesh_excess_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
-    }
-
-    bu_free(edge_list, "edge list");
-
-    bu_vls_printf(gib->vls, extra_edges ? "1" : "0");
-
-    return BRLCAD_OK;
+    return check_edges((struct _ged_bot_icheck *)bs, bg_trimesh_excess_edges, "extra_edges");
 }
 
 extern "C" int
@@ -450,68 +451,7 @@ _bot_cmd_flipped_edges(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
     }
 
-    argc--;argv++;
-
-    struct _ged_bot_icheck *gib = (struct _ged_bot_icheck *)bs;
-
-    struct rt_bot_internal *bot = (struct rt_bot_internal *)(gib->gb->intern->idb_ptr);
-    struct bu_color *color = gib->gb->color;
-
-    int num_faces, num_edges;
-    num_faces = (int)bot->num_faces;
-    num_edges = num_faces * 3;
-
-    /* generate half-edge list */
-    struct bg_trimesh_halfedge *edge_list;
-    if (!(edge_list = bg_trimesh_generate_edge_list(num_faces, bot->faces))) {
-	bu_vls_printf(gib->vls, "ERROR: failed to generate an edge list\n");
-	return BRLCAD_ERROR;
-    }
-
-    int flipped_edges = 0;
-
-    if (gib->gb->visualize) {
-	/* first pass - count errors */
-	struct bg_trimesh_edges error_edges = BG_TRIMESH_EDGES_INIT_NULL;
-	struct bg_trimesh_edges *all_edges, *other_edges;
-
-	flipped_edges = bg_trimesh_misoriented_edges(num_edges, edge_list, bg_trimesh_edge_continue, NULL);
-
-	if (flipped_edges) {
-	    /* second pass - generate error edge array and draw it */
-	    error_edges.count = 0;
-	    error_edges.edges = (int *)bu_calloc(flipped_edges * 2, sizeof(int), "flipped edges");
-	    flipped_edges = bg_trimesh_misoriented_edges(num_edges, edge_list, bg_trimesh_edge_gather, &error_edges);
-
-	    all_edges = edges_from_half_edges(edge_list, num_edges);
-	    other_edges = edges_not_in_lists(*all_edges, &error_edges, 1);
-	    bg_free_trimesh_edges(all_edges);
-	    BU_FREE(all_edges, struct bg_trimesh_edges);
-
-	    struct bu_vls ee_name = BU_VLS_INIT_ZERO;
-	    bu_vls_sprintf(&ee_name, "%s_flipped_edges", gib->gb->dp->d_namep);
-
-	    draw_edges(gib->gb->gedp, bot, error_edges.count, error_edges.edges, color, bu_vls_cstr(&ee_name));
-	    struct bu_color red = BU_COLOR_INIT_ZERO;
-	    bu_color_from_str(&red, "255/0/0");
-	    draw_edges(gib->gb->gedp, bot, other_edges->count, other_edges->edges, &red, bu_vls_cstr(&ee_name));
-
-	    bu_vls_free(&ee_name);
-
-	    bg_free_trimesh_edges(&error_edges);
-	    bg_free_trimesh_edges(other_edges);
-	    BU_FREE(other_edges, struct bg_trimesh_edges);
-	}
-    } else {
-	/* fast path - exit on first error */
-	flipped_edges = bg_trimesh_misoriented_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
-    }
-
-    bu_free(edge_list, "edge list");
-
-    bu_vls_printf(gib->vls, flipped_edges ? "1" : "0");
-
-    return BRLCAD_OK;
+    return check_edges((struct _ged_bot_icheck *)bs, bg_trimesh_misoriented_edges, "flipped_edges");
 }
 
 extern "C" int
@@ -541,68 +481,7 @@ _bot_cmd_open_edges(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
     }
 
-    argc--;argv++;
-
-    struct _ged_bot_icheck *gib = (struct _ged_bot_icheck *)bs;
-
-    struct rt_bot_internal *bot = (struct rt_bot_internal *)(gib->gb->intern->idb_ptr);
-    struct bu_color *color = gib->gb->color;
-
-    int num_faces, num_edges;
-    num_faces = (int)bot->num_faces;
-    num_edges = num_faces * 3;
-
-    /* generate half-edge list */
-    struct bg_trimesh_halfedge *edge_list;
-    if (!(edge_list = bg_trimesh_generate_edge_list(num_faces, bot->faces))) {
-	bu_vls_printf(gib->vls, "ERROR: failed to generate an edge list\n");
-	return BRLCAD_ERROR;
-    }
-
-    int open_edges = 0;
-
-    if (gib->gb->visualize) {
-	/* first pass - count errors */
-	struct bg_trimesh_edges error_edges = BG_TRIMESH_EDGES_INIT_NULL;
-	struct bg_trimesh_edges *all_edges, *other_edges;
-
-	open_edges = bg_trimesh_unmatched_edges(num_edges, edge_list, bg_trimesh_edge_continue, NULL);
-
-	if (open_edges) {
-	    /* second pass - generate error edge array and draw it */
-	    error_edges.count = 0;
-	    error_edges.edges = (int *)bu_calloc(open_edges * 2, sizeof(int), "error edges");
-	    open_edges = bg_trimesh_unmatched_edges(num_edges, edge_list, bg_trimesh_edge_gather, &error_edges);
-
-	    all_edges = edges_from_half_edges(edge_list, num_edges);
-	    other_edges = edges_not_in_lists(*all_edges, &error_edges, 1);
-	    bg_free_trimesh_edges(all_edges);
-	    BU_FREE(all_edges, struct bg_trimesh_edges);
-
-	    struct bu_vls ee_name = BU_VLS_INIT_ZERO;
-	    bu_vls_sprintf(&ee_name, "%s_open_edges", gib->gb->dp->d_namep);
-
-	    draw_edges(gib->gb->gedp, bot, error_edges.count, error_edges.edges, color, bu_vls_cstr(&ee_name));
-	    struct bu_color red = BU_COLOR_INIT_ZERO;
-	    bu_color_from_str(&red, "255/0/0");
-	    draw_edges(gib->gb->gedp, bot, other_edges->count, other_edges->edges, &red, bu_vls_cstr(&ee_name));
-
-	    bu_vls_free(&ee_name);
-
-	    bg_free_trimesh_edges(&error_edges);
-	    bg_free_trimesh_edges(other_edges);
-	    BU_FREE(other_edges, struct bg_trimesh_edges);
-	}
-    } else {
-	/* fast path - exit on first error */
-	open_edges = bg_trimesh_unmatched_edges(num_edges, edge_list, bg_trimesh_edge_exit, NULL);
-    }
-
-    bu_free(edge_list, "edge list");
-
-    bu_vls_printf(gib->vls, open_edges ? "1" : "0");
-
-    return BRLCAD_OK;
+    return check_edges((struct _ged_bot_icheck *)bs, bg_trimesh_unmatched_edges, "open_edges");
 }
 
 
