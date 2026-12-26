@@ -2213,6 +2213,14 @@ convert_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	job.entity_id, 0, 0, std::string(), job.entity_type);
     PullbackWorkScope pullback_work(wrapper, job.remaining_work_milliseconds,
 	wrapper->ImportOptions().effective_stall_timeout_milliseconds);
+    /* Share validated strict-tolerance edge pullbacks across the unrepaired
+     * preflight, safe-repair, and curve-inference passes for this item. */
+    std::shared_ptr<STEPWrapper::StrictEdgePullbackCache> item_pullback_cache =
+	wrapper->CurrentStrictPullbackCache();
+    if (!item_pullback_cache)
+	item_pullback_cache.reset(new STEPWrapper::StrictEdgePullbackCache());
+    STEPWrapper::StrictPullbackCacheScope item_pullback_cache_scope(
+	wrapper, item_pullback_cache);
     /* Whole-item repair mutates reciprocal OpenNURBS topology in place.  An
      * interrupted candidate is therefore not necessarily safe to serialize,
      * even when the source-derived BREP immediately before repair was.  Keep

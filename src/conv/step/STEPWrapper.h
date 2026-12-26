@@ -121,6 +121,13 @@ typedef std::list<LIST_OF_REALS *> LIST_OF_LIST_OF_REALS;
 #define STEP_LOADED 1
 #define STEP_LOAD_ERROR 2
 
+struct pbc_data;
+class ON_Curve;
+class ON_Surface;
+namespace brlcad {
+    class PullbackContext;
+}
+
 class STEPWrapper
 {
 private:
@@ -225,6 +232,75 @@ public:
 	bool inference_required = false;
 	bool retry_blocked = false;
     };
+
+    /** Per-item cache of validated strict-tolerance edge pullbacks shared
+     * across unrepaired preflight, safe-repair, and curve-inference passes.
+     * Keyed on STEP topology IDs, surface/curve CRCs, and declared tolerance
+     * so any geometry change under safe repair misses cleanly. */
+    struct StrictEdgePullbackKey {
+	int face_step_id = 0;
+	int loop_step_id = 0;
+	int oriented_edge_step_id = 0;
+	bool orient_with_curve = true;
+	uint32_t surface_crc = 0;
+	uint32_t curve_crc = 0;
+	uint64_t tolerance_bits = 0;
+
+	bool operator<(const StrictEdgePullbackKey &other) const
+	{
+	    if (face_step_id != other.face_step_id)
+		return face_step_id < other.face_step_id;
+	    if (loop_step_id != other.loop_step_id)
+		return loop_step_id < other.loop_step_id;
+	    if (oriented_edge_step_id != other.oriented_edge_step_id)
+		return oriented_edge_step_id < other.oriented_edge_step_id;
+	    if (orient_with_curve != other.orient_with_curve)
+		return orient_with_curve < other.orient_with_curve;
+	    if (surface_crc != other.surface_crc)
+		return surface_crc < other.surface_crc;
+	    if (curve_crc != other.curve_crc)
+		return curve_crc < other.curve_crc;
+	    return tolerance_bits < other.tolerance_bits;
+	}
+    };
+
+    class StrictEdgePullbackCache {
+    public:
+	StrictEdgePullbackCache();
+	~StrictEdgePullbackCache();
+	StrictEdgePullbackCache(const StrictEdgePullbackCache &) = delete;
+	StrictEdgePullbackCache &operator=(const StrictEdgePullbackCache &) = delete;
+
+	bool Lookup(const StrictEdgePullbackKey &key,
+	    const ON_Surface *surface,
+	    const ON_Curve *curve,
+	    const std::shared_ptr<brlcad::PullbackContext> &context,
+	    struct pbc_data **out_data,
+	    ON_Curve **out_exact_curve) const;
+
+	void Store(const StrictEdgePullbackKey &key,
+	    const struct pbc_data &data,
+	    const ON_Curve *exact_curve);
+
+    private:
+	struct Impl;
+	std::unique_ptr<Impl> impl;
+    };
+
+    class StrictPullbackCacheScope {
+    public:
+	StrictPullbackCacheScope(const STEPWrapper *wrapper,
+	    const std::shared_ptr<StrictEdgePullbackCache> &cache);
+	~StrictPullbackCacheScope();
+	StrictPullbackCacheScope(const StrictPullbackCacheScope &) = delete;
+	StrictPullbackCacheScope &operator=(const StrictPullbackCacheScope &) = delete;
+
+    private:
+	const STEPWrapper *previous_wrapper;
+	std::shared_ptr<StrictEdgePullbackCache> previous_cache;
+    };
+
+    std::shared_ptr<StrictEdgePullbackCache> CurrentStrictPullbackCache() const;
 
     class CurveInferenceScope {
     public:

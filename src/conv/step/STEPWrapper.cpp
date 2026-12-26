@@ -68,6 +68,9 @@ thread_local std::shared_ptr<STEPWrapper::CurveInferenceTransaction>
     thread_inference_transaction;
 thread_local bool thread_curve_inference_enabled = false;
 thread_local bool thread_whole_item_curve_inference_enabled = false;
+thread_local const STEPWrapper *thread_pullback_cache_wrapper = NULL;
+thread_local std::shared_ptr<STEPWrapper::StrictEdgePullbackCache>
+    thread_pullback_cache;
 
 /* Metadata and relationship passes commonly visit many roots whose dependency
  * closures overlap almost completely.  Keep a modest group resident so each
@@ -215,6 +218,137 @@ STEPWrapper::RepairModeScope::~RepairModeScope()
     thread_import_options = previous_options;
     thread_options_active = previous_active;
     thread_options_speculative = previous_speculative;
+}
+
+
+struct STEPWrapper::StrictEdgePullbackCache::Impl {
+    struct Entry {
+	double tolerance = 0.0;
+	double flatness = 0.0;
+	bool order_reversed = false;
+	size_t projection_samples = 0;
+	size_t failed_seam_crossing_searches = 0;
+	double maximum_projection_distance = 0.0;
+	bool samples_source_validated = false;
+	double declared_tolerance = 0.0;
+	std::vector<ON_2dPointArray> segments;
+	std::unique_ptr<ON_Curve> exact_curve;
+    };
+
+    mutable std::mutex mutex;
+    std::map<StrictEdgePullbackKey, Entry> entries;
+};
+
+
+STEPWrapper::StrictEdgePullbackCache::StrictEdgePullbackCache()
+    : impl(new Impl())
+{
+}
+
+
+STEPWrapper::StrictEdgePullbackCache::~StrictEdgePullbackCache() = default;
+
+
+bool
+STEPWrapper::StrictEdgePullbackCache::Lookup(
+    const StrictEdgePullbackKey &key,
+    const ON_Surface *surface,
+    const ON_Curve *curve,
+    const std::shared_ptr<brlcad::PullbackContext> &context,
+    struct pbc_data **out_data,
+    ON_Curve **out_exact_curve) const
+{
+    if (!impl || !out_data)
+	return false;
+    std::lock_guard<std::mutex> guard(impl->mutex);
+    const std::map<StrictEdgePullbackKey, Impl::Entry>::const_iterator found =
+	impl->entries.find(key);
+    if (found == impl->entries.end())
+	return false;
+
+    const Impl::Entry &entry = found->second;
+    std::unique_ptr<PBCData> data(new PBCData());
+    data->tolerance = entry.tolerance;
+    data->flatness = entry.flatness;
+    data->curve = curve;
+    data->surf = surface;
+    data->surftree = NULL;
+    data->edge = NULL;
+    data->order_reversed = entry.order_reversed;
+    data->context = context;
+    data->projection_samples = entry.projection_samples;
+    data->failed_seam_crossing_searches = entry.failed_seam_crossing_searches;
+    data->maximum_projection_distance = entry.maximum_projection_distance;
+    data->samples_source_validated = entry.samples_source_validated;
+    data->declared_tolerance = entry.declared_tolerance;
+    data->segments = new std::list<ON_2dPointArray *>();
+    for (size_t i = 0; i < entry.segments.size(); ++i)
+	data->segments->push_back(new ON_2dPointArray(entry.segments[i]));
+
+    if (out_exact_curve) {
+	*out_exact_curve = entry.exact_curve ?
+	    entry.exact_curve->DuplicateCurve() : NULL;
+    }
+    *out_data = data.release();
+    return true;
+}
+
+
+void
+STEPWrapper::StrictEdgePullbackCache::Store(
+    const StrictEdgePullbackKey &key,
+    const struct pbc_data &data,
+    const ON_Curve *exact_curve)
+{
+    if (!impl || !data.segments || data.segments->empty())
+	return;
+    Impl::Entry entry;
+    entry.tolerance = data.tolerance;
+    entry.flatness = data.flatness;
+    entry.order_reversed = data.order_reversed;
+    entry.projection_samples = data.projection_samples;
+    entry.failed_seam_crossing_searches = data.failed_seam_crossing_searches;
+    entry.maximum_projection_distance = data.maximum_projection_distance;
+    entry.samples_source_validated = data.samples_source_validated;
+    entry.declared_tolerance = data.declared_tolerance;
+    entry.segments.reserve(data.segments->size());
+    for (std::list<ON_2dPointArray *>::const_iterator it = data.segments->begin();
+	    it != data.segments->end(); ++it) {
+	if (!*it)
+	    return;
+	entry.segments.push_back(**it);
+    }
+    if (exact_curve)
+	entry.exact_curve.reset(exact_curve->DuplicateCurve());
+
+    std::lock_guard<std::mutex> guard(impl->mutex);
+    impl->entries.emplace(key, std::move(entry));
+}
+
+
+STEPWrapper::StrictPullbackCacheScope::StrictPullbackCacheScope(
+    const STEPWrapper *wrapper,
+    const std::shared_ptr<StrictEdgePullbackCache> &cache)
+    : previous_wrapper(thread_pullback_cache_wrapper),
+      previous_cache(thread_pullback_cache)
+{
+    thread_pullback_cache_wrapper = wrapper;
+    thread_pullback_cache = cache;
+}
+
+
+STEPWrapper::StrictPullbackCacheScope::~StrictPullbackCacheScope()
+{
+    thread_pullback_cache_wrapper = previous_wrapper;
+    thread_pullback_cache = previous_cache;
+}
+
+
+std::shared_ptr<STEPWrapper::StrictEdgePullbackCache>
+STEPWrapper::CurrentStrictPullbackCache() const
+{
+    return thread_pullback_cache_wrapper == this ?
+	thread_pullback_cache : std::shared_ptr<StrictEdgePullbackCache>();
 }
 
 
@@ -846,13 +980,18 @@ STEPWrapper::ParallelForGeometry(size_t count,
     const bool whole_item_curve_inference_enabled =
 	thread_inference_wrapper == this &&
 	thread_whole_item_curve_inference_enabled;
+    const std::shared_ptr<StrictEdgePullbackCache> strict_pullback_cache =
+	thread_pullback_cache_wrapper == this ? thread_pullback_cache :
+	std::shared_ptr<StrictEdgePullbackCache>();
     const std::function<void(size_t)> helper_task = [this, task, work_budget,
 	length, planeangle, solidangle, tolerance, representation_tolerance,
 	repair, stall_timeout, speculative, inference_transaction, curve_inference_enabled,
-	whole_item_curve_inference_enabled](size_t index) {
+	whole_item_curve_inference_enabled, strict_pullback_cache](size_t index) {
 	RepairModeScope repair_scope(this, repair, speculative);
 	CurveInferenceScope inference_scope(this, inference_transaction,
 	    curve_inference_enabled, whole_item_curve_inference_enabled);
+	StrictPullbackCacheScope pullback_cache_scope(this,
+	    strict_pullback_cache);
 	LocalUnits::length = length;
 	LocalUnits::planeangle = planeangle;
 	LocalUnits::solidangle = solidangle;

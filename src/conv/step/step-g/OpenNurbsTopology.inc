@@ -2765,6 +2765,23 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	 * source mismatch in the bounded retry below after branch identity is
 	 * known. */
 	const double planar_tolerance_limit = LocalUnits::tolerance;
+	const std::shared_ptr<STEPWrapper::StrictEdgePullbackCache> strict_cache =
+	    step ? step->CurrentStrictPullbackCache() :
+	    std::shared_ptr<STEPWrapper::StrictEdgePullbackCache>();
+	STEPWrapper::StrictEdgePullbackKey strict_cache_key;
+	bool strict_cache_hit = false;
+	if (strict_cache) {
+	    strict_cache_key.face_step_id = face ? face->m_face_user.i : 0;
+	    strict_cache_key.loop_step_id = id;
+	    strict_cache_key.oriented_edge_step_id = result.oriented_edge->STEPid();
+	    strict_cache_key.orient_with_curve = result.orient_with_curve;
+	    strict_cache_key.surface_crc = surface->DataCRC(0);
+	    strict_cache_key.curve_crc = curve->DataCRC(0);
+	    const double tol_val = LocalUnits::tolerance;
+	    static_assert(sizeof(strict_cache_key.tolerance_bits) == sizeof(tol_val),
+		"double must be 64 bits");
+	    memcpy(&strict_cache_key.tolerance_bits, &tol_val, sizeof(tol_val));
+	}
 	if (reuse_authored_pcurves) {
 	    const auto started = std::chrono::steady_clock::now();
 	    edge_data = authored_spline_pcurve(*result.oriented_edge, *face, curve,
@@ -2775,6 +2792,13 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 		    result.edge->m_edge_user.i, "EDGE_CURVE", static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(
 			    std::chrono::steady_clock::now() - started).count()));
+	}
+	if (!edge_data && strict_cache &&
+		strict_cache->Lookup(strict_cache_key, surface, curve,
+		    result.pullback_context, &edge_data, &result.exact_curve)) {
+	    strict_cache_hit = true;
+	    result.data = edge_data;
+	    return;
 	}
 	if (!edge_data)
 	    edge_data = exact_planar_pullback(surface, curve, LocalUnits::tolerance,
@@ -3426,6 +3450,16 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 		    edge_data = NULL;
 		}
 	    }
+	}
+	if (strict_cache && !strict_cache_hit && edge_data && step &&
+		step->ImportOptions().repair == brlcad::step::RepairMode::None &&
+		!edge_data->tolerance_adjusted &&
+		edge_data->rejected_projection_samples == 0 &&
+		edge_data->failed_projection_samples == 0 &&
+		edge_data->segments && !edge_data->segments->empty() &&
+		!result.inferred_pcurve && !result.authored_pcurve &&
+		!result.diagnostic_recorded) {
+	    strict_cache->Store(strict_cache_key, *edge_data, result.exact_curve);
 	}
 	result.data = edge_data;
     };
