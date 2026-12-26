@@ -94,15 +94,23 @@ soup_has_sharp_features(const int *sfaces, size_t sfcnt,
 }
 
 static bool
-mdc_try_soup_mesh(struct rt_bot_internal **output, const int *sfaces,
-	size_t sfcnt, const point_t *spnts, size_t spcnt,
+mdc_try_soup_mesh(struct rt_bot_internal **output, const char *object,
+	const int *sfaces, size_t sfcnt, const point_t *spnts, size_t spcnt,
 	const struct analyze_mdc_params &base_params)
 {
-    if (!output || !sfaces || !spnts || sfcnt == 0 || spcnt == 0 || sfcnt > 25000)
+    const char *label = object ? object : "(unknown)";
+    if (!output || !sfaces || !spnts || sfcnt == 0 || spcnt == 0)
 	return false;
+    if (sfcnt > 25000) {
+	bu_log("MDC_MESH: %s skipped (soup faces=%zu > 25000)\n", label, sfcnt);
+	return false;
+    }
 
-    if (!soup_has_sharp_features(sfaces, sfcnt, spnts, spcnt))
+    if (!soup_has_sharp_features(sfaces, sfcnt, spnts, spcnt)) {
+	bu_log("MDC_MESH: %s skipped (no shared-edge sharp features in %zu faces)\n",
+		label, sfcnt);
 	return false;
+    }
 
     point_t smin = VINIT_ZERO;
     point_t smax = VINIT_ZERO;
@@ -128,6 +136,8 @@ mdc_try_soup_mesh(struct rt_bot_internal **output, const int *sfaces,
 	    &mverts, &mnverts, sfaces, sfcnt, spnts, spcnt, &mparams);
 
     if (status != ANALYZE_MDC_OK || !mfaces || !mverts || !mnfaces || !mnverts) {
+	bu_log("MDC_MESH: %s analyze_mdc_mesh failed (status=%d, faces=%zu)\n",
+		label, static_cast<int>(status), mnfaces);
 	if (mfaces) bu_free(mfaces, "mdc_soup_mesh mfaces");
 	if (mverts) bu_free(mverts, "mdc_soup_mesh mverts");
 	return false;
@@ -146,8 +156,11 @@ mdc_try_soup_mesh(struct rt_bot_internal **output, const int *sfaces,
 	bdelta = std::max(bdelta, std::fabs(rmax[k] - smax[k]));
     }
     const double res_area = bg_trimesh_area(mfaces, mnfaces, mverts, mnverts);
+    const double area_ratio = (soup_area > SMALL_FASTF) ? (res_area / soup_area) : 1.0;
     if ((diag > SMALL_FASTF && bdelta > diag * 0.05) ||
 	    (soup_area > SMALL_FASTF && res_area < soup_area * 0.5)) {
+	bu_log("MDC_MESH: %s rejected geometry check (bdelta=%.4gmm, diag=%.4gmm, area_ratio=%.2f)\n",
+		label, bdelta, diag, area_ratio);
 	bu_free(mfaces, "mdc_soup_mesh mfaces");
 	bu_free(mverts, "mdc_soup_mesh mverts");
 	return false;
@@ -179,6 +192,8 @@ mdc_try_soup_mesh(struct rt_bot_internal **output, const int *sfaces,
 		max_dev = std::max(max_dev, best_d);
 	}
 	if (max_dev > diag * 0.02) {
+	    bu_log("MDC_MESH: %s rejected surface deviation (max_dev=%.4gmm > %.4gmm)\n",
+		    label, max_dev, diag * 0.02);
 	    bu_free(mfaces, "mdc_soup_mesh mfaces");
 	    bu_free(mverts, "mdc_soup_mesh mverts");
 	    return false;
@@ -211,7 +226,7 @@ mdc_try_mesh_fast(struct rt_bot_internal **output, struct db_i *dbip,
 {
     if (fallback_soup && fallback_soup->faces && fallback_soup->vertices &&
 	    fallback_soup->num_faces > 0 && fallback_soup->num_vertices > 0) {
-	return mdc_try_soup_mesh(output, fallback_soup->faces,
+	return mdc_try_soup_mesh(output, object, fallback_soup->faces,
 		fallback_soup->num_faces,
 		reinterpret_cast<const point_t *>(fallback_soup->vertices),
 		fallback_soup->num_vertices, base_params);
@@ -259,8 +274,13 @@ mdc_try_mesh_fast(struct rt_bot_internal **output, struct db_i *dbip,
 	bool ok = false;
 	if (cdt_ret == BREP_CDT_FAST_OK && report.failed_faces == 0 &&
 		sfaces && spnts && sfcnt > 0 && spcnt > 0) {
-	    ok = mdc_try_soup_mesh(output, sfaces, static_cast<size_t>(sfcnt),
-		    spnts, static_cast<size_t>(spcnt), base_params);
+	    ok = mdc_try_soup_mesh(output, object, sfaces,
+		    static_cast<size_t>(sfcnt), spnts,
+		    static_cast<size_t>(spcnt), base_params);
+	} else {
+	    bu_log("MDC_MESH: %s skipped (fast CDT ret=%d, faces=%d, failed_faces=%d)\n",
+		    object ? object : "(unknown)", cdt_ret, sfcnt,
+		    report.failed_faces);
 	}
 	if (sfaces) bu_free(sfaces, "mdc_brep_mesh sfaces");
 	if (spnts) bu_free(spnts, "mdc_brep_mesh spnts");
@@ -275,7 +295,7 @@ mdc_try_mesh_fast(struct rt_bot_internal **output, struct db_i *dbip,
 		bot->mode != RT_BOT_PLATE_NOCOS &&
 		bot->faces && bot->vertices &&
 		bot->num_faces > 0 && bot->num_vertices > 0) {
-	    ok = mdc_try_soup_mesh(output, bot->faces, bot->num_faces,
+	    ok = mdc_try_soup_mesh(output, object, bot->faces, bot->num_faces,
 		    reinterpret_cast<const point_t *>(bot->vertices),
 		    bot->num_vertices, base_params);
 	}
@@ -288,7 +308,8 @@ mdc_try_mesh_fast(struct rt_bot_internal **output, struct db_i *dbip,
 	bool ok = false;
 	if (_nmg_tessellate_raw(&raw_bot, &intern, settings) == BRLCAD_OK &&
 		raw_bot && raw_bot->num_faces > 0 && raw_bot->num_vertices > 0) {
-	    ok = mdc_try_soup_mesh(output, raw_bot->faces, raw_bot->num_faces,
+	    ok = mdc_try_soup_mesh(output, object, raw_bot->faces,
+		    raw_bot->num_faces,
 		    reinterpret_cast<const point_t *>(raw_bot->vertices),
 		    raw_bot->num_vertices, base_params);
 	}

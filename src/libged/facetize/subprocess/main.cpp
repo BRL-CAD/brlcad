@@ -809,6 +809,15 @@ vdb_reconstruct_soup(struct rt_bot_internal **obot,
 
     struct rt_bot_internal *repaired = NULL;
     double active_voxel_size = 0.0;
+    bool have_prev_low_area = false;
+    double prev_low_area_voxel = 0.0;
+    double prev_low_area_ratio = 0.0;
+    static const double CONVERGED_MIN_AREA_RATIO = 0.15;
+    static const double CONVERGED_AREA_DELTA = 0.10;
+    static const double CONVERGED_NEAR_THRESHOLD_FRAC = 0.90;
+    static const double CONVERGED_VOXEL_STEP = 0.65;
+    static const double CONVERGED_MAX_DEV_FRAC = 0.05;
+    static const double CONVERGED_RMS_DEV_FRAC = 0.015;
     for (size_t attempt = 0; attempt < candidate_voxels.size(); attempt++) {
 	if (attempt > 0 && limit_us > 0 && (bu_gettime() - start_us) >= limit_us) {
 	    bu_log("VDB: time limit reached before finer voxel retry for %s\n",
@@ -828,19 +837,50 @@ vdb_reconstruct_soup(struct rt_bot_internal **obot,
 	    if (bot_is_manifold(cand)) {
 		/* In auto mode, reject coarse voxelizations that collapse thin
 		 * features into a tiny stub; retry at a finer voxel size or reject
-		 * rather than emitting a severely truncated approximation. */
+		 * rather than emitting a severely truncated approximation.
+		 * However, solids with internal/overlapping faces or fine helical
+		 * threads have an intrinsic outer-hull area ratio below 0.5: when
+		 * the bounding box is preserved, area_ratio converges across a
+		 * significant voxel refinement, and surface deviation stays tight,
+		 * the reconstruction has not collapsed and is safe to accept. */
 		if (vopts.voxel_size <= 0.0) {
 		    double c_bbox_delta = 0.0;
 		    double c_area_ratio = 0.0;
 		    if (!bot_geometry_preserved(cand, smin, smax, diag, soup_area,
 			    vopts.max_bbox_delta, vopts.min_area_ratio,
 			    &c_bbox_delta, &c_area_ratio)) {
-			bu_log("VDB: %s voxel=%.4gmm collapsed geometry (bbox_delta=%.4gmm, area_ratio=%.2f)%s\n",
-			    name ? name : "(unknown)", candidate_voxels[attempt],
-			    c_bbox_delta, c_area_ratio,
-			    (attempt + 1 < candidate_voxels.size()) ? "; retrying finer" : "; rejecting");
-			_tess_facetize_free_bot(cand);
-			continue;
+			const bool bbox_ok = (c_bbox_delta <= diag * vopts.max_bbox_delta);
+			bool converged_accept = false;
+			if (bbox_ok && c_area_ratio >= CONVERGED_MIN_AREA_RATIO) {
+			    const bool refined_step = have_prev_low_area &&
+				candidate_voxels[attempt] <= prev_low_area_voxel * CONVERGED_VOXEL_STEP;
+			    const bool area_converged = refined_step &&
+				(std::fabs(c_area_ratio - prev_low_area_ratio) <= CONVERGED_AREA_DELTA ||
+				 c_area_ratio >= vopts.min_area_ratio * CONVERGED_NEAR_THRESHOLD_FRAC);
+			    if (area_converged) {
+				const MeshQualityMetrics m = compute_mesh_quality_metrics(
+				    soup, cand, candidate_voxels[attempt], diag);
+				if (m.max_dev <= diag * CONVERGED_MAX_DEV_FRAC &&
+					m.rms_dev <= diag * CONVERGED_RMS_DEV_FRAC) {
+				    bu_log("VDB: %s voxel=%.4gmm converged with low area_ratio=%.2f (prev=%.2f, bbox_delta=%.4gmm, max_dev=%.4gmm, rms_dev=%.4gmm); accepting\n",
+					name ? name : "(unknown)", candidate_voxels[attempt],
+					c_area_ratio, prev_low_area_ratio,
+					c_bbox_delta, m.max_dev, m.rms_dev);
+				    converged_accept = true;
+				}
+			    }
+			    have_prev_low_area = true;
+			    prev_low_area_voxel = candidate_voxels[attempt];
+			    prev_low_area_ratio = c_area_ratio;
+			}
+			if (!converged_accept) {
+			    bu_log("VDB: %s voxel=%.4gmm collapsed geometry (bbox_delta=%.4gmm, area_ratio=%.2f)%s\n",
+				name ? name : "(unknown)", candidate_voxels[attempt],
+				c_bbox_delta, c_area_ratio,
+				(attempt + 1 < candidate_voxels.size()) ? "; retrying finer" : "; rejecting");
+			    _tess_facetize_free_bot(cand);
+			    continue;
+			}
 		    }
 		}
 		repaired = cand;
