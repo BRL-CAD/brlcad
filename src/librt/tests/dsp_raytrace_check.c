@@ -619,6 +619,18 @@ run_prepped_ray_checks(const struct dsp_case *tc, struct rt_i *rtip)
 	VSET(d, 1.0, 0.0, 0.0);
 	failures += check_direct_ray("explicit B-C top-to-side shot", stp, rtip,
 		o, d, 1, 0.5 + 15.0 / 68.0, 1.5, 1);
+
+	/* Both planes meet at height 359 on the diagonal. Just beyond
+	 * it the upper triangle rises by 79 per x. The extrapolated
+	 * lower plane rises by 68 and would stop an ascending ray early. */
+	const double offset = 0.25 * rtip->rti_tol.dist;
+	VSET(o, 3.5 + offset, 3.5, -1.0);
+	VSET(d, 0.0, 0.0, 1.0);
+	failures += check_direct_ray("just above B-C diagonal", stp, rtip,
+		o, d, 1, 1.0, 360.0 + 79.0 * offset, 0);
+	o[X] = 3.5 - offset;
+	failures += check_direct_ray("just below B-C diagonal", stp, rtip,
+		o, d, 1, 1.0, 360.0 - 68.0 * offset, 0);
     }
 
     return failures;
@@ -999,9 +1011,43 @@ test_synthetic(void)
 }
 
 
-/* ------------------------------------------------------------------ */
-/* main                                                                 */
-/* ------------------------------------------------------------------ */
+/* A rotated elevation map with a planetary offset.  A translation
+ * pivot can move the far corner by several model tolerances.  Include
+ * a homogeneous scale so the inverse offset also has to account for it.
+ */
+static int
+check_grid_transform(void)
+{
+    const double cell = 25.0e6, elevation = 1.0e5;
+    const double offset = 6.371e9;
+    const double tilt = sin(M_PI);
+    const mat_t sample_to_model = {
+	-tilt * cell, 0, -elevation, -3.0e6,
+	-cell, 0, tilt * elevation, offset,
+	0, cell, 0, -offset,
+	0, 0, 0, 2.0
+    };
+    const point_t corner = {511, 511, UINT16_MAX};
+    point_t model, sample, recovered;
+    struct rt_dsp_internal dsp = {0};
+    struct rt_db_internal ip = RT_DB_INTERNAL_INIT_ZERO;
+    dsp.magic = RT_DSP_INTERNAL_MAGIC;
+    MAT_COPY(dsp.dsp_stom, sample_to_model);
+    ip.idb_ptr = &dsp;
+    if (OBJ[ID_DSP].ft_mat(&ip, bn_mat_identity, &ip) != BRLCAD_OK) {
+	printf("  FAIL: could not transform translated grid\n");
+	return 1;
+    }
+    MAT4X3PNT(model, sample_to_model, corner);
+    MAT4X3PNT(sample, dsp.dsp_mtos, model);
+    MAT4X3PNT(recovered, dsp.dsp_stom, sample);
+    if (!(DIST_PNT_PNT(model, recovered) <= BN_TOL_DIST)) {
+	printf("  FAIL: translated grid corner moved %.12g mm\n",
+		DIST_PNT_PNT(model, recovered));
+	return 1;
+    }
+    return 0;
+}
 
 int
 main(int argc, char *argv[])
@@ -1010,6 +1056,7 @@ main(int argc, char *argv[])
 
     int failures = 0;
 
+    failures += check_grid_transform();
     failures += test_synthetic();
 
     if (argc == 3) {

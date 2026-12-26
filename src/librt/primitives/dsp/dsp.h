@@ -50,6 +50,9 @@ rt_dsp_cell_cut(const struct rt_dsp_internal *dsp, size_t cx, size_t cy, size_t 
 extern struct rt_dsp_internal *
 rt_dsp_internal_from_ip(const struct rt_db_internal *ip);
 
+extern void
+rt_dsp_update_mtos(struct rt_dsp_internal *dsp);
+
 __END_DECLS
 
 #endif /* LIBRT_PRIMITIVES_DSP_DSP_H */
