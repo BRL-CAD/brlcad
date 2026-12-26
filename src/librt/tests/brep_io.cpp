@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -96,6 +97,45 @@ expect_import_failure(const struct bu_external *external)
 	return BRLCAD_ERROR;
     }
     return BRLCAD_OK;
+}
+
+
+// A database primitive owns the first B-Rep, even in a 3dm containing
+// multiple objects. It must outlive the model and the input archive.
+static int
+test_geometry_ownership()
+{
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    const double radius = 10.0;
+    {
+	ONX_Model model;
+	for (double r : {radius, 2 * radius}) {
+	    std::unique_ptr<ON_Brep> sphere(ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, r)));
+	    if (!sphere || model.AddModelGeometryComponent(sphere.get(), nullptr).IsEmpty())
+		return BRLCAD_ERROR;
+	}
+	ON_Write3dmBufferArchive archive(0, 0, 0, 0);
+	ON_TextLog log(stderr);
+	if (!model.Write(archive, 7, &log))
+	    return BRLCAD_ERROR;
+	const auto *bytes = static_cast<const uint8_t *>(archive.Buffer());
+	std::vector<uint8_t> copy(bytes, bytes + archive.SizeOfArchive());
+	struct bu_external external = BU_EXTERNAL_INIT_ZERO;
+	external.ext_buf = copy.data();
+	external.ext_nbytes = copy.size();
+	if (OBJ[ID_BREP].ft_import5(&intern, &external, nullptr, nullptr) < 0)
+	    return BRLCAD_ERROR;
+	std::fill(copy.begin(), copy.end(), 0);
+    }
+    const auto *bi = static_cast<const struct rt_brep_internal *>(intern.idb_ptr);
+    const bool valid = bi && bi->brep && bi->brep->IsValid() &&
+	bi->brep->IsSolid() &&
+	NEAR_EQUAL(bi->brep->BoundingBox().m_max.x, radius, ON_ZERO_TOLERANCE);
+    rt_db_free_internal(&intern);
+    if (!valid)
+	bu_log("Failed to retain the first B-Rep after releasing the archive.\n");
+    return valid ? BRLCAD_OK : BRLCAD_ERROR;
 }
 
 
@@ -315,6 +355,8 @@ main(int argc, char **argv)
     if (test_face_cache() != BRLCAD_OK)
 	ret = BRLCAD_ERROR;
     if (import_brep_archive(&external, true) != BRLCAD_OK)
+	ret = BRLCAD_ERROR;
+    if (test_geometry_ownership() != BRLCAD_OK)
 	ret = BRLCAD_ERROR;
     if (test_adjust(&external) != BRLCAD_OK)
 	ret = BRLCAD_ERROR;
