@@ -240,6 +240,10 @@ jobs:
       - name: Build Directory setup
         run: cmake -E make_directory ./build_winninja
 
+      - name: Describe OpenSSL redistribution
+        shell: pwsh
+        run: python brlcad/.github/scripts/openssl-redistribution.py "$env:ProgramFiles/OpenSSL" "$env:RUNNER_TEMP/openssl-redistribution.json"
+
       - name: Configure
         shell: powershell
         run: |
@@ -248,7 +252,7 @@ jobs:
             throw 'The runner OpenSSL development headers are missing'
           }
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $openssl 'bin')
-          cmake -S brlcad -B build_winninja -G Ninja -DCMAKE_C_COMPILER="cl.exe" -DCMAKE_CXX_COMPILER="cl.exe" -DBRLCAD_EXT_DIR=${{ runner.temp }}\bext_output -DCMAKE_BUILD_TYPE=Release -DBRLCAD_ENABLE_QT=ON "-DOPENSSL_ROOT_DIR=$openssl" -DCMAKE_REQUIRE_FIND_PACKAGE_OpenSSL=ON
+          cmake -S brlcad -B build_winninja -G Ninja -DCMAKE_C_COMPILER="cl.exe" -DCMAKE_CXX_COMPILER="cl.exe" -DBRLCAD_EXT_DIR=${{ runner.temp }}\bext_output -DCMAKE_BUILD_TYPE=Release -DBRLCAD_ENABLE_QT=ON "-DOPENSSL_ROOT_DIR=$openssl" -DCMAKE_REQUIRE_FIND_PACKAGE_OpenSSL=ON "-DBRLCAD_RUNTIME_REDISTRIBUTION_MANIFESTS=$env:RUNNER_TEMP/openssl-redistribution.json"
 
       - name: Build
         id: build_parallel
@@ -327,10 +331,14 @@ jobs:
           set LIB
           set LIBPATH
 
+      - name: Describe OpenSSL redistribution
+        shell: pwsh
+        run: python brlcad/.github/scripts/openssl-redistribution.py "$env:ProgramFiles/OpenSSL" "$env:RUNNER_TEMP/openssl-redistribution.json"
+
       - name: Configure
         shell: cmd
         run: |
-          cmake -S brlcad -B build_winstd -DBRLCAD_EXT_PARALLEL=1 -DBRLCAD_BUNDLED_LIBS=Bundled -DCMAKE_BUILD_TYPE=Release -DBRLCAD_EXT_DIR=%RUNNER_TEMP%\bext_output -DBRLCAD_ENABLE_QT=ON -DBRLCAD_CONFIG_PROBE_DIAGNOSTICS=ON -DBRLCAD_PROBE_SNAPSHOT_FILE=%GITHUB_WORKSPACE%\build_winstd\parallel-probes.txt
+          cmake -S brlcad -B build_winstd -DBRLCAD_EXT_PARALLEL=1 -DBRLCAD_BUNDLED_LIBS=Bundled -DCMAKE_BUILD_TYPE=Release -DBRLCAD_EXT_DIR=%RUNNER_TEMP%\bext_output -DBRLCAD_ENABLE_QT=ON -DBRLCAD_CONFIG_PROBE_DIAGNOSTICS=ON -DBRLCAD_PROBE_SNAPSHOT_FILE=%GITHUB_WORKSPACE%\build_winstd\parallel-probes.txt "-DBRLCAD_RUNTIME_REDISTRIBUTION_MANIFESTS=%RUNNER_TEMP%/openssl-redistribution.json"
 
       - name: Configure probe diagnostics
         if: always()

@@ -1186,6 +1186,9 @@ function(brlcad_bext_process)
     message("Using bext install exclusion manifest: ${BEXT_INSTALL_EXCLUDE_MANIFEST_PATH}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BEXT_INSTALL_EXCLUDE_MANIFEST_PATH}")
   endif()
+  # Qt builds its PostgreSQL driver when the build machine has PostgreSQL, but
+  # bext does not supply the libpq.dll it needs.  BRL-CAD does not use Qt SQL.
+  list(APPEND BEXT_INSTALL_EXCLUDED_FILES "plugins/sqldrivers/qsqlpsql.dll")
   set(BEXT_COMPONENT_MANIFEST_PATH "${BRLCAD_EXT_DIR}/bext-component-manifest.json")
   if(EXISTS "${BEXT_COMPONENT_MANIFEST_PATH}")
     brlcad_load_bext_component_manifest(

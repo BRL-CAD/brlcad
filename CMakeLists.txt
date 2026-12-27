@@ -3861,6 +3861,7 @@ include(BRLCAD_CPack)
 # a "." character are "hidden" and may not be present, so check for them first.
 set(hidden_files
   .github/actions/prepare-bext/action.yml
+  .github/scripts/openssl-redistribution.py
   .github/scripts/pgo-build.py
   .github/scripts/build-with-diagnostics.py
   .github/workflows/distcheck.yml
