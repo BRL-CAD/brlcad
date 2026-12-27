@@ -280,7 +280,7 @@ check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
     solid.st_id = ID_BREP;
     solid.st_meth = ip.idb_meth;
 
-    // BRP6 precedes the face count with the payload tag and tree depth.
+    // BRP7 precedes the face count with the payload tag and tree depth.
     constexpr size_t count_offset = 2 * SIZEOF_NETWORK_LONG;
     bool ok = true;
     if (!load) {
@@ -297,13 +297,38 @@ check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
 	}
     }
     if (load) {
-	// A mismatched face count must fail before taking ownership of the
-	// geometry or consuming the buffer needed for the valid retry.
-	cache->ext_buf[count_offset] ^= 1u;
-	ok = ip.idb_meth->ft_prep_serialize(&solid, &ip, cache, version) != 0 &&
-	    !solid.st_specific && bi.brep && cache->ext_buf;
-	if (ok)
-	    cache->ext_buf[count_offset] ^= 1u;
+	// Each failure must leave the geometry and buffer available for
+	// a valid retry. Exercise the count and the first edge observation.
+	const auto rejected = [&]() {
+	    return ip.idb_meth->ft_prep_serialize(&solid, &ip, cache, version) != 0 &&
+		!solid.st_specific && bi.brep && cache->ext_buf;
+	};
+	constexpr size_t samples_offset = 5 * SIZEOF_NETWORK_LONG;
+	for (size_t offset : {count_offset, samples_offset}) {
+	    if (!ok || offset >= cache->ext_nbytes) {
+		ok = false;
+		break;
+	    }
+	    cache->ext_buf[offset] ^= 1u;
+	    ok = rejected();
+	    if (ok)
+		cache->ext_buf[offset] ^= 1u;
+	}
+	if (ok) {
+	    const size_t length = cache->ext_nbytes;
+	    cache->ext_nbytes = samples_offset;
+	    ok = rejected();
+	    if (ok)
+		cache->ext_nbytes = length;
+	}
+	if (ok) {
+	    // Same topology, different geometry must invalidate the samples.
+	    ok = bi.brep->Translate(ON_3dVector::XAxis) && rejected();
+	    if (ok) {
+		delete bi.brep;
+		bi.brep = new ON_Brep(boxes);
+	    }
+	}
     }
     if (ok)
 	ok = !ip.idb_meth->ft_prep_serialize(&solid, &ip, cache, version);

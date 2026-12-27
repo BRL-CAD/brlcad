@@ -6,7 +6,7 @@
 # modify it under the terms of the GNU Lesser General Public License
 # version 2.1 as published by the Free Software Foundation.
 
-"""Replay a Boolean survey's disputed-rays CSV against its frozen native .g."""
+"""Replay reference intervals against the corresponding native .g file."""
 
 import argparse
 import collections
@@ -101,13 +101,18 @@ def replay(args, region, rows):
     primary = "selective" if args.compare_solvers else "current"
     for index, actual in enumerate(shots[primary]):
         row = rows[index // 2]
-        expected = list(map(float, row["csg_mm"].split()))
+        # Boolean surveys use csg_mm. A depth comparison of native BREP
+        # parts has no implicit CSG oracle.
+        reference = row.get("expected_mm", row.get("csg_mm"))
+        if reference is None:
+            raise ValueError(f"Missing reference for ray {row['ray']}")
+        expected = list(map(float, reference.split()))
         if len(expected) % 2 or not all(map(math.isfinite, expected)):
-            raise ValueError(f"Invalid CSG partitions for ray {row['ray']}")
+            raise ValueError(f"Invalid reference partitions for ray {row['ray']}")
         status = compare(expected, actual, args.tolerance)
         direction = "reverse" if index % 2 else "forward"
         result = dict(component=region, ray=row["ray"], comparison=row["comparison"],
-                      direction=direction, status=status, expected_mm=row["csg_mm"],
+                      direction=direction, status=status, expected_mm=reference,
                       actual_mm=" ".join(map(str, actual)))
         if args.compare_solvers:
             fast = shots["fast"][index]
@@ -130,7 +135,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", help="rt_brep_ray test executable")
     parser.add_argument("database")
-    parser.add_argument("survey", help="matching disputed-rays.csv")
+    parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
     parser.add_argument("--compare-solvers", action="store_true",
                         help="replay fast, default and selective in isolation, "

@@ -280,6 +280,11 @@ struct rt_i_internal {
     struct brep_deferred_cache *brep_cache;
 };
 
+struct brep_instance_pool *_rt_brep_instance_pool_create(void);
+void _rt_brep_instance_pool_destroy(struct brep_instance_pool *pool);
+int _rt_gettree_defer_brep(const struct db_tree_state *tsp, void *client_data);
+int _rt_brep_try_instance(struct brep_instance_pool *pool, struct soltab *stp,
+	const mat_t transform);
 struct brep_deferred_cache *_rt_brep_deferred_cache_create(void);
 void _rt_brep_deferred_cache_destroy(struct brep_deferred_cache *cache);
 
@@ -2039,7 +2044,7 @@ RT_EXPORT extern int _rt_brep_coefficient_test(
 RT_EXPORT extern int _rt_brep_restrict_test(
     const fastf_t *input, int u_order, int v_order, fastf_t input_error,
     const fastf_t minimum[2], const fastf_t maximum[2], fastf_t *output,
-    fastf_t *output_error);
+    fastf_t *output_error, fastf_t *uniform_error);
 RT_EXPORT extern int _rt_brep_interval_restrict_test(
     const fastf_t *input, const fastf_t *input_error, int u_order,
     int v_order, const fastf_t minimum[2], const fastf_t maximum[2],

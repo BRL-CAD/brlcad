@@ -43,6 +43,7 @@
 #include <functional>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stack>
 #include <cmath>
 #include <cstring>
@@ -55,6 +56,7 @@
 
 #include "assert.h"
 
+#include "bnetwork.h"
 #include "vmath.h"
 
 #include "bu/cv.h"
@@ -63,6 +65,7 @@
 #include "bu/datetime.h"
 #include "bu/parallel.h"
 #include "brep.h"
+#include "bg/plane.h"
 #include "bn/mat.h"
 #include "bn/dvec.h"
 
@@ -502,6 +505,8 @@ static void
 brep_specific_delete(struct brep_specific* bs)
 {
     if (bs != NULL) {
+	if (bs->local_users.load() && bs->local_users.fetch_sub(1) > 1)
+	    return;
 	if (bs->cache) {
 	    std::lock_guard<std::mutex> lock(bs->cache->mutex);
 	    if (bs->entry)
@@ -2495,6 +2500,36 @@ struct brep_correspondence_samples {
 	return domain.ParameterAt((double)sample / intervals);
     }
 
+    // Keep the native distance for improvements and near ties. Use
+    // squared distances only to discard clearly worse grid samples.
+    bool closest(const ON_3dPoint &point, const ON_Interval &domain,
+	double &best, double &t) const
+    {
+	constexpr double guard = 1.0 + 32.0 * DBL_EPSILON;
+	const auto bound = [](double distance) {
+	    return distance < std::sqrt(DBL_MAX / guard) ? distance * distance * guard : DBL_MAX;
+	};
+	double limit = bound(best);
+	for (int i = 0; i <= intervals && best > 0.0; ++i) {
+	    const auto &p = points[i];
+	    const double dx = p.x - point.x;
+	    const double dy = p.y - point.y;
+	    const double dz = p.z - point.z;
+	    const double squared = dx * dx + dy * dy + dz * dz;
+	    if (squared > limit && std::isfinite(squared))
+		continue;
+	    const double distance = p.DistanceTo(point);
+	    if (!std::isfinite(distance))
+		return false;
+	    if (distance < best) {
+		best = distance;
+		t = parameter(domain, i);
+		limit = bound(best);
+	    }
+	}
+	return true;
+    }
+
     bool project(const ON_3dPoint &point, const ON_Interval &domain, double &t) const
     {
 	const ON_3dVector chord = points[intervals] - points[0];
@@ -2571,15 +2606,14 @@ brep_edge_trim_parameter_in_domain(const ON_BrepEdge &edge,
     double best_distance = initial_lift.DistanceTo(edge_point);
     if (!std::isfinite(best_distance))
 	return false;
-    if (query && sample_count != brep_correspondence_samples::intervals + 1)
+    if (query && (sample_count != brep_correspondence_samples::intervals + 1 ||
+	    !query->lifts.closest(edge_point, search_domain, best_distance, best_parameter)))
 	return false;
-    for (int sample = 0; sample < sample_count; ++sample) {
+    for (int sample = 0; !query && sample < sample_count; ++sample) {
 	const double parameter = search_domain.ParameterAt((double)sample /
 	    (double)(sample_count - 1));
 	ON_3dPoint lift;
-	if (query)
-	    lift = query->lifts.points[sample];
-	else if (!brep_trim_lift_at(trim, parameter, lift, NULL))
+	if (!brep_trim_lift_at(trim, parameter, lift, NULL))
 	    return false;
 	const double distance = lift.DistanceTo(edge_point);
 	if (!std::isfinite(distance))
@@ -2648,7 +2682,7 @@ brep_edge_trim_parameter(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
 
 static bool
 brep_curve_closest_parameter(const ON_BrepEdge &curve, const ON_3dPoint &point,
-    const brep_correspondence_samples &samples, double &parameter)
+    const brep_correspondence_samples &samples, double &parameter, int &hint)
 {
     const ON_Interval domain = curve.Domain();
     if (!domain.IsIncreasing() || !point.IsValid())
@@ -2657,22 +2691,15 @@ brep_curve_closest_parameter(const ON_BrepEdge &curve, const ON_3dPoint &point,
 	return true;
     double best_distance = DBL_MAX;
     double best_parameter = domain.Min();
-    for (int sample = 0; sample <= samples.intervals; ++sample) {
-	const double distance = samples.points[sample].DistanceTo(point);
-	if (!std::isfinite(distance))
-	    return false;
-	if (distance < best_distance) {
-	    best_distance = distance;
-	    best_parameter = samples.parameter(domain, sample);
-	}
-    }
+    if (!samples.closest(point, domain, best_distance, best_parameter))
+	return false;
 
     for (int iteration = 0; iteration < 24; ++iteration) {
 	ON_3dPoint curve_point;
 	ON_3dVector first_derivative;
 	ON_3dVector second_derivative;
 	if (!curve.Ev2Der(best_parameter, curve_point, first_derivative,
-		second_derivative) || !curve_point.IsValid() ||
+		second_derivative, 0, &hint) || !curve_point.IsValid() ||
 		!first_derivative.IsValid() || !second_derivative.IsValid())
 	    return false;
 	const ON_3dVector residual = curve_point - point;
@@ -2698,8 +2725,9 @@ brep_curve_closest_parameter(const ON_BrepEdge &curve, const ON_3dPoint &point,
 	for (int line_search = 0; line_search < 8; ++line_search) {
 	    const double candidate = std::max(domain.Min(),
 		std::min(domain.Max(), best_parameter - fraction * step));
-	    const ON_3dPoint curve_point_candidate = curve.PointAt(candidate);
-	    if (!curve_point_candidate.IsValid())
+	    ON_3dPoint curve_point_candidate;
+	    if (!curve.EvPoint(candidate, curve_point_candidate, 0, &hint) ||
+		    !curve_point_candidate.IsValid())
 		return false;
 	    const double distance = curve_point_candidate.DistanceTo(point);
 	    if (!std::isfinite(distance))
@@ -2735,8 +2763,8 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 	    nurbs.m_cv_count < nurbs.m_order)
 	return false;
     const ON_Interval edge_domain = edge.Domain();
-    const ON_3dPoint edge_start = edge.PointAtStart();
-    const ON_3dPoint edge_end = edge.PointAtEnd();
+    const ON_3dPoint &edge_start = edge_samples.points[0];
+    const ON_3dPoint &edge_end = edge_samples.points[edge_samples.intervals];
     if (!edge_domain.IsIncreasing() || !edge_start.IsValid() ||
 	    !edge_end.IsValid())
 	return false;
@@ -2749,6 +2777,7 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 	return false;
 
     size_t samples = 0;
+    int edge_hint = 0, trim_hint = 0, surface_hint[2] = {};
     bool have_previous_parameter = false;
     double previous_edge_parameter = 0.0;
     const double edge_parameter_tolerance = 1024.0 * DBL_EPSILON *
@@ -2767,13 +2796,13 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 		((double)sample / 5.0) * (upper - lower);
 	    ON_3dPoint uv;
 	    ON_3dVector trim_derivative;
-	    if (!nurbs.Ev1Der(trim_parameter, uv, trim_derivative) ||
+	    if (!nurbs.Ev1Der(trim_parameter, uv, trim_derivative, 0, &trim_hint) ||
 		    !uv.IsValid() || !trim_derivative.IsValid())
 		return false;
 	    ON_3dPoint lift;
 	    ON_3dVector surface_u;
 	    ON_3dVector surface_v;
-	    if (!surface->Ev1Der(uv.x, uv.y, lift, surface_u, surface_v) ||
+	    if (!surface->Ev1Der(uv.x, uv.y, lift, surface_u, surface_v, 0, surface_hint) ||
 		    !lift.IsValid() || !surface_u.IsValid() ||
 		    !surface_v.IsValid())
 		return false;
@@ -2781,11 +2810,11 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 		trim_derivative.y * surface_v;
 	    double edge_parameter = 0.0;
 	    if (!lift_tangent.Unitize() ||
-		    !brep_curve_closest_parameter(edge, lift, edge_samples, edge_parameter))
+		    !brep_curve_closest_parameter(edge, lift, edge_samples, edge_parameter, edge_hint))
 		return false;
 	    ON_3dPoint edge_point;
 	    ON_3dVector edge_tangent;
-	    if (!edge.Ev1Der(edge_parameter, edge_point, edge_tangent) ||
+	    if (!edge.Ev1Der(edge_parameter, edge_point, edge_tangent, 0, &edge_hint) ||
 		    !edge_point.IsValid() || !edge_tangent.Unitize())
 		return false;
 	    if (have_previous_parameter) {
@@ -2860,8 +2889,16 @@ static void
 brep_certify_edge_correspondences(struct brep_specific *bs);
 
 
+// Only these tolerance-independent observations are reusable. Neither
+// correspondence nor authorization to close a gap is a cached decision.
+static constexpr uint8_t BREP_EDGE_MEASURED = 1;
+static constexpr uint8_t BREP_EDGE_SCREENED = 2;
+static constexpr size_t BREP_EDGE_SAMPLE_BYTES = 1 + SIZEOF_NETWORK_DOUBLE;
+
+
 static void
-brep_build_edge_data(struct brep_specific *bs, const struct bn_tol *tol)
+brep_build_edge_data(struct brep_specific *bs, const struct bn_tol *tol,
+    const unsigned char *cached_samples)
 {
     bs->edge_records.clear();
     bs->edge_spans.clear();
@@ -2912,25 +2949,32 @@ brep_build_edge_data(struct brep_specific *bs, const struct bn_tol *tol)
 		record.tolerance = std::max(record.tolerance,
 		    vertex_tolerance);
 	}
-	brep_correspondence_samples samples;
-	const ON_Interval domain = edge.Domain();
-	bool valid = domain.IsIncreasing();
-	for (int sample = 0; valid && sample <= samples.intervals; ++sample) {
-	    samples.points[sample] = edge.PointAt(samples.parameter(domain, sample));
-	    valid = samples.points[sample].IsValid();
+	if (cached_samples) {
+	    const auto *sample = cached_samples + BREP_EDGE_SAMPLE_BYTES * edge_index;
+	    record.discrepancy_measured = sample[0] & BREP_EDGE_MEASURED;
+	    record.correspondence_screened = sample[0] & BREP_EDGE_SCREENED;
+	    bu_cv_ntohd(reinterpret_cast<unsigned char *>(&record.measured_discrepancy),
+		sample + 1, 1);
+	} else {
+	    brep_correspondence_samples samples;
+	    const ON_Interval domain = edge.Domain();
+	    bool valid = domain.IsIncreasing();
+	    int hint = 0;
+	    for (int sample = 0; valid && sample <= samples.intervals; ++sample) {
+		valid = edge.EvPoint(samples.parameter(domain, sample), samples.points[sample],
+		    0, &hint) && samples.points[sample].IsValid();
+	    }
+	    record.discrepancy_measured = valid && brep_edge_discrepancy(brep, edge,
+		samples, record.measured_discrepancy);
+	    record.correspondence_screened = valid &&
+		brep_edge_trim_correspondence_regular(edge, brep.m_T[first_trim], samples) &&
+		brep_edge_trim_correspondence_regular(edge, brep.m_T[second_trim], samples);
 	}
-	record.discrepancy_measured = valid && brep_edge_discrepancy(brep, edge,
-	    samples, record.measured_discrepancy);
-	record.correspondence_screened = valid &&
-	    brep_edge_trim_correspondence_regular(edge, brep.m_T[first_trim], samples) &&
-	    brep_edge_trim_correspondence_regular(edge, brep.m_T[second_trim], samples);
 	if (record.tolerance_inferred && record.discrepancy_measured)
 	    record.tolerance = std::max(record.tolerance,
 		record.measured_discrepancy);
-	const double coordinate_scale = std::max(1.0,
-	    std::max(fabs(edge.PointAtStart().x),
-	    std::max(fabs(edge.PointAtStart().y),
-	    fabs(edge.PointAtStart().z))));
+	const double coordinate_scale = record.discrepancy_measured ?
+	    std::max(1.0, edge.PointAtStart().MaximumCoordinate()) : 1.0;
 	const double roundoff = std::max(ON_ZERO_TOLERANCE,
 	    128.0 * DBL_EPSILON * coordinate_scale);
 	record.discrepancy_sample_authorized = record.discrepancy_measured &&
@@ -3152,6 +3196,11 @@ brep_prepare_trim_spans(const ON_BrepTrim &trim,
 		    !(cv.w > 0.0) || !std::isfinite(cv.w))
 		return false;
 	}
+	// The gap proof can locate the first overlapping span by binary
+	// search only when this list follows a single ordered knot vector.
+	if (!std::isfinite(lower) || !std::isfinite(upper) ||
+		(!spans.empty() && lower < spans.back().trim_domain[1]))
+	    return false;
 	span.trim_domain = ON_Interval(lower, upper);
 	spans.push_back(span);
     }
@@ -3169,14 +3218,23 @@ brep_trim_spans_cover(const std::vector<brep_trim_span> &spans,
     const double domain_length = domain.Length();
     if (!(domain_length > 0.0) || !std::isfinite(domain_length))
 	return false;
-    for (size_t span_offset = 0; span_offset < span_count; ++span_offset) {
-	const ON_Interval &span_domain =
-	    spans[span_begin + span_offset].trim_domain;
-	if (!span_domain.IsIncreasing() ||
-		!std::isfinite(span_domain.Min()) ||
-		!std::isfinite(span_domain.Max()))
+    // A single sweep is sufficient for ordered intervals, even when
+    // they overlap. Validate the entire range before accepting coverage.
+    double previous = -INFINITY;
+    double covered = domain[0];
+    bool ordered = true;
+    for (size_t i = span_begin; i < span_begin + span_count; ++i) {
+	const ON_Interval &interval = spans[i].trim_domain;
+	if (!(interval[0] < interval[1]) || !std::isfinite(interval[0]) ||
+		!std::isfinite(interval[1]))
 	    return false;
+	ordered = ordered && interval[0] >= previous;
+	previous = interval[0];
+	if (interval[0] <= covered)
+	    covered = std::max(covered, interval[1]);
     }
+    if (ordered)
+	return covered >= domain[1];
     /* Grow the union prefix by the farthest reachable endpoint.  Summed
      * lengths are not a coverage proof because overlap can conceal a gap.
      * Span boundaries originate in the same retained knot vector, so require
@@ -3206,17 +3264,20 @@ static bool
 brep_trim_segment_uv_bbox(const std::vector<brep_trim_span> &spans,
     const ON_Interval &trim_interval, ON_BoundingBox &bbox)
 {
-    if (!brep_trim_spans_cover(spans, 0, spans.size(), trim_interval))
+    // Only prepared, nonoverlapping spans reach this subdivision loop.
+    // Check the exact closed union while bounding the requested segment.
+    if (!trim_interval.IsIncreasing() || !std::isfinite(trim_interval.Length()))
 	return false;
+    double covered = trim_interval[0];
+    auto span_it = std::upper_bound(spans.begin(), spans.end(), covered,
+	[](double t, const brep_trim_span &span) { return t < span.trim_domain[1]; });
     bool grow = false;
-    for (std::vector<brep_trim_span>::const_iterator span_it = spans.begin();
-	    span_it != spans.end(); ++span_it) {
-	const double lower = std::max(trim_interval.Min(),
-	    span_it->trim_domain.Min());
-	const double upper = std::min(trim_interval.Max(),
-	    span_it->trim_domain.Max());
-	if (!(lower < upper))
-	    continue;
+    for (; span_it != spans.end() && covered < trim_interval[1]; ++span_it) {
+	if (span_it->trim_domain[0] > covered)
+	    return false;
+	const double lower = covered;
+	const double upper = std::min(trim_interval[1], span_it->trim_domain[1]);
+	covered = upper;
 	const ON_Interval normalized(
 	    span_it->trim_domain.NormalizedParameterAt(lower),
 	    span_it->trim_domain.NormalizedParameterAt(upper));
@@ -3243,7 +3304,7 @@ brep_trim_segment_uv_bbox(const std::vector<brep_trim_span> &spans,
 	    grow = true;
 	}
     }
-    return grow && bbox.IsValid();
+    return grow && covered >= trim_interval[1] && bbox.IsValid();
 }
 
 
@@ -5262,7 +5323,7 @@ struct brep_certification_times {
 
 static brep_certification_times
 brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
-	bool profile)
+	bool profile, const unsigned char *cached_samples = nullptr)
 {
     brep_certification_times times;
     int64_t start = profile ? bu_gettime() : 0;
@@ -5273,7 +5334,7 @@ brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
 	    start = now;
 	}
     };
-    brep_build_edge_data(bs, tol);
+    brep_build_edge_data(bs, tol, cached_samples);
     record(times.edge_us);
     brep_build_surface_data(bs);
     record(times.surface_us);
@@ -5338,6 +5399,31 @@ public:
 	cache.trim();
     }
 };
+
+
+static void
+brep_finish_bounds(struct soltab *stp)
+{
+    vect_t half;
+    VADD2SCALE(stp->st_center, stp->st_min, stp->st_max, 0.5);
+    VSUB2SCALE(half, stp->st_max, stp->st_min, 0.5);
+    stp->st_aradius = std::max({half[X], half[Y], half[Z]});
+    stp->st_bradius = MAGNITUDE(half);
+}
+
+
+static void
+brep_set_bounds(struct soltab *stp, brep_specific *bs, const struct bn_tol *tol)
+{
+    bs->bvh->GetBBox(stp->st_min, stp->st_max);
+    // The scene partition must admit points within the model tolerance.
+    point_t adjust;
+    VSETALL(adjust, tol->dist < SMALL_FASTF ? SMALL_FASTF : tol->dist);
+    VSUB2(stp->st_min, stp->st_min, adjust);
+    VADD2(stp->st_max, stp->st_max, adjust);
+
+    brep_finish_bounds(stp);
+}
 
 
 int
@@ -5410,24 +5496,7 @@ rt_brep_prep(struct soltab *stp, struct rt_db_internal* ip, struct rt_i* rtip)
     }
     const int64_t bvh_us = prep_profile ? bu_gettime() - bvh_start : 0;
 
-    /* Once a proper SurfaceTree is built, finalize the bounding
-     * volumes.  This takes no time. */
-    bs->bvh->GetBBox(stp->st_min, stp->st_max);
-
-    // expand outer bounding box just a little bit
-    point_t adjust;
-    VSETALL(adjust, tol->dist < SMALL_FASTF ? SMALL_FASTF : tol->dist);
-    VSUB2(stp->st_min, stp->st_min, adjust);
-    VADD2(stp->st_max, stp->st_max, adjust);
-
-    VADD2SCALE(stp->st_center, stp->st_min, stp->st_max, 0.5);
-    vect_t work;
-    VSUB2SCALE(work, stp->st_max, stp->st_min, 0.5);
-    fastf_t f = work[X];
-    V_MAX(f, work[Y]);
-    V_MAX(f, work[Z]);
-    stp->st_aradius = f;
-    stp->st_bradius = MAGNITUDE(work);
+    brep_set_bounds(stp, bs, tol);
 
     if (prep_profile)
 	bu_log("BREP prep stages: validity-us=%lld edge-us=%lld surface-us=%lld "
@@ -5441,6 +5510,106 @@ rt_brep_prep(struct soltab *stp, struct rt_db_internal* ip, struct rt_i* rtip)
 	    bs->brep->m_E.Count());
 
     return 0;
+}
+
+
+// Scope the lookup to one database walk. Reprepping an edited database
+// must never find geometry from an earlier generation of the same object.
+struct brep_instance_pool {
+    struct prototype {
+	std::once_flag once;
+	brep_specific *geometry = nullptr;
+	point_t minimum, maximum;
+
+	~prototype() { brep_specific_delete(geometry); }
+    };
+    std::mutex mutex;
+    std::map<const struct directory *, prototype> solids;
+};
+
+
+struct brep_instance_pool *
+_rt_brep_instance_pool_create(void)
+{
+    const char *setting = getenv("LIBRT_BREP_SHARE_INSTANCES");
+    if (!setting || !BU_STR_EQUAL(setting, "1"))
+	return nullptr;
+    return new brep_instance_pool();
+}
+
+
+void
+_rt_brep_instance_pool_destroy(struct brep_instance_pool *pool)
+{
+    delete pool;
+}
+
+
+static bool
+brep_rigid_placement(const mat_t m)
+{
+    for (size_t i = 0; i < 16; ++i)
+	if (!std::isfinite(m[i]))
+	    return false;
+    if (!brep_exact_equal(m[15], 1.0) || !brep_exact_equal(m[12], 0.0) ||
+	    !brep_exact_equal(m[13], 0.0) || !brep_exact_equal(m[14], 0.0) ||
+	    !(bn_mat_det3(m) > 0.0))
+	return false;
+    // Accept only roundoff in a proper rotation. The transpose is then
+    // its inverse and ray distances and model tolerances are unchanged.
+    constexpr double roundoff = 64.0 * DBL_EPSILON;
+    for (int i = 0; i < 3; ++i) {
+	for (int j = 0; j <= i; ++j) {
+	    const double dot = VDOT(m + 4*i, m + 4*j);
+	    if (!(fabs(dot - (i == j ? 1.0 : 0.0)) <= roundoff))
+		return false;
+	}
+    }
+    return true;
+}
+
+
+int
+_rt_brep_try_instance(struct brep_instance_pool *pool, struct soltab *stp,
+    const mat_t transform)
+{
+    if (!brep_rigid_placement(transform) ||
+	    (!stp->st_matp && std::memcmp(transform, bn_mat_identity, sizeof(mat_t))))
+	return 0;
+    brep_instance_pool::prototype *item;
+    {
+	std::lock_guard<std::mutex> lock(pool->mutex);
+	item = &pool->solids[stp->st_dp];
+    }
+    std::call_once(item->once, [&]() {
+	// A transformed import cannot be untransformed exactly. Read the
+	// original once, independent of which placement wins the race.
+	struct rt_db_internal local;
+	RT_DB_INTERNAL_INIT(&local);
+	if (rt_db_get_internal(&local, stp->st_dp, stp->st_rtip->rti_dbip, NULL) < 0)
+	    return;
+	const auto *bi = static_cast<const rt_brep_internal *>(local.idb_ptr);
+	const bool prepared = local.idb_type == ID_BREP && bi && bi->brep &&
+	    bi->brep->IsValid() && bi->brep->IsSolid() &&
+	    rt_brep_prep(stp, &local, stp->st_rtip) == 0;
+	rt_db_free_internal(&local);
+	if (!prepared)
+	    return;
+	item->geometry = static_cast<brep_specific *>(stp->st_specific);
+	item->geometry->local_users = 1;
+	VMOVE(item->minimum, stp->st_min);
+	VMOVE(item->maximum, stp->st_max);
+    });
+    if (!item->geometry)
+	return 0;
+    ++item->geometry->local_users;
+    stp->st_specific = item->geometry;
+    // bg_rotate_bbox grows its destination. Discard the builder's local box.
+    VSETALL(stp->st_min, INFINITY);
+    VSETALL(stp->st_max, -INFINITY);
+    bg_rotate_bbox(stp->st_min, stp->st_max, transform, item->minimum, item->maximum);
+    brep_finish_bounds(stp);
+    return 1;
 }
 
 
@@ -5897,12 +6066,15 @@ utah_store_root(const BBNode *sbv, const ON_Ray &r,
 }
 
 
+static constexpr double BREP_NEWTON_GRAZING_DOT = 0.2;
+
+
 static brep_solver_result
 utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r,
 	utah_ray_solver_context &ray_context,
 	ON_2dPoint* ouv, double* t, ON_3dVector* N, const int capacity,
 	ON_2dPoint* suv, const int count,
-	bool profile_solver)
+	bool profile_solver, bool &grazing_stall)
 {
     utah_newton_profile_sample profile(profile_solver);
     const ON_3dVector &p1 = ray_context.first_plane;
@@ -5969,6 +6141,16 @@ utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r,
     if (!derivatives_available)
 	return brep_solver_result(0, BREP_SOLVER_EVALUATION_FAILED);
 
+    // The midpoint normal can be transverse even when the iteration
+    // has reached a silhouette on the edge of the leaf.
+    const auto stalled = [&]() {
+	if (!count && !grazing_stall) {
+	    const ON_3dVector n = ON_CrossProduct(Su, Sv);
+	    grazing_stall = fabs(n * r.m_dir) <
+		BREP_NEWTON_GRAZING_DOT * ray_context.direction_length * n.Length();
+	}
+	return brep_solver_result(0, BREP_SOLVER_STALLED);
+    };
     constexpr int max_backtracks = 3;
     constexpr int max_errant_steps = 4;
     int errant_steps = 0;
@@ -6016,7 +6198,7 @@ utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r,
 	if (!damped && rootdist > BREP_ROOT_TOL &&
 		std::fpclassify(uv.x - puv.x) == FP_ZERO &&
 		std::fpclassify(uv.y - puv.y) == FP_ZERO)
-	    return brep_solver_result(0, BREP_SOLVER_STALLED);
+	    return stalled();
 
 	// Reuse the NURBS basis for derivatives on likely accepted steps.
 	// After backtracking, try positions alone until a full step
@@ -6045,7 +6227,7 @@ utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r,
 	    utah_pushBack(sbv, uv);
 	}
 	if (oldrootdist <= rootdist && ++errant_steps > max_errant_steps)
-	    return brep_solver_result(0, BREP_SOLVER_STALLED);
+	    return stalled();
 
 	if (!derivatives_ready) {
 	    if (!evaluate(true))
@@ -6064,9 +6246,6 @@ utah_newton_solver(const BBNode* sbv, const ON_Surface* surf, const ON_Ray& r,
     }
     return brep_solver_result(0, BREP_SOLVER_ITERATION_LIMIT);
 }
-
-
-static constexpr double BREP_NEWTON_GRAZING_DOT = 0.2;
 
 
 // A failed candidate invalidates the entire shortcut. Only commit validated
@@ -6126,9 +6305,10 @@ brep_fast_leaf_solver(const BBNode* sbv, const ON_Surface* surf,
 
     int intersects = 0;
     brep_solver_status_t status = BREP_SOLVER_NO_ROOT;
+    bool grazing_stall = false;
     const auto solve = [&](ON_2dPoint seed) {
 	const auto result = utah_newton_solver(sbv, surf, r, ray_context,
-		ouv, t, N, capacity, &seed, intersects, profile_solver);
+		ouv, t, N, capacity, &seed, intersects, profile_solver, grazing_stall);
 	intersects += result.intersections;
 	if (result.converged() || status == BREP_SOLVER_NO_ROOT)
 	    status = result.status;
@@ -6137,6 +6317,11 @@ brep_fast_leaf_solver(const BBNode* sbv, const ON_Surface* surf,
 	for (int iu = 0; iu < 2; ++iu)
 	    for (int iv = 0; iv < 2; ++iv)
 		solve(ON_2dPoint(sbv->m_u[iu], sbv->m_v[iv]));
+    };
+    const auto quadrant_centers = [&]() {
+	for (double u : {0.25, 0.75})
+	    for (double v : {0.25, 0.75})
+		solve(ON_2dPoint(sbv->m_u.ParameterAt(u), sbv->m_v.ParameterAt(v)));
     };
 
     // A coarse leaf can turn through a silhouette. Its midpoint normal
@@ -6150,20 +6335,46 @@ brep_fast_leaf_solver(const BBNode* sbv, const ON_Surface* surf,
     if (!grazing_leaf && intersects && fabs(N[0] * r.m_dir) < grazing)
 	corners();
 
-    // On a revolved arc the normal can turn through a silhouette far
-    // from the leaf midpoint. Cover both halves of a broad profile
-    // independently, even when the midpoint converged transversely.
+    // A shallow leaf can straddle a silhouette with every seed
+    // converging to one side or stalling on the boundary.
+    const bool retry_stall = !intersects &&
+	(grazing_stall || (grazing_leaf && status == BREP_SOLVER_STALLED));
+    const bool single_grazing_root = intersects == 1 && fabs(N[0] * r.m_dir) < grazing;
+    if ((retry_stall || single_grazing_root) && ON_NurbsSurface::Cast(surf))
+	quadrant_centers();
+
     if (rev) {
 	const auto *arc = ON_ArcCurve::Cast(rev->m_curve);
 	const ON_Interval &profile = rev->m_bTransposed ? sbv->m_u : sbv->m_v;
+	// At a pole all angular corner seeds coincide and the Jacobian
+	// loses rank. An interior ring gives a short grazing chord near
+	// the axis two independent approaches even on a coarse leaf.
+	if (!intersects && !arc && ON_NurbsCurve::Cast(rev->m_curve)) {
+	    const int axis = rev->m_bTransposed ? 0 : 1;
+	    const ON_Interval domain = rev->Domain(axis);
+	    // OpenNURBS numbers the sides south, east, north, west.
+	    constexpr int sides[2][2] = {{3, 1}, {0, 2}};
+	    for (int end = 0; end < 2; ++end) {
+		const int side = sides[axis][end];
+		if (!brep_exact_equal(profile[end], domain[end]) || !rev->IsSingular(side))
+		    continue;
+		const ON_Interval &angular = axis ? sbv->m_u : sbv->m_v;
+		for (double fraction : {0.25, 0.75}) {
+		    ON_2dPoint seed;
+		    seed[axis] = profile.ParameterAt(end ? 0.75 : 0.25);
+		    seed[1 - axis] = angular.ParameterAt(fraction);
+		    solve(seed);
+		}
+	    }
+	}
+	// On a revolved arc the normal can turn through a silhouette far
+	// from the midpoint, even when the first root was transverse.
 	if (arc && arc->Domain().IsIncreasing()) {
 	    const double turn = arc->m_arc.AngleRadians() * profile.Length() /
 		arc->Domain().Length();
 	    constexpr double broad_profile = M_PI_4 - ON_ZERO_TOLERANCE;
 	    if (turn >= broad_profile) {
-		for (double u : {0.25, 0.75})
-		    for (double v : {0.25, 0.75})
-			solve(ON_2dPoint(sbv->m_u.ParameterAt(u), sbv->m_v.ParameterAt(v)));
+		quadrant_centers();
 		// A crossing near a profile end can escape every interior
 		// seed, including when its mate lies in a different leaf.
 		for (int end = 0; end < 2; ++end) {
@@ -6712,7 +6923,9 @@ struct brep_ray_coefficient_context {
     brep_interval direction_squared_interval;
     bool initialized = false;
     bool valid = false;
-    bool stop_on_box_overflow = false;
+    // Production can stop when the outcome is known. Audit traces
+    // need complete fold candidate and box overflow counts.
+    bool short_circuit = false;
 };
 
 
@@ -7326,17 +7539,41 @@ _rt_brep_linear_hull_test(const fastf_t *first_coefficients,
 }
 
 
-static uint64_t
-brep_binomial_coefficient(int degree, int index)
-{
-    if (index < 0 || index > degree)
-	return 0;
-    index = std::min(index, degree - index);
-    uint64_t result = 1;
-    for (int i = 1; i <= index; ++i)
-	result = result * (uint64_t)(degree - index + i) / (uint64_t)i;
-    return result;
-}
+// A pair of Bernstein basis functions contributes to exactly one
+// coefficient (i + j). Store only those pairs, shared across spans and
+// threads. At the supported degrees all binomial values are exact doubles.
+struct brep_product_weights {
+    static constexpr int limit = RT_BREP_DETERMINANT_TEST_MAX_ORDER;
+    static_assert(limit <= 30, "Recheck exact binomial products for higher degrees");
+    // Sum of (p + 1)(q + 1) over all p + q < limit.
+    static constexpr size_t count = limit * (limit + 1) * (limit + 2) * (limit + 3) / 24;
+    brep_interval values[count];
+    size_t offset[limit][limit] = {};
+
+    brep_product_weights()
+    {
+	double choose[limit][limit] = {};
+	for (int n = 0; n < limit; ++n) {
+	    choose[n][0] = choose[n][n] = 1.0;
+	    for (int i = 1; i < n; ++i)
+		choose[n][i] = choose[n - 1][i - 1] + choose[n - 1][i];
+	}
+	size_t next = 0;
+	for (int p = 0; p < limit; ++p) {
+	    for (int q = 0; p + q < limit; ++q) {
+		offset[p][q] = next;
+		for (int i = 0; i <= p; ++i) {
+		    for (int j = 0; j <= q; ++j) {
+			const double ratio = choose[p][i] * choose[q][j] / choose[p + q][i + j];
+			values[next++] = brep_interval_expanded(ratio, ratio);
+		    }
+		}
+	    }
+	}
+    }
+
+    const brep_interval *get(int p, int q) const { return values + offset[p][q]; }
+};
 
 
 static bool
@@ -7449,40 +7686,9 @@ brep_interval_surface_product_coefficients(const brep_interval *first,
     const int second_degree[2] = {
 	second_order[0] - 1, second_order[1] - 1
     };
-    /* A product weight depends only on one output index and one source
-     * index.  The former loop recomputed its interval division for every
-     * coefficient pair (and recomputed the V weight for every U pair).  These
-     * fixed tables preserve exactly the same outward arithmetic while moving
-     * that invariant work out of the tensor-product inner loop. */
-    brep_interval weight[2][RT_BREP_DETERMINANT_TEST_MAX_ORDER]
-	[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
-    for (int direction = 0; direction < 2; ++direction) {
-	for (int output_index = 0; output_index < output_order[direction];
-		++output_index) {
-	    const uint64_t denominator = brep_binomial_coefficient(
-		first_degree[direction] + second_degree[direction],
-		output_index);
-	    const int first_minimum = std::max(0,
-		output_index - second_degree[direction]);
-	    const int first_maximum = std::min(first_degree[direction],
-		output_index);
-	    if (!denominator)
-		return false;
-	    for (int first_index = first_minimum;
-		    first_index <= first_maximum; ++first_index) {
-		const int second_index = output_index - first_index;
-		const uint64_t numerator = brep_binomial_coefficient(
-		    first_degree[direction], first_index) *
-		    brep_binomial_coefficient(second_degree[direction],
-			second_index);
-		if (!brep_interval_divide_nonzero(
-			{(double)numerator, (double)numerator},
-			{(double)denominator, (double)denominator},
-			weight[direction][output_index][first_index]))
-		    return false;
-	    }
-	}
-    }
+    static const brep_product_weights weights;
+    const auto *wu = weights.get(first_degree[0], second_degree[0]);
+    const auto *wv = weights.get(first_degree[1], second_degree[1]);
     for (int k = 0; k < output_order[0]; ++k) {
 	const int first_u_minimum = std::max(0, k - second_degree[0]);
 	const int first_u_maximum = std::min(first_degree[0], k);
@@ -7500,8 +7706,8 @@ brep_interval_surface_product_coefficients(const brep_interval *first,
 			second[(size_t)second_i * second_order[1] + second_j]);
 		    coefficient = brep_interval_add(coefficient,
 			brep_interval_multiply(value,
-			    brep_interval_multiply(weight[0][k][i],
-				weight[1][l][j])));
+			    brep_interval_multiply(wu[i * second_order[0] + second_i],
+				wv[j * second_order[1] + second_j])));
 		}
 	    }
 	    if (!std::isfinite(coefficient.minimum) ||
@@ -8905,7 +9111,8 @@ brep_projected_surface_boundary_control_sign(
 
 static bool
 brep_certify_isoparametric_trim(const struct brep_specific *bs,
-    const ON_BrepTrim &trim, const ON_3dVector &axis, int orientation,
+    const ON_BrepTrim &trim, const std::vector<brep_trim_span> &trim_spans,
+    const ON_3dVector &axis, int orientation,
     size_t &remaining_cells, size_t &visited_cells, bool &exhausted)
 {
     if (!bs || !bs->brep || (orientation != -1 && orientation != 1))
@@ -8944,9 +9151,6 @@ brep_certify_isoparametric_trim(const struct brep_specific *bs,
 	fixed_domain.Min();
     const int varying_direction = 1 - fixed_direction;
 
-    std::vector<brep_trim_span> trim_spans;
-    if (!brep_prepare_trim_spans(trim, trim_spans))
-	return false;
     int trim_sign = 0;
     for (std::vector<brep_trim_span>::const_iterator span_it =
 	    trim_spans.begin(); span_it != trim_spans.end(); ++span_it) {
@@ -9227,7 +9431,7 @@ brep_certify_edge_correspondences(struct brep_specific *bs)
 	    const ON_2dPoint uv_reference(uv_start.x, uv_start.y);
 	    const int orientation = trim.m_bRev3d ? -1 : 1;
 	    trim_certified[side] = brep_certify_isoparametric_trim(bs, trim,
-		axis, orientation, remaining_cells, visited, exhausted);
+		trim_spans, axis, orientation, remaining_cells, visited, exhausted);
 	    if (!trim_certified[side] && !exhausted) {
 		trim_certified[side] = brep_certify_correspondence_cells(
 		    trim_spans.size(),
@@ -9389,28 +9593,42 @@ brep_expansion_append(brep_expansion &result, double value)
 }
 
 
-static bool
-brep_expansion_grow(const brep_expansion &input, double value,
-    brep_expansion &result, size_t &high_water)
+// Only the active prefix of a validated expansion holds significant bits.
+static void
+brep_expansion_copy(brep_expansion &result, const brep_expansion &input)
 {
-    if (!input.count || input.count > RT_BREP_EXPANSION_CAPACITY ||
+    if (&result == &input)
+	return;
+    result.count = input.count;
+    std::copy_n(input.component, input.count, result.component);
+}
+
+
+static bool
+brep_expansion_grow(brep_expansion &current, double value, size_t &high_water)
+{
+    const size_t count = current.count;
+    if (!count || count > RT_BREP_EXPANSION_CAPACITY ||
 	    !std::isfinite(value))
 	return false;
-    result.count = 0;
+    // Each sum emits at most one residual after reading its input.
+    // The write index therefore never reaches an unread component.
+    current.count = 0;
     double accumulator = value;
-    for (size_t i = 0; i < input.count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
 	double sum = 0.0;
 	double error = 0.0;
-	if (!brep_two_sum(accumulator, input.component[i], sum, error) ||
-		!brep_expansion_append(result, error))
+	if (!brep_two_sum(accumulator, current.component[i], sum, error))
 	    return false;
+	if (std::fpclassify(error) != FP_ZERO)
+	    current.component[current.count++] = error;
 	accumulator = sum;
     }
-    if (!brep_expansion_append(result, accumulator))
+    if (!brep_expansion_append(current, accumulator))
 	return false;
-    if (!result.count && !brep_expansion_set(result, 0.0, high_water))
-	return false;
-    high_water = std::max(high_water, result.count);
+    if (!current.count)
+	return brep_expansion_set(current, 0.0, high_water);
+    high_water = std::max(high_water, current.count);
     return true;
 }
 
@@ -9424,15 +9642,13 @@ brep_expansion_add(const brep_expansion &first,
 	    first.count > RT_BREP_EXPANSION_CAPACITY ||
 	    second.count > RT_BREP_EXPANSION_CAPACITY)
 	return false;
-    brep_expansion current = first;
-    brep_expansion next = {};
+    brep_expansion current;
+    brep_expansion_copy(current, first);
     for (size_t i = 0; i < second.count; ++i) {
-	if (!brep_expansion_grow(current, second.component[i], next,
-		high_water))
+	if (!brep_expansion_grow(current, second.component[i], high_water))
 	    return false;
-	current = next;
     }
-    result = current;
+    brep_expansion_copy(result, current);
     return true;
 }
 
@@ -9447,7 +9663,7 @@ brep_expansion_scale(const brep_expansion &input, double scale,
     if (std::fpclassify(scale) == FP_ZERO)
 	return brep_expansion_set(result, 0.0, high_water);
     if (brep_exact_equal(scale, 1.0)) {
-	result = input;
+	brep_expansion_copy(result, input);
 	high_water = std::max(high_water, result.count);
 	return true;
     }
@@ -9464,7 +9680,7 @@ brep_expansion_scale(const brep_expansion &input, double scale,
     if (brep_exact_equal(std::frexp(fabs(scale), &scale_exponent), 0.5)) {
 	/* Exact powers of two only shift binary exponents.  If a component
 	 * cannot be shifted reversibly, retain the generic product path. */
-	brep_expansion shifted = {};
+	brep_expansion shifted;
 	shifted.count = input.count;
 	bool shifted_exactly = true;
 	for (size_t i = 0; i < input.count; ++i) {
@@ -9477,12 +9693,12 @@ brep_expansion_scale(const brep_expansion &input, double scale,
 		shifted.component[i] = -shifted.component[i];
 	}
 	if (shifted_exactly) {
-	    result = shifted;
+	    brep_expansion_copy(result, shifted);
 	    high_water = std::max(high_water, result.count);
 	    return true;
 	}
     }
-    brep_expansion current = {};
+    brep_expansion current;
     if (!brep_expansion_set(current, 0.0, high_water))
 	return false;
     for (size_t i = 0; i < input.count; ++i) {
@@ -9490,19 +9706,15 @@ brep_expansion_scale(const brep_expansion &input, double scale,
 	double error = 0.0;
 	if (!brep_two_product(input.component[i], scale, product, error))
 	    return false;
-	brep_expansion term = {};
-	term.count = 0;
-	if (!brep_expansion_append(term, error) ||
-		!brep_expansion_append(term, product))
+	// Preserve low-to-high addition order without materializing a
+	// full-capacity expansion for a two-component product.
+	if (std::fpclassify(error) != FP_ZERO &&
+		!brep_expansion_grow(current, error, high_water))
 	    return false;
-	if (!term.count && !brep_expansion_set(term, 0.0, high_water))
+	if (!brep_expansion_grow(current, product, high_water))
 	    return false;
-	brep_expansion next = {};
-	if (!brep_expansion_add(current, term, next, high_water))
-	    return false;
-	current = next;
     }
-    result = current;
+    brep_expansion_copy(result, current);
     return true;
 }
 
@@ -11567,13 +11779,17 @@ static bool
 brep_scalar_surface_restrict_bounded(const double *input, int u_order,
     int v_order, double input_error, double u_minimum, double u_maximum,
     double v_minimum, double v_maximum, double *output,
-    double &output_error)
+    double &output_error, const double *uniform_error = nullptr)
 {
     if (!input || !output || input_error < 0.0 ||
 	    !std::isfinite(input_error) ||
 	    !brep_scalar_surface_restrict(input, u_order, v_order, u_minimum,
 		u_maximum, v_minimum, v_maximum, output))
 	return false;
+    if (uniform_error && std::isfinite(*uniform_error)) {
+	output_error = *uniform_error;
+	return true;
+    }
     const size_t count = (size_t)u_order * v_order;
     if (brep_exact_equal(u_minimum, 0.0) && brep_exact_equal(u_maximum, 1.0) && brep_exact_equal(v_minimum, 0.0) &&
 	brep_exact_equal(v_maximum, 1.0))
@@ -11597,12 +11813,37 @@ brep_scalar_surface_restrict_bounded(const double *input, int u_order,
 }
 
 
+// A convex de Casteljau step preserves the incoming absolute error.
+// Each axis takes at most two splits. For binary64, let M bound the
+// original controls and be at least DBL_MIN to cover subnormal rounding.
+// At most 60 levels (orders <= 16) keep intermediate magnitudes below
+// 2M. In units of epsilon*M, rounding the local split ratio costs at
+// most 4, its complement 2, the two products 4 and the sum 4. Allow 16
+// per level. This bound is independent of the requested subdomain.
+static double
+brep_restriction_error_bound(const double *input, int u_order, int v_order,
+    double input_error)
+{
+    double scale = DBL_MIN;
+    for (int i = 0; i < u_order * v_order; ++i)
+	scale = std::max(scale, fabs(input[i]));
+    if (scale > DBL_MAX / 2.0)
+	return INFINITY;
+    constexpr double rounding_units = 16.0;
+    const int levels = 2 * ((u_order - 1) + (v_order - 1));
+    const double roundoff = brep_interval_step(
+	rounding_units * levels * DBL_EPSILON * scale, true);
+    return brep_interval_step(input_error + roundoff, true);
+}
+
+
 extern "C" int
 _rt_brep_restrict_test(const fastf_t *input, int u_order, int v_order,
     fastf_t input_error, const fastf_t minimum[2],
-    const fastf_t maximum[2], fastf_t *output, fastf_t *output_error)
+    const fastf_t maximum[2], fastf_t *output, fastf_t *output_error,
+    fastf_t *uniform_error)
 {
-    if (!minimum || !maximum || !output_error)
+    if (!minimum || !maximum || !output_error || !uniform_error)
 	return 0;
     double error = 0.0;
     if (!brep_scalar_surface_restrict_bounded(input, u_order, v_order,
@@ -11610,6 +11851,8 @@ _rt_brep_restrict_test(const fastf_t *input, int u_order, int v_order,
 	    output, error))
 	return 0;
     *output_error = error;
+    *uniform_error = brep_restriction_error_bound(input, u_order, v_order,
+	input_error);
     return 1;
 }
 
@@ -11810,45 +12053,44 @@ brep_surface_derivative_interval(const double *values, int u_order,
 	return false;
     double minimum = DBL_MAX;
     double maximum = -DBL_MAX;
-    if (direction == 0) {
-	for (int i = 0; i < u_order - 1; ++i) {
-	    for (int j = 0; j < v_order; ++j) {
-		const brep_interval next = brep_interval_expanded(
-		    values[(size_t)(i + 1) * v_order + j] -
-			coefficient_error,
-		    values[(size_t)(i + 1) * v_order + j] +
-			coefficient_error);
-		const brep_interval previous = brep_interval_expanded(
-		    values[(size_t)i * v_order + j] - coefficient_error,
-		    values[(size_t)i * v_order + j] + coefficient_error);
-		const brep_interval value = brep_interval_scale(u_order - 1,
-		    brep_interval_add(next,
-			brep_interval_scale(-1.0, previous)));
-		minimum = std::min(minimum, value.minimum);
-		maximum = std::max(maximum, value.maximum);
-	    }
-	}
-    } else {
-	for (int i = 0; i < u_order; ++i) {
-	    for (int j = 0; j < v_order - 1; ++j) {
-		const brep_interval next = brep_interval_expanded(
-		    values[(size_t)i * v_order + j + 1] -
-			coefficient_error,
-		    values[(size_t)i * v_order + j + 1] +
-			coefficient_error);
-		const brep_interval previous = brep_interval_expanded(
-		    values[(size_t)i * v_order + j] - coefficient_error,
-		    values[(size_t)i * v_order + j] + coefficient_error);
-		const brep_interval value = brep_interval_scale(v_order - 1,
-		    brep_interval_add(next,
-			brep_interval_scale(-1.0, previous)));
-		minimum = std::min(minimum, value.minimum);
-		maximum = std::max(maximum, value.maximum);
-	    }
+    const int stride = direction == 0 ? v_order : 1;
+    const int degree = (direction == 0 ? u_order : v_order) - 1;
+    const int rows = direction == 0 ? degree : u_order;
+    const int columns = direction == 1 ? degree : v_order;
+    for (int i = 0; i < rows; ++i) {
+	for (int j = 0; j < columns; ++j) {
+	    const double *pair = values + (size_t)i * v_order + j;
+	    const brep_interval next = brep_interval_expanded(
+		pair[stride] - coefficient_error, pair[stride] + coefficient_error);
+	    const brep_interval previous = brep_interval_expanded(
+		pair[0] - coefficient_error, pair[0] + coefficient_error);
+	    const brep_interval negative = brep_interval_scale(-1.0, previous);
+	    minimum = std::min(minimum, next.minimum + negative.minimum);
+	    maximum = std::max(maximum, next.maximum + negative.maximum);
 	}
     }
-    result = brep_interval_expanded(minimum, maximum);
+    // Outward rounding and positive degree scaling are monotone, so
+    // applying both to the extrema gives the same derivative hull.
+    const brep_interval hull = brep_interval_scale(degree,
+	brep_interval_expanded(minimum, maximum));
+    result = brep_interval_expanded(hull.minimum, hull.maximum);
     return std::isfinite(result.minimum) && std::isfinite(result.maximum);
+}
+
+
+static bool
+brep_surface_jacobian_intervals(
+    const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
+    int u_order, int v_order, const double error[2],
+    brep_interval jacobian[2][2])
+{
+    for (int equation = 0; equation < 2; ++equation)
+	for (int direction = 0; direction < 2; ++direction)
+	    if (!brep_surface_derivative_interval(values[equation], u_order,
+		    v_order, direction, error[equation],
+		    jacobian[equation][direction]))
+		return false;
+    return true;
 }
 
 
@@ -11866,16 +12108,11 @@ brep_surface_function_jacobian_intervals(
     for (int equation = 0; equation < 2; ++equation) {
 	if (!brep_scalar_surface_interval_evaluate(values[equation], u_order,
 		v_order, coefficient_error[equation], root,
-		function[equation]) ||
-		!brep_surface_derivative_interval(values[equation], u_order,
-		v_order, 0, coefficient_error[equation],
-		jacobian[equation][0]) ||
-		!brep_surface_derivative_interval(values[equation], u_order,
-		v_order, 1, coefficient_error[equation],
-		jacobian[equation][1]))
+		function[equation]))
 	    return false;
     }
-    return true;
+    return brep_surface_jacobian_intervals(values, u_order, v_order,
+	coefficient_error, jacobian);
 }
 
 
@@ -12485,19 +12722,12 @@ struct brep_conditioned_surface_frame {
 
 
 static bool
-brep_conditioned_surface_frame_init(
-    const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
-    const int order[2], const double coefficient_error[2],
+brep_conditioned_surface_frame_from_jacobian(const brep_interval derivative[2][2],
     brep_conditioned_surface_frame &frame)
 {
-    brep_interval derivative[2][2];
     double midpoint[2][2];
     for (int equation = 0; equation < 2; ++equation) {
 	for (int direction = 0; direction < 2; ++direction) {
-	    if (!brep_surface_derivative_interval(values[equation], order[0],
-		    order[1], direction, coefficient_error[equation],
-		    derivative[equation][direction]))
-		return false;
 	    midpoint[equation][direction] =
 		0.5 * derivative[equation][direction].minimum +
 		0.5 * derivative[equation][direction].maximum;
@@ -12522,14 +12752,27 @@ brep_conditioned_surface_frame_init(
 }
 
 
+static bool
+brep_conditioned_surface_frame_init(
+    const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
+    const int order[2], const double coefficient_error[2],
+    brep_conditioned_surface_frame &frame)
+{
+    brep_interval derivative[2][2];
+    return brep_surface_jacobian_intervals(values, order[0], order[1],
+	coefficient_error, derivative) &&
+	brep_conditioned_surface_frame_from_jacobian(derivative, frame);
+}
+
+
 static brep_rotated_hull_status
 brep_rotated_surface_hull_status(
     const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
-    const int order[2], const double coefficient_error[2])
+    const int order[2], const double coefficient_error[2],
+    const brep_interval jacobian[2][2])
 {
     brep_conditioned_surface_frame frame;
-    if (!brep_conditioned_surface_frame_init(values, order,
-	    coefficient_error, frame))
+    if (!brep_conditioned_surface_frame_from_jacobian(jacobian, frame))
 	return BREP_ROTATED_HULL_INCONCLUSIVE;
     brep_interval hull[2];
     const size_t count = (size_t)order[0] * order[1];
@@ -12545,40 +12788,35 @@ brep_rotated_surface_hull_status(
 }
 
 
+static brep_rotated_hull_status
+brep_rotated_surface_hull_status(
+    const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
+    const int order[2], const double coefficient_error[2])
+{
+    brep_interval jacobian[2][2];
+    if (!brep_surface_jacobian_intervals(values, order[0], order[1],
+	    coefficient_error, jacobian))
+	return BREP_ROTATED_HULL_INCONCLUSIVE;
+    return brep_rotated_surface_hull_status(values, order, coefficient_error,
+	jacobian);
+}
+
+
 static bool
 brep_interval_conditioned_surface_frame_init(
     const brep_interval values[2][BREP_DIRECT_BEZIER_MAX_CVS],
     const int order[2], brep_conditioned_surface_frame &frame)
 {
     brep_interval derivative[2][2];
-    double midpoint[2][2];
     for (int equation = 0; equation < 2; ++equation) {
 	for (int direction = 0; direction < 2; ++direction) {
 	    if (!brep_interval_surface_derivative_hull(values[equation],
 		    order[0], order[1], direction,
 		    derivative[equation][direction]))
 		return false;
-	    midpoint[equation][direction] =
-		0.5 * derivative[equation][direction].minimum +
-		0.5 * derivative[equation][direction].maximum;
 	}
     }
-    const double scale[2] = {
-	hypot(midpoint[0][0], midpoint[1][0]),
-	hypot(midpoint[0][1], midpoint[1][1])
-    };
-    frame.regular_direction = scale[0] >= scale[1] ? 0 : 1;
-    const double regular_scale = scale[frame.regular_direction];
-    if (!(regular_scale > DBL_MIN) || !std::isfinite(regular_scale))
-	return false;
-    frame.transform[0][0] =
-	midpoint[0][frame.regular_direction] / regular_scale;
-    frame.transform[0][1] =
-	midpoint[1][frame.regular_direction] / regular_scale;
-    frame.transform[1][0] = -frame.transform[0][1];
-    frame.transform[1][1] = frame.transform[0][0];
-    return std::isfinite(frame.transform[0][0]) &&
-	std::isfinite(frame.transform[0][1]);
+    return brep_conditioned_surface_frame_from_jacobian(derivative, frame);
 }
 
 
@@ -15457,6 +15695,11 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
     double *next_restricted_error = first_restricted_error;
     bool root_coefficients_active = true;
     bool next_restriction = false;
+    // On a bilinear span clipping can center a transverse root on
+    // the next split. Try strict inclusion before splitting, while
+    // the root can still be interior to a single box.
+    const bool bilinear = coefficients.order[0] == 2 &&
+	coefficients.order[1] == 2;
     const size_t count = (size_t)coefficients.order[0] *
 	coefficients.order[1];
     while (pending_count) {
@@ -15588,8 +15831,8 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	bool exact_restriction_failed = false;
 	bool refinement_budget_exhausted = false;
 	double corrected_local_root[2] = {0.0, 0.0};
-	if (adaptive &&
-		box.depth >= BREP_DIRECT_SUBDIVISION_MIN_ADAPTIVE_DEPTH) {
+	if (adaptive && (bilinear ||
+		box.depth >= BREP_DIRECT_SUBDIVISION_MIN_ADAPTIVE_DEPTH)) {
 	    const ON_2dPoint seed(
 		0.5 * (box.minimum[0] + box.maximum[0]),
 		0.5 * (box.minimum[1] + box.maximum[1]));
@@ -15791,7 +16034,10 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 			span, coefficient_context);
 		    brep_trace_fold_certificates(trace, coefficients, span,
 			restricted, restricted_error, box);
-		} else {
+		} else if (!coefficient_context.short_circuit ||
+			!trace->surface_fold_certificates_deferred) {
+		    // Production only needs to know whether a full fold
+		    // pass may be required. Audits count every candidate.
 		    struct rt_brep_fold_test_result candidates = {};
 		    if (brep_fold_test_has_candidates(coefficients, restricted,
 			    restricted_error, candidates))
@@ -15825,7 +16071,7 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	    if (trace->stored_surface_boxes >=
 		    RT_BREP_TRACE_MAX_SURFACE_BOXES) {
 		trace->surface_box_overflow++;
-		if (coefficient_context.stop_on_box_overflow)
+		if (coefficient_context.short_circuit)
 		    return;
 	    } else {
 		struct rt_brep_trace_surface_box &stored =
@@ -16349,7 +16595,7 @@ brep_trace_surface_span(struct rt_brep_shot_trace *trace,
     bool trace_fold_certificates)
 {
     if (trace->prepared_selective_class_rejections ||
-	    (coefficient_context.stop_on_box_overflow && trace->surface_box_overflow))
+	    (coefficient_context.short_circuit && trace->surface_box_overflow))
 	return;
     /* Preserve cull-only rays by constructing the coefficient inputs only
      * when a prepared span survives its bounding-box tests. */
@@ -16833,7 +17079,7 @@ static void
 brep_trace_surface_spans(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct bn_tol *tol, bool trace_fold_certificates,
-    const brep_prepared_candidate_preflight *preflight, bool stop_on_box_overflow)
+    const brep_prepared_candidate_preflight *preflight, bool short_circuit)
 {
     if (!trace || !bs)
 	return;
@@ -16859,7 +17105,7 @@ brep_trace_surface_spans(struct rt_brep_shot_trace *trace,
 	return;
     }
     brep_ray_coefficient_context coefficient_context;
-    coefficient_context.stop_on_box_overflow = stop_on_box_overflow;
+    coefficient_context.short_circuit = short_circuit;
     brep_surface_bbox_cull_context cull_context;
     if (preflight)
 	cull_context = preflight->cull_context;
@@ -20776,21 +21022,40 @@ brep_clean_coincident_observations(Hits &hits, const struct xray &ray,
 	first = last;
     }
 
-    // Cancel opposite duplicate roots on the two sides of a shared edge
-    // before either can shadow the neighboring seam's near misses.
+    // At a shared edge, roundoff can put either UV just outside its trim.
+    // Opposite transverse witnesses at the same point describe a contact
+    // even when only one is classified inside. Dropping the outside witness
+    // first would turn that contact into a crossing and truncate a chord.
+    // Adjacent leaves may report the same face more than once. Remove
+    // the whole reciprocal pair, including repetitions on either side.
     for (auto i = hits.begin(); i != hits.end();) {
-	auto j = std::next(i);
-	if (j == hits.end())
-	    break;
-	if (i->hit == brep_hit::NEAR_HIT && j->hit == brep_hit::NEAR_HIT &&
-		i->direction != j->direction && *i == *j && i->face && j->face &&
-		i->face != j->face && i->m_adj_face_index == j->face->m_face_index &&
-		j->m_adj_face_index == i->face->m_face_index) {
-	    i = hits.erase(i, std::next(j));
-	    brep_legacy_cleanup_record(actions,
-		RT_BREP_LEGACY_CLEANUP_DUPLICATE_CANCEL, 2);
-	} else {
+	if (!i->closeToEdge || !i->face || i->m_adj_face_index < 0 ||
+		i->m_adj_face_index == i->face->m_face_index) {
 	    ++i;
+	    continue;
+	}
+	auto end = std::next(i);
+	bool opposite = false;
+	bool inside = i->hit == brep_hit::NEAR_HIT;
+	while (end != hits.end() && *i == *end && end->closeToEdge && end->face) {
+	    if (i->direction == end->direction) {
+		if (end->face != i->face || end->m_adj_face_index != i->m_adj_face_index)
+		    break;
+	    } else {
+		if (end->face->m_face_index != i->m_adj_face_index ||
+			end->m_adj_face_index != i->face->m_face_index)
+		    break;
+		opposite = true;
+	    }
+	    inside |= end->hit == brep_hit::NEAR_HIT;
+	    ++end;
+	}
+	if (inside && opposite) {
+	    brep_legacy_cleanup_record(actions,
+		RT_BREP_LEGACY_CLEANUP_DUPLICATE_CANCEL, std::distance(i, end));
+	    i = hits.erase(i, end);
+	} else {
+	    i = end;
 	}
     }
 }
@@ -33631,21 +33896,12 @@ brep_routing_subpatch_cached_transverse(
  * constructing a rational derivative hull for every visited child. */
 static bool
 brep_directional_root_jacobian_transverse(
-    const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
-    const int order[2], const double error[2],
-    const brep_surface_coefficients &source,
+    const brep_interval jacobian[2][2], const brep_surface_coefficients &source,
     const brep_surface_span &span, const brep_subdivision_box &box)
 {
-    if (!values || !order || !error || !span.normal_hull_valid ||
-	    !(span.normal_hull_magnitude_upper > 0.0))
+    if (!span.normal_hull_valid || !(span.normal_hull_magnitude_upper > 0.0))
 	return false;
-    brep_interval jacobian[2][2];
-    for (int equation = 0; equation < 2; ++equation)
-	for (int parameter = 0; parameter < 2; ++parameter)
-	    if (!brep_surface_derivative_interval(values[equation], order[0],
-		    order[1], parameter, error[equation],
-		    jacobian[equation][parameter]))
-		return false;
+    const int *order = source.order;
     const brep_interval determinant = brep_interval_add(
 	brep_interval_multiply(jacobian[0][0], jacobian[1][1]),
 	brep_interval_scale(-1.0,
@@ -33731,6 +33987,17 @@ private:
 };
 
 
+// Cells and their subpatches can refer to the same complete span.
+// Keep the last projection local to this ray, independent of the
+// restricted parameter box and of any shared direction cache.
+struct brep_directional_projection {
+    const brep_surface_span *source = nullptr;
+    brep_surface_coefficients coefficients;
+    double restriction_error[2];
+    bool excluded = false;
+};
+
+
 /* Return true only when every ray-visible part of this span has a normal
  * whose angle to the ray is bounded away from the grazing threshold.  Full
  * span metadata handles the common case.  An inconclusive span is refined in
@@ -33742,21 +34009,32 @@ brep_route_directional_span_transverse(
     struct rt_brep_route_decision &decision,
     const brep_surface_span &span,
     const brep_ray_coefficient_context &coefficient_context,
+    brep_directional_projection &projection,
     const brep_subdivision_box &initial_box,
     brep_route_phase_profile *route_profile)
 {
     brep_route_phase_timer continuation_timer(route_profile,
 	RT_BREP_ROUTE_PHASE_GRAZING_CONTINUATION, false);
-    brep_surface_coefficients coefficients;
-    if (!brep_surface_coefficients_init(coefficients, span,
-	    coefficient_context, false)) {
-	if (getenv("LIBRT_BREP_DIRECTIONAL_DETAIL"))
-	    bu_log("BREP directional unsupported: reason=coefficients face=%d "
-		"span=%d\n", span.face_index, span.span_index);
-	decision.directional_unsupported_spans++;
-	return false;
+    const auto &coefficients = projection.coefficients;
+    if (projection.source != &span) {
+	if (!brep_surface_coefficients_init(projection.coefficients, span,
+		coefficient_context, false)) {
+	    if (getenv("LIBRT_BREP_DIRECTIONAL_DETAIL"))
+		bu_log("BREP directional unsupported: reason=coefficients face=%d "
+		    "span=%d\n", span.face_index, span.span_index);
+	    decision.directional_unsupported_spans++;
+	    return false;
+	}
+	projection.source = &span;
+	projection.excluded = brep_surface_coefficients_excluded(coefficients);
+	if (!projection.excluded) {
+	    for (int eq = 0; eq < 2; ++eq)
+		projection.restriction_error[eq] = brep_restriction_error_bound(
+		    coefficients.value[eq], coefficients.order[0],
+		    coefficients.order[1], coefficients.error[eq]);
+	}
     }
-    if (brep_surface_coefficients_excluded(coefficients)) {
+    if (projection.excluded) {
 	decision.directional_ray_excluded_boxes++;
 	return true;
     }
@@ -33810,18 +34088,22 @@ brep_route_directional_span_transverse(
 	}
 	const brep_subdivision_box box = pending[--pending_count];
 	decision.directional_refined_boxes++;
-	const double (*values)[BREP_DIRECT_BEZIER_MAX_CVS] =
-	    coefficients.value;
+	const bool terminal = box.depth >= BREP_DIRECTIONAL_GRAZING_MAX_DEPTH;
+	const double (*values)[BREP_DIRECT_BEZIER_MAX_CVS] = coefficients.value;
 	const double *error = coefficients.error;
 	if (box.minimum[0] > 0.0 || box.maximum[0] < 1.0 ||
 		box.minimum[1] > 0.0 || box.maximum[1] < 1.0) {
-	    for (int equation = 0; equation < 2; ++equation) {
-		if (!brep_scalar_surface_restrict_bounded(
-			coefficients.value[equation], coefficients.order[0],
-			coefficients.order[1], coefficients.error[equation],
-			box.minimum[0], box.maximum[0], box.minimum[1],
-			box.maximum[1], restricted[equation],
-			restricted_error[equation])) {
+	    // A loose hull may require more subdivision. Use full interval
+	    // arithmetic before declaring a terminal box ambiguous.
+	    const bool tighten = terminal ||
+		decision.directional_refined_boxes >= box_budget;
+	    for (int eq = 0; eq < 2; ++eq) {
+		if (!brep_scalar_surface_restrict_bounded(coefficients.value[eq],
+			coefficients.order[0], coefficients.order[1],
+			coefficients.error[eq], box.minimum[0], box.maximum[0],
+			box.minimum[1], box.maximum[1], restricted[eq],
+			restricted_error[eq],
+			tighten ? nullptr : &projection.restriction_error[eq])) {
 		    if (getenv("LIBRT_BREP_DIRECTIONAL_DETAIL"))
 			bu_log("BREP directional unsupported: reason=restriction "
 			    "face=%d span=%d depth=%d\n", span.face_index,
@@ -33833,28 +34115,26 @@ brep_route_directional_span_transverse(
 	    values = restricted;
 	    error = restricted_error;
 	}
-	bool excluded = false;
-	for (int equation = 0; equation < 2; ++equation) {
-	    if (brep_coefficient_hull_excluded(values[equation],
-		    coefficient_count, error[equation])) {
-		excluded = true;
-		break;
-	    }
-	}
-	if (!excluded && brep_rotated_surface_hull_status(values,
-		coefficients.order, error) == BREP_ROTATED_HULL_EXCLUDED)
-	    excluded = true;
-	if (excluded) {
+	if (brep_coefficient_hull_excluded(values[0], coefficient_count, error[0]) ||
+		brep_coefficient_hull_excluded(values[1], coefficient_count, error[1])) {
 	    decision.directional_ray_excluded_boxes++;
 	    continue;
 	}
-
-	if (brep_directional_root_jacobian_transverse(values,
-		coefficients.order, error, coefficients, span, box)) {
-	    decision.directional_refined_transverse_boxes++;
-	    continue;
+	brep_interval jacobian[2][2];
+	if (brep_surface_jacobian_intervals(values, coefficients.order[0],
+		coefficients.order[1], error, jacobian)) {
+	    if (brep_rotated_surface_hull_status(values, coefficients.order,
+		    error, jacobian) == BREP_ROTATED_HULL_EXCLUDED) {
+		decision.directional_ray_excluded_boxes++;
+		continue;
+	    }
+	    if (brep_directional_root_jacobian_transverse(jacobian, coefficients,
+		    span, box)) {
+		decision.directional_refined_transverse_boxes++;
+		continue;
+	    }
 	}
-	if (box.depth >= BREP_DIRECTIONAL_GRAZING_MAX_DEPTH) {
+	if (terminal) {
 	    /* The determinant bound deliberately uses the cached full-span
 	     * normal magnitude.  Give a terminal child one tighter rational
 	     * derivative evaluation before declaring it ambiguous. */
@@ -34015,6 +34295,7 @@ brep_route_directional_packed_span_transverse(
     const uint64_t *cached_subpatch_transverse,
     size_t cached_subpatch_transverse_words,
     const brep_ray_coefficient_context &coefficient_context,
+    brep_directional_projection &projection,
     const brep_surface_bbox_cull_context &cull_context,
     brep_route_phase_profile *route_profile)
 {
@@ -34070,7 +34351,8 @@ brep_route_directional_packed_span_transverse(
 	}
 	const size_t left_index = 2 * work.node_index + 1;
 	if (left_index >= pack->subpatch_count) {
-	    if (!brep_route_directional_span_transverse(decision, span, coefficient_context, work.box, route_profile))
+	    if (!brep_route_directional_span_transverse(decision, span,
+		    coefficient_context, projection, work.box, route_profile))
 		return BREP_DIRECTIONAL_THREAD_CACHE_AMBIGUOUS;
 	    continue;
 	}
@@ -35904,6 +36186,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
     bool transverse = true;
     int previous_face = -1;
     bool face_cached_transverse = false;
+    brep_directional_projection projection;
     for (size_t cell_offset = 0; transverse && cell_offset < cell_count;
 	    ++cell_offset) {
 	const brep_routing_feature_cell *cell = cells[cell_offset];
@@ -36046,8 +36329,8 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 			    subpatch.normalized_maximum[parameter];
 		    }
 		    transverse = brep_route_directional_span_transverse(
-			decision, span, coefficient_context, initial_box,
-			route_profile);
+			decision, span, coefficient_context, projection,
+			initial_box, route_profile);
 		}
 		continue;
 	    }
@@ -36062,7 +36345,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 			    object_cache_entry->routing_subpatch_transverse : NULL,
 			transverse_bits_available ?
 			    object_cache_entry->routing_subpatch_transverse_words : 0,
-			coefficient_context,
+			coefficient_context, projection,
 			cull_context, route_profile);
 		if (packed == BREP_DIRECTIONAL_THREAD_CACHE_TRANSVERSE)
 		    continue;
@@ -36088,7 +36371,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		    binding.normalized_maximum[parameter];
 	    }
 	    transverse = brep_route_directional_span_transverse(decision, span,
-		coefficient_context, initial_box, route_profile);
+		coefficient_context, projection, initial_box, route_profile);
 	}
     }
     decision.directional_probe_complete = 1;
@@ -41677,7 +41960,7 @@ static int
 brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct xray &xray, const struct bn_tol *tol,
-    bool trace_fold_certificates, bool require_empty_partition, bool stop_on_box_overflow,
+    bool trace_fold_certificates, bool require_empty_partition, bool short_circuit,
     brep_hit_workspace &hits)
 {
     trace->prepared_require_surface_box_free = require_empty_partition ? 1 : 0;
@@ -41705,14 +41988,14 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
     trace->supported_vertex_records = bs->prepared_supported_vertices;
     phase_start = profile_prepared ? brep_shot_profile_now() : 0;
     brep_trace_surface_spans(trace, bs, ray, tol, trace_fold_certificates,
-	&preflight, stop_on_box_overflow);
+	&preflight, short_circuit);
     const uint64_t span_nanoseconds = profile_prepared ?
 	brep_shot_profile_now() - phase_start : 0;
     // A complete partition needs every isolated box. A fold certificate
     // can classify a box but cannot restore one lost to overflow. Audits
     // still traverse all spans to report the full extent of the failure.
     if (trace->prepared_selective_class_rejections ||
-	    (stop_on_box_overflow && trace->surface_box_overflow)) {
+	    (short_circuit && trace->surface_box_overflow)) {
 	if (profile_prepared)
 	    brep_shot_profile_observe_prepared_phases(preflight_nanoseconds,
 		span_nanoseconds, 0, 0, 0, 0, 0);
@@ -41777,19 +42060,19 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct xray &xray, const struct bn_tol *tol,
     brep_hit_workspace &hits, bool require_empty_partition = false,
-    bool stop_on_box_overflow = false)
+    bool short_circuit = false)
 {
     {
 	brep_shot_trace_init(trace);
 	brep_hit_workspace deferred_hits;
 	const int deferred_fallback = brep_try_prepared_partition_pass(trace,
 	    bs, ray, xray, tol, false, require_empty_partition,
-	    stop_on_box_overflow, deferred_hits);
+	    short_circuit, deferred_hits);
 	/* A published deferred partition already proves complete box ownership
 	 * without fold roots.  Any nonqualified result replays the established
 	 * fold path before falling back to the fast surface tree. */
 	if (deferred_fallback == RT_BREP_PREPARED_FALLBACK_NONE ||
-		(stop_on_box_overflow && trace->surface_box_overflow) ||
+		(short_circuit && trace->surface_box_overflow) ||
 		require_empty_partition ||
 		!trace->surface_fold_certificates_deferred) {
 	    if (deferred_fallback == RT_BREP_PREPARED_FALLBACK_NONE &&
@@ -41810,7 +42093,7 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
     brep_shot_trace_init(trace);
     brep_hit_workspace fold_hits;
     const int fallback = brep_try_prepared_partition_pass(trace, bs, ray,
-	xray, tol, true, false, stop_on_box_overflow, fold_hits);
+	xray, tol, true, false, short_circuit, fold_hits);
     if (fallback == RT_BREP_PREPARED_FALLBACK_NONE)
 	hits = fold_hits;
     return fallback;
@@ -43460,11 +43743,20 @@ brep_routing_build_shared_directional_span(struct brep_specific *bs,
 	brep_routing_span_normal_coefficients(span, normal, normal_order);
     static const bool use_lipschitz_normal =
 	getenv("LIBRT_BREP_EXPERIMENTAL_LIPSCHITZ_NORMAL") != NULL;
-    static const bool use_second_order_normal =
-	getenv("LIBRT_BREP_EXPERIMENTAL_SECOND_ORDER_NORMAL") != NULL;
+    // Amortize the Hessian over multiple cells of one span. Keep the
+    // direct restriction for sparse bindings and explicit control runs.
+    static const std::optional<bool> second_order = []() -> std::optional<bool> {
+	const char *value = getenv("LIBRT_BREP_EXPERIMENTAL_SECOND_ORDER_NORMAL");
+	if (!value)
+	    return std::nullopt;
+	return !BU_STR_EQUAL(value, "0");
+    }();
+    constexpr size_t quadrant_count = 4;
+    const bool use_second_order_normal = second_order.value_or(
+	brep_route_direct_enabled() && !use_lipschitz_normal &&
+	offsets[span_index + 1] - offsets[span_index] >= quadrant_count);
     brep_interval derivative_hull[3][2];
-    bool derivative_hull_available = shared_available &&
-	(use_lipschitz_normal || use_second_order_normal);
+    bool derivative_hull_available = shared_available && use_lipschitz_normal;
     for (int coordinate = 0; coordinate < 3 && derivative_hull_available;
 	    ++coordinate)
 	for (int parameter = 0; parameter < 2 && derivative_hull_available;
@@ -44505,8 +44797,9 @@ _rt_brep_routing_pack_cache_required(const struct soltab *stp)
 {
     if (!stp || stp->st_id != ID_BREP || !stp->st_specific)
 	return 0;
-    return brep_routing_pack_required_bytes(
-	(const struct brep_specific *)stp->st_specific);
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    // Per-placement pack tasks cannot own the same mutable tables.
+    return bs->local_users ? 0 : brep_routing_pack_required_bytes(bs);
 }
 
 
@@ -44539,6 +44832,9 @@ _rt_brep_routing_pack_cache_prepare(struct soltab *stp,
 	return 0;
     struct brep_specific *bs =
 	(struct brep_specific *)stp->st_specific;
+    // Even zero-budget tasks normally clear and rebuild per-solid data.
+    if (bs->local_users)
+	return 0;
     bs->routing_cell_span_packs.clear();
     bs->routing_cell_span_controls.clear();
     bs->routing_cell_span_subpatches.clear();
@@ -46460,13 +46756,12 @@ enum brep_legacy_root_fault_mode {
  * >0 HIT
  */
 static int
-rt_brep_shot_impl(struct soltab *stp, struct xray *rp,
+brep_geometry_shot(struct soltab *stp, struct xray *rp,
     struct application *ap, struct seg *seghead,
     struct rt_brep_shot_trace *trace, bool allow_prepared,
     enum brep_selective_route_mode selective_mode,
-    enum brep_legacy_root_fault_mode legacy_root_fault =
-	BREP_LEGACY_ROOT_FAULT_NONE,
-    struct rt_brep_route_test_result *route_test = NULL)
+    enum brep_legacy_root_fault_mode legacy_root_fault,
+    struct rt_brep_route_test_result *route_test)
 {
     struct brep_specific* bs;
 
@@ -47684,6 +47979,47 @@ rt_brep_shot_impl(struct soltab *stp, struct xray *rp,
 }
 
 
+static int
+rt_brep_shot_impl(struct soltab *stp, struct xray *rp,
+    struct application *ap, struct seg *seghead,
+    struct rt_brep_shot_trace *trace, bool allow_prepared,
+    enum brep_selective_route_mode selective_mode,
+    enum brep_legacy_root_fault_mode legacy_root_fault =
+	BREP_LEGACY_ROOT_FAULT_NONE,
+    struct rt_brep_route_test_result *route_test = NULL)
+{
+    const auto *bs = stp ? static_cast<const brep_specific *>(stp->st_specific) : nullptr;
+    if (!bs || !stp->st_matp || !bs->local_users)
+	return brep_geometry_shot(stp, rp, ap, seghead, trace, allow_prepared,
+	    selective_mode, legacy_root_fault, route_test);
+
+    struct xray local = *rp;
+    const fastf_t *m = stp->st_matp;
+    vect_t offset;
+    VSET(offset, rp->r_pt[X] - m[MDX], rp->r_pt[Y] - m[MDY], rp->r_pt[Z] - m[MDZ]);
+    VEC3X3MAT(local.r_pt, offset, m);
+    VEC3X3MAT(local.r_dir, rp->r_dir, m);
+
+    // Isolate the new segments so earlier solids keep their own frame.
+    struct seg segments;
+    BU_LIST_INIT(&segments.l);
+    const int count = brep_geometry_shot(stp, &local, ap, &segments, trace,
+	allow_prepared, selective_mode, legacy_root_fault, route_test);
+    struct seg *segment;
+    for (BU_LIST_FOR(segment, seg, &segments.l)) {
+	for (auto *hit : {&segment->seg_in, &segment->seg_out}) {
+	    vect_t normal;
+	    MAT3X3VEC(normal, m, hit->hit_normal);
+	    VMOVE(hit->hit_normal, normal);
+	    VJOIN1(hit->hit_point, rp->r_pt, hit->hit_dist, rp->r_dir);
+	    hit->hit_rayp = &ap->a_ray;
+	}
+    }
+    BU_LIST_INSERT_LIST(&seghead->l, &segments.l);
+    return count;
+}
+
+
 int
 rt_brep_shot(struct soltab *stp, struct xray *rp, struct application *ap,
     struct seg *seghead)
@@ -47903,6 +48239,14 @@ rt_brep_curve(struct curvature *cvp, struct hit *hitp, struct soltab *stp)
 	    !point.IsValid() || !du.IsValid() || !dv.IsValid() ||
 	    !duu.IsValid() || !duv.IsValid() || !dvv.IsValid())
 	return;
+
+    if (stp->st_matp && bs->local_users) {
+	for (auto *partial : {&du, &dv, &duu, &duv, &dvv}) {
+	    vect_t rotated;
+	    MAT3X3VEC(rotated, stp->st_matp, (*partial));
+	    partial->Set(rotated[0], rotated[1], rotated[2]);
+	}
+    }
 
     double gaussian = 0.0;
     double mean = 0.0;
@@ -50275,9 +50619,45 @@ rt_brep_plate_mode(const struct rt_db_internal *ip)
 }
 
 
-/* Version 11 recomputes edge evidence and polynomial normal bounds. */
-static const size_t BREP_PREP_CACHE_FORMAT_VERSION = 12;
-static const uint32_t BREP_PREP_CACHE_PAYLOAD_MAGIC = 0x42525036u; /* BRP6 */
+// Version 13 adds a fixed-size sample per source edge before the trees.
+static constexpr size_t BREP_PREP_CACHE_FORMAT_VERSION = 13;
+static constexpr uint32_t BREP_PREP_CACHE_PAYLOAD_MAGIC = 0x42525037u; /* BRP7 */
+static constexpr size_t BREP_CACHE_CRC_OFFSET = 4 * SIZEOF_NETWORK_LONG;
+static constexpr size_t BREP_CACHE_HEADER_BYTES = BREP_CACHE_CRC_OFFSET + SIZEOF_NETWORK_LONG;
+
+
+// Bind the evidence to the imported geometry even for direct users of
+// ft_prep_serialize outside the database cache. Check before taking
+// ownership or handing a potentially truncated record to Deserializer.
+static uint32_t
+brep_cache_crc(const ON_Brep &brep, const struct bu_external &payload)
+{
+    return ON_CRC32(brep.DataCRC(0), payload.ext_nbytes - BREP_CACHE_HEADER_BYTES,
+	payload.ext_buf + BREP_CACHE_HEADER_BYTES);
+}
+
+
+static bool
+brep_cache_samples_valid(const ON_Brep &brep, const struct bu_external &payload)
+{
+    const size_t count = brep.m_E.Count();
+    if (BU_GLONG(payload.ext_buf + 3 * SIZEOF_NETWORK_LONG) != count ||
+	    count > (payload.ext_nbytes - BREP_CACHE_HEADER_BYTES) / BREP_EDGE_SAMPLE_BYTES ||
+	    BU_GLONG(payload.ext_buf + BREP_CACHE_CRC_OFFSET) != brep_cache_crc(brep, payload))
+	return false;
+    const auto *sample = payload.ext_buf + BREP_CACHE_HEADER_BYTES;
+    for (size_t i = 0; i < count; ++i, sample += BREP_EDGE_SAMPLE_BYTES) {
+	if (sample[0] & ~(BREP_EDGE_MEASURED | BREP_EDGE_SCREENED))
+	    return false;
+	if (sample[0] & BREP_EDGE_MEASURED) {
+	    double distance;
+	    bu_cv_ntohd(reinterpret_cast<unsigned char *>(&distance), sample + 1, 1);
+	    if (!std::isfinite(distance) || distance < 0.0)
+		return false;
+	}
+    }
+    return true;
+}
 
 
 static bool
@@ -50342,7 +50722,8 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
     RT_CK_SOLTAB(stp);
     RT_CK_DB_INTERNAL(ip);
     // Cached trees require routing cells.
-    if (!version || !brep_need_prepared_data() || brep_defer_certification())
+    if (!version || !brep_need_prepared_data() || brep_defer_certification() ||
+	    (stp->st_specific && static_cast<const brep_specific *>(stp->st_specific)->local_users))
 	return -1;
     if (brep_preserves_invalid_solid(ip))
 	return -1;
@@ -50381,13 +50762,29 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 	serializer.write_uint32(BREP_PREP_CACHE_PAYLOAD_MAGIC);
 	serializer.write_uint32((uint32_t)requested_depth);
 	serializer.write_uint32(specific.bvh->childCount());
+	serializer.write_uint32(specific.brep->m_E.Count());
+	serializer.write_uint32(0); // Filled once the payload is complete.
+	auto record = specific.edge_records.begin();
+	for (int i = 0; i < specific.brep->m_E.Count(); ++i) {
+	    if (record == specific.edge_records.end() || record->edge_index != i) {
+		serializer.write_uint8(0);
+		serializer.write_double(ON_UNSET_VALUE);
+		continue;
+	    }
+	    serializer.write_uint8((record->discrepancy_measured ? BREP_EDGE_MEASURED : 0) |
+		(record->correspondence_screened ? BREP_EDGE_SCREENED : 0));
+	    serializer.write_double(record->measured_discrepancy);
+	    ++record;
+	}
+	if (record != specific.edge_records.end())
+	    return -1;
 
 	for (std::size_t child_index = 0;
 		child_index < specific.bvh->childCount(); ++child_index) {
 	    const BBNode *child = specific.bvh->child(child_index);
 	    /* A malformed or trimless imported face may still have a usable
 	     * legacy SurfaceTree but no CurveTree.  Such an object cannot be
-	     * represented by the current BRP6 stream, whose child record starts
+	     * represented by the current BRP7 stream, whose child record starts
 	     * with a CurveTree.  Decline to cache it instead of dereferencing the
 	     * missing tree; normal prep and whole-ray legacy behavior remain
 	     * available. */
@@ -50415,6 +50812,8 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 
 	*version = current_version;
 	*external = serializer.take();
+	const uint32_t checksum = htonl(brep_cache_crc(*specific.brep, *external));
+	std::memcpy(external->ext_buf + BREP_CACHE_CRC_OFFSET, &checksum, sizeof(checksum));
 	return 0;
     } else {
 	/* load from external */
@@ -50425,12 +50824,13 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 	 * is deserialized against its corresponding face in storage order. */
 	const auto *input = static_cast<const rt_brep_internal *>(ip->idb_ptr);
 	if (!input || !input->brep || !external->ext_buf ||
-		external->ext_nbytes < 3 * SIZEOF_NETWORK_LONG ||
+		external->ext_nbytes < BREP_CACHE_HEADER_BYTES ||
 		BU_GLONG(external->ext_buf) != BREP_PREP_CACHE_PAYLOAD_MAGIC ||
 		BU_GLONG(external->ext_buf + SIZEOF_NETWORK_LONG) !=
 		    static_cast<uint32_t>(requested_depth) ||
 		BU_GLONG(external->ext_buf + 2 * SIZEOF_NETWORK_LONG) !=
-		    static_cast<uint32_t>(input->brep->m_F.Count()))
+		    static_cast<uint32_t>(input->brep->m_F.Count()) ||
+		!brep_cache_samples_valid(*input->brep, *external))
 	    return 1;
 
 	brep_specific * const specific = brep_specific_new();
@@ -50446,21 +50846,18 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 	specific->is_solid = specific->brep->IsSolid(); // recompute solidity
 	const struct bn_tol *prepared_tol = stp->st_rtip ?
 	    &stp->st_rtip->rti_tol : NULL;
-	brep_build_edge_data(specific, prepared_tol);
-	brep_build_surface_data(specific);
-	brep_certify_edge_correspondences(specific);
-	brep_bound_edge_discrepancies(specific);
-	brep_build_vertex_data(specific);
-	brep_build_routing_metadata(specific);
-	brep_update_prepared_support(specific);
+	brep_prepare_certification(specific, prepared_tol, false,
+	    external->ext_buf + BREP_CACHE_HEADER_BYTES);
 	uint32_t stored_cell_count = 0;
 	std::vector<brep_routing_feature_cell> stored_cells;
 	{
-	    Deserializer deserializer(*external);
-	    (void)deserializer.read_uint32();
-	    (void)deserializer.read_uint32();
-	    const uint32_t num_children = deserializer.read_uint32();
-
+	    const uint32_t num_children = specific->brep->m_F.Count();
+	    const size_t prefix = BREP_CACHE_HEADER_BYTES +
+		BREP_EDGE_SAMPLE_BYTES * specific->brep->m_E.Count();
+	    struct bu_external trees = *external;
+	    trees.ext_buf += prefix;
+	    trees.ext_nbytes -= prefix;
+	    Deserializer deserializer(trees);
 	    for (uint32_t i = 0; i < num_children; ++i) {
 		const CurveTree * const ctree = new CurveTree(deserializer,
 		    *specific->brep->m_F.At(i));
@@ -50482,7 +50879,7 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 		stored_cells.push_back(cell);
 	    }
 	}
-	/* The decoded BRP6 stream is no longer needed.  Releasing it before
+	/* The decoded BRP7 stream is no longer needed.  Releasing it before
 	 * reconstructing the large routing store prevents cache load from holding
 	 * both representations at the prep-memory high-water mark. */
 	bu_free_external(external);
@@ -50506,27 +50903,7 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 	    return 1;
 	}
 
-	{
-	    /* Once a proper SurfaceTree is built, finalize the bounding
-	     * volumes.  This takes no time. */
-	    specific->bvh->GetBBox(stp->st_min, stp->st_max);
-
-	    // expand outer bounding box just a little bit
-	    const struct bn_tol *tol = &stp->st_rtip->rti_tol;
-	    point_t adjust;
-	    VSETALL(adjust, tol->dist < SMALL_FASTF ? SMALL_FASTF : tol->dist);
-	    VSUB2(stp->st_min, stp->st_min, adjust);
-	    VADD2(stp->st_max, stp->st_max, adjust);
-
-	    VADD2SCALE(stp->st_center, stp->st_min, stp->st_max, 0.5);
-	    vect_t work;
-	    VSUB2SCALE(work, stp->st_max, stp->st_min, 0.5);
-	    fastf_t f = work[X];
-	    V_MAX(f, work[Y]);
-	    V_MAX(f, work[Z]);
-	    stp->st_aradius = f;
-	    stp->st_bradius = MAGNITUDE(work);
-	}
+	brep_set_bounds(stp, specific, &stp->st_rtip->rti_tol);
 
 	return 0;
     }

@@ -22,9 +22,11 @@
 
 #include "common.h"
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 
+#include "bnetwork.h"
 #include "vmath.h"
 #include "bu/app.h"
 #include "bu/avs.h"
@@ -500,17 +502,24 @@ check_brep_payload_corruption_rejected(long int test_num,
 	    rt_db_get_internal(&intern, dp, rtip->rti_dbip, NULL) < 0)
 	bu_exit(1, "Test %ld: cannot prepare BREP corruption input\n",
 	    test_num);
+    constexpr size_t checksum_offset = 4 * SIZEOF_NETWORK_LONG;
+    constexpr size_t header_bytes = checksum_offset + SIZEOF_NETWORK_LONG;
     if (rt_obj_prep_serialize(source, &intern, &payload, &version) ||
-	    payload.ext_nbytes < SIZEOF_NETWORK_DOUBLE || !payload.ext_buf) {
+	    payload.ext_nbytes < header_bytes + SIZEOF_NETWORK_DOUBLE || !payload.ext_buf) {
 	rt_db_free_internal(&intern);
-	bu_exit(1, "Test %ld: cannot serialize BRP6 corruption input\n",
+	bu_exit(1, "Test %ld: cannot serialize BRP7 corruption input\n",
 	    test_num);
     }
 
-    /* Routing feature cells are the final BRP6 records.  Changing the least
+    /* Routing feature cells are the final BRP7 records.  Changing the least
      * significant byte of the last UV-domain endpoint preserves a readable
      * payload while requiring exact reconstruction validation to reject it. */
     payload.ext_buf[payload.ext_nbytes - 1] ^= 1u;
+    // Refresh the checksum so this reaches the routing cell comparison.
+    const auto *bi = static_cast<const rt_brep_internal *>(intern.idb_ptr);
+    const uint32_t checksum = htonl(ON_CRC32(bi->brep->DataCRC(0),
+	payload.ext_nbytes - header_bytes, payload.ext_buf + header_bytes));
+    std::memcpy(payload.ext_buf + checksum_offset, &checksum, sizeof(checksum));
     struct soltab corrupted = RT_SOLTAB_INIT_ZERO;
     corrupted.l.magic = RT_SOLTAB_MAGIC;
     BU_LIST_INIT(&corrupted.l2);
@@ -519,10 +528,10 @@ check_brep_payload_corruption_rejected(long int test_num,
     corrupted.st_meth = source->st_meth;
     corrupted.st_id = source->st_id;
     if (!rt_obj_prep_serialize(&corrupted, &intern, &payload, &version) ||
-	    corrupted.st_specific) {
+	    corrupted.st_specific || payload.ext_buf) {
 	bu_free_external(&payload);
 	rt_db_free_internal(&intern);
-	bu_exit(1, "Test %ld: corrupt BRP6 routing cell was accepted\n",
+	bu_exit(1, "Test %ld: corrupt BRP7 routing cell was accepted\n",
 	    test_num);
     }
     bu_free_external(&payload);
@@ -1772,7 +1781,7 @@ main(int ac, char *av[])
 	    /* Distinct BREP prep depths coexist and reload exactly. */
 	    return test_brep_depth_variants(test_num);
 	case 9:
-	    /* Race same-object shallow and deep BRP6 publication and reload. */
+	    /* Race same-object shallow and deep BRP7 publication and reload. */
 	    return test_brep_concurrent_depth_variants(rp, test_num);
 	case 10:
 	    /* Reload a real imported BREP containing unsupported leaf cells. */

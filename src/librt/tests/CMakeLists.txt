@@ -278,6 +278,17 @@ brlcad_add_test(
   NAME rt_brep_ray_incomplete_transaction_recovery
   COMMAND rt_brep_ray --incomplete-recovery-only --surface-tree-depth=3
 )
+foreach(mode fast selective deferred)
+  brlcad_add_test(
+    NAME rt_brep_ray_instances_${mode}
+    COMMAND rt_brep_ray --instances-only --surface-tree-depth=2
+  )
+  set_property(TEST rt_brep_ray_instances_${mode} PROPERTY ENVIRONMENT "LIBRT_BREP_SHARE_INSTANCES=1")
+endforeach()
+set_property(TEST rt_brep_ray_instances_fast APPEND PROPERTY ENVIRONMENT "LIBRT_BREP_SOLVER=fast")
+set_property(TEST rt_brep_ray_instances_selective rt_brep_ray_instances_deferred APPEND PROPERTY ENVIRONMENT
+  "LIBRT_BREP_ROUTE_DIRECT=1" "LIBRT_BREP_ROUTE_PUBLISH=1")
+set_property(TEST rt_brep_ray_instances_deferred APPEND PROPERTY ENVIRONMENT "LIBRT_BREP_DEFER_PREP=1")
 brlcad_add_test(
   NAME rt_brep_ray_deferred_recovery
   COMMAND rt_brep_ray --deferred-recovery-only --surface-tree-depth=2

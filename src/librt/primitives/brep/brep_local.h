@@ -25,6 +25,7 @@
 #ifndef LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H
 #define LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -462,6 +463,9 @@ struct brep_certification_entry {
  * acceleration data structure.
  */
 struct brep_specific : brep_certification_data {
+    // Zero for geometry prepared in model space. Otherwise one reference
+    // per soltab plus one while the parallel database walk is active.
+    std::atomic<size_t> local_users{0};
     ON_Brep *brep = NULL;
     BrepBoundingVolume *bvh = NULL;
     std::vector<brep_face_bvh_node> legacy_face_nodes;

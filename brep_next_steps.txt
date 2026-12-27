@@ -9,6 +9,50 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-27 BILINEAR SURFACE ISOLATION
+
+Keep both features opt-in. The 1024-square microphone now meets the
+shooting target, with first frame cost still above 1.20 times fast.
+Repeat the comparison with fixed assembly views and matched prep
+policies. For the 49 remaining microphone overflows, test conservative
+UV bounds derived from complete trim spans. Outer loop bounds alone
+would still leave 19 overflows in the diagnostic replay. Investigate
+the additional 2238 clean misses inside or overlapping those bounds.
+Require proof that the entire region is outside the trim, including
+uncertainty at edges and seams. Preserve all ambiguous boxes.
+
+The rotated component profile now has 67 uncertified attempts.
+Preserve all 23 short chords and compare both directions when
+investigating the remaining cases. Check the independent CSG
+references before changing publication policy.
+
+2026-12-27 SELECTIVE CERTIFICATION COST
+
+Before early inclusion the 256-square component views averaged 1.14
+times fast for shooting and 1.84 including tree loading and prep.
+The rotated box targets cost 1.21 times fast. With boundary targets
+included the ratio was 1.70.
+
+2026-12-27 ROTATED TANK SHOTLINES
+
+The rotated component and mixed placement comparisons pass. Keep
+instance sharing and selective publication opt-in through assembly
+qualification. Preserve the three tank CSVs and the mixed placement
+fixture. Keep the model-space camera and shotlines fixed because
+sharing can change automatic framing. Check exact edge normals
+separately from material intervals. Avoid promoting a trimmed witness
+solely to force a particular face normal at a crease.
+
+Three recovered chords were still missing from fast at depth 4.
+Keep the independent CSG references below in the decision.
+
+2026-12-27 PREPARATION AND REPEATED PLACEMENTS
+
+Compare cold and warm BRP7 prep separately from deferred prep. Profile
+the remaining directional hull and surface-tree construction costs before
+adding larger persistent records. Retain the depth, corruption, changed
+geometry and concurrent reload tests.
+
 2026-12-27 COST OF MISSES AND BOUNDARY RECOVERY
 
 Retain the oblique cylinder silhouette checks with status-2 routing.

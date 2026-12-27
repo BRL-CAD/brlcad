@@ -589,7 +589,7 @@ prep_binary_csg_model(prepared_model &model,
 
 static bool
 prep_nested_sphere_csg_model(prepared_model &model,
-    const struct bn_tol *tol, bool brep_leaves)
+    const struct bn_tol *tol, bool brep_leaves, bool rotate)
 {
     if (!tol)
 	return false;
@@ -639,6 +639,13 @@ prep_nested_sphere_csg_model(prepared_model &model,
     MAT_IDN(right);
     MAT_DELTAS(left, -8.0, 0.0, 0.0);
     MAT_DELTAS(right, 8.0, 0.0, 0.0);
+    if (rotate) {
+	// Quarter turn about Z. The loci stay fixed while the ray, UV
+	// and normal frames on the right instance change.
+	right[0] = right[5] = 0.0;
+	right[1] = -1.0;
+	right[4] = 1.0;
+    }
     struct wmember pair_members;
     BU_LIST_INIT(&pair_members.l);
     const bool pair_ok = outer_ok && inner_ok &&
@@ -689,23 +696,31 @@ partition_miss(struct application *UNUSED(ap))
 }
 
 
-static partition_result
-shoot_partitions(prepared_model &model, const sampled_ray &ray)
+static void
+shoot_partition_ray(prepared_model &model, const sampled_ray &ray,
+    decltype(application::a_hit) hit, void *result)
 {
-    partition_result result;
     struct application ap;
     RT_APPLICATION_INIT(&ap);
     ap.a_rt_i = model.rtip;
     ap.a_resource = &model.resp;
-    ap.a_hit = partition_hit;
+    ap.a_hit = hit;
     ap.a_miss = partition_miss;
     ap.a_logoverlap = rt_silent_logoverlap;
     ap.a_onehit = 0;
-    ap.a_uptr = &result;
+    ap.a_uptr = result;
     VMOVE(ap.a_ray.r_pt, ray.origin);
     VMOVE(ap.a_ray.r_dir, ray.direction);
     ap.a_ray.magic = RT_RAY_MAGIC;
     rt_shootray(&ap);
+}
+
+
+static partition_result
+shoot_partitions(prepared_model &model, const sampled_ray &ray)
+{
+    partition_result result;
+    shoot_partition_ray(model, ray, partition_hit, &result);
     return result;
 }
 
@@ -1942,6 +1957,33 @@ check_brep_cleanup_reason_reachability()
     }
     failures += check_case("duplicate-before-seam-reversed", seam,
 	5, 1, 2, RT_BREP_LEGACY_CLEANUP_NEAR_MISS_CRACK_MERGE, 1, 3);
+
+    // A ray touching a reentrant edge from inside the solid stays
+    // inside. Either trim classifier can round the point to the outside.
+    struct rt_brep_cleanup_test_hit contact[] = {
+	{1.0, -1.0, cleanup_reason_clean_hit, 0, 0, 0, -1, -1},
+	{2.0, -0.8, cleanup_reason_near_hit, 0, 1, 0, 0, 1},
+	{2.0 + duplicate, 0.2, cleanup_reason_near_miss, 1, 1, 0, 1, 0},
+	{3.0, 1.0, cleanup_reason_clean_hit, 0, 0, 0, -1, -1}
+    };
+    failures += check_case("reentrant-edge", contact, 4, 1, 2,
+	RT_BREP_LEGACY_CLEANUP_DUPLICATE_CANCEL, 2, 2);
+    for (auto &hit : contact) {
+	hit.distance = 4.0 - hit.distance;
+	hit.normal_dot = -hit.normal_dot;
+    }
+    failures += check_case("reentrant-edge-reversed", contact, 4, 1, 2,
+	RT_BREP_LEGACY_CLEANUP_DUPLICATE_CANCEL, 2, 2);
+    // Two leaves on one side may both converge to the shared edge.
+    const struct rt_brep_cleanup_test_hit repeated[] = {
+	contact[0], contact[1], contact[1], contact[2], contact[3]
+    };
+    failures += check_case("reentrant-edge-repeated", repeated, 5, 1, 2,
+	RT_BREP_LEGACY_CLEANUP_DUPLICATE_CANCEL, 3, 3);
+    contact[2].adjacent_face_index = -1;
+    failures += check_case("unrelated-trim-shadow", contact, 4, 1, 2,
+	RT_BREP_LEGACY_CLEANUP_DUPLICATE_CANCEL, 0, 2);
+
     const struct rt_brep_cleanup_test_hit grazing_negative[] = {
 	{1.0, -1.0, cleanup_reason_clean_hit, 0, 0, 0, -1, -1},
 	{1.002, 0.0, cleanup_reason_clean_hit, 0, 0, 0, -1, -1}
@@ -7159,13 +7201,20 @@ report_partition_result(const char *kind, const partition_result &result)
 }
 
 
+enum class crofton_proof {
+    equivalent,
+    prepared,
+    regular_stream,
+    regular_boxes
+};
+
+
 static int
 replay_paired_crofton_indices(const char *label,
     prepared_model &implicit_model, prepared_model &brep_model,
     const struct bn_tol *tol, const point_t bbox_min,
     const point_t bbox_max, size_t ray_count, const size_t *indices,
-    size_t index_count, bool require_regular_stream = false,
-    bool require_prepared_production = false)
+    size_t index_count, crofton_proof proof = crofton_proof::equivalent)
 {
     if (!tol || !indices || !index_count)
 	return 1;
@@ -7201,18 +7250,22 @@ replay_paired_crofton_indices(const char *label,
 	struct rt_brep_shot_trace required_trace = {};
 	int required_hits = 0;
 	bool required_trace_valid = true;
-	if (require_regular_stream || require_prepared_production) {
+	const bool require_trace = proof != crofton_proof::equivalent;
+	if (require_trace) {
 	    required_trace_valid = brep_solids.size() == 1;
 	    if (required_trace_valid) {
 		required_hits = shoot_brep_trace(brep_solids[0],
 		    brep_model.rtip, &brep_model.resp, ray, required_trace);
-		if (require_regular_stream)
+		required_trace_valid = required_hits >= 0 &&
+		    (size_t)required_hits == 2 * implicit_result.partitions &&
+		    required_trace.prepared_production_selected == 1 &&
+		    required_trace.prepared_production_fallback ==
+			RT_BREP_PREPARED_FALLBACK_NONE &&
+		    required_trace.prepared_production_hits == (size_t)required_hits &&
+		    required_trace.physical_event_complete == 1;
+		if (proof == crofton_proof::regular_stream)
 		    required_trace_valid = required_trace_valid &&
 			required_hits == 2 &&
-			required_trace.prepared_production_selected == 1 &&
-			required_trace.prepared_production_fallback ==
-			    RT_BREP_PREPARED_FALLBACK_NONE &&
-			required_trace.prepared_production_hits == 2 &&
 			required_trace.physical_event_regular_stream_attempts == 1 &&
 			required_trace.physical_event_regular_stream_certified == 1 &&
 			required_trace.physical_event_regular_stream_components == 2 &&
@@ -7220,19 +7273,14 @@ replay_paired_crofton_indices(const char *label,
 			    required_trace.stored_surface_boxes &&
 			required_trace.physical_event_regular_stream_roots == 2 &&
 			!required_trace.physical_event_regular_stream_failure_stage &&
-			required_trace.physical_event_complete == 1 &&
 			required_trace.physical_event_material_segments == 1 &&
 			required_trace.stored_physical_events == 2;
-		if (require_prepared_production)
+		if (proof == crofton_proof::regular_boxes)
 		    required_trace_valid = required_trace_valid &&
-			required_hits >= 0 &&
-			(size_t)required_hits == 2 * implicit_result.partitions &&
-			required_trace.prepared_production_selected == 1 &&
-			required_trace.prepared_production_fallback ==
-			    RT_BREP_PREPARED_FALLBACK_NONE &&
-			required_trace.prepared_production_hits ==
-			(size_t)required_hits &&
-			required_trace.physical_event_complete == 1;
+			required_hits == 2 &&
+			required_trace.surface_krawczyk_boxes == 2 &&
+			required_trace.stored_surface_boxes == 2 &&
+			brep_trace_regular_event_stream_valid(required_trace, 1);
 	    }
 	}
 	if (equivalent && required_trace_valid)
@@ -7240,16 +7288,15 @@ replay_paired_crofton_indices(const char *label,
 
 	std::printf("FAIL: %s hard Crofton ray %zu%s origin="
 	    "(%.17g %.17g %.17g) direction=(%.17g %.17g %.17g)\n",
-	    label, ray_index, !equivalent ? "" : require_regular_stream ?
+	    label, ray_index, !equivalent ? "" : proof == crofton_proof::regular_stream ?
 	    " stream ratchet" : " production ratchet",
 	    V3ARGS(ray.origin), V3ARGS(ray.direction));
 	report_partition_result("implicit", implicit_result);
 	report_partition_result("BREP", brep_result);
-	if ((require_regular_stream || require_prepared_production) &&
-		brep_solids.size() == 1)
+	if (require_trace && brep_solids.size() == 1)
 	    report_grazing_trace(label, 0.0, 0, required_trace);
 	for (size_t solid_index =
-		(require_regular_stream || require_prepared_production) ?
+		require_trace ?
 		brep_solids.size() : 0;
 		solid_index < brep_solids.size();
 		solid_index++) {
@@ -7633,12 +7680,12 @@ check_brep_leaf_csg_fixture(const char *label,
 
 
 static int
-check_nested_brep_leaf_csg_fixture(const struct bn_tol *tol)
+check_nested_brep_leaf_csg_fixture(const struct bn_tol *tol, bool shared = false)
 {
     prepared_model implicit_model;
     prepared_model brep_model;
-    if (!prep_nested_sphere_csg_model(implicit_model, tol, false) ||
-	    !prep_nested_sphere_csg_model(brep_model, tol, true)) {
+    if (!prep_nested_sphere_csg_model(implicit_model, tol, false, shared) ||
+	    !prep_nested_sphere_csg_model(brep_model, tol, true, shared)) {
 	std::printf("FAIL: nested transformed sphere shell preparation\n");
 	free_prepared_model(brep_model);
 	free_prepared_model(implicit_model);
@@ -7658,7 +7705,26 @@ check_nested_brep_leaf_csg_fixture(const struct bn_tol *tol)
 	{"right solid", {8.0, -10.0, 0.0}, {0.0, 1.0, 0.0}, 1,
 	    {5.0, 15.0}}
     };
-    const int failures = check_shared_crofton_fixture(
+    int failures = 0;
+    if (shared) {
+	const void *geometry = nullptr;
+	size_t placements = 0;
+	for (const auto *solid : prepared_model_brep_solids(brep_model)) {
+	    if (!BU_STR_EQUAL(solid->st_name, "outer.s"))
+		continue;
+	    if (!geometry)
+		geometry = solid->st_specific;
+	    if (!geometry || solid->st_specific != geometry ||
+		    (solid->st_min[X] <= 0.0 && solid->st_max[X] >= 0.0))
+		++failures;
+	    ++placements;
+	}
+	if (placements != 2 || failures) {
+	    std::printf("FAIL: expected two distinct placements sharing one BREP\n");
+	    ++failures;
+	}
+    }
+    failures += check_shared_crofton_fixture(
 	"nested-transformed-sphere-shell", NULL, tol, bbox_min, bbox_max,
 	216.0 * M_PI, (968.0 / 3.0) * M_PI, 8000, rays,
 	sizeof(rays) / sizeof(rays[0]), &implicit_model, &brep_model);
@@ -7840,8 +7906,7 @@ static int
 replay_converted_crofton_indices(const char *label,
     struct rt_db_internal *implicit_intern, const struct bn_tol *tol,
     const point_t bbox_min, const point_t bbox_max, const size_t *indices,
-    size_t index_count, bool require_regular_stream = false,
-    bool require_prepared_production = false)
+    size_t index_count, crofton_proof proof = crofton_proof::equivalent)
 {
     ON_Brep *brep = ON_Brep::New();
     OBJ[implicit_intern->idb_minor_type].ft_brep(&brep, implicit_intern,
@@ -7875,8 +7940,7 @@ replay_converted_crofton_indices(const char *label,
     }
     const int failures = replay_paired_crofton_indices(label,
 	implicit_model, brep_model, tol, bbox_min, bbox_max, 8000,
-	indices, index_count, require_regular_stream,
-	require_prepared_production);
+	indices, index_count, proof);
     free_prepared_model(brep_model);
     free_prepared_model(implicit_model);
     delete brep;
@@ -7989,18 +8053,26 @@ check_crofton_hard_case_corpus(const struct bn_tol *tol,
     cylinder_intern.idb_type = ID_TGC;
     cylinder_intern.idb_meth = &OBJ[ID_TGC];
     cylinder_intern.idb_ptr = &cylinder;
-    const size_t cylinder_indices[] = {649, 1789, 2073, 2219, 2961};
+    const crofton_proof stream_check = regular_stream_only ?
+	crofton_proof::regular_stream : crofton_proof::equivalent;
+    const size_t cylinder_indices[] = {649, 1789, 2073, 2961};
     failures += replay_converted_crofton_indices("rcc", &cylinder_intern,
 	tol, cylinder_min, cylinder_max, cylinder_indices,
 	sizeof(cylinder_indices) / sizeof(cylinder_indices[0]),
-	regular_stream_only);
+	stream_check);
+    // Early inclusion on the cap resolves this chord with two
+    // regular boxes before stream recovery is needed.
+    const size_t cap_index = 2219;
+    failures += replay_converted_crofton_indices("rcc-cap", &cylinder_intern,
+	tol, cylinder_min, cylinder_max, &cap_index, 1,
+	crofton_proof::regular_boxes);
     if (!regular_stream_only) {
 	const size_t near_trim_indices[] = {2293, 3059, 3706, 5452, 7430};
 	failures += replay_converted_crofton_indices("rcc-near-trim",
 	    &cylinder_intern, tol, cylinder_min, cylinder_max,
 	    near_trim_indices,
-	    sizeof(near_trim_indices) / sizeof(near_trim_indices[0]), false,
-	    true);
+	    sizeof(near_trim_indices) / sizeof(near_trim_indices[0]),
+	    crofton_proof::prepared);
     }
 
     struct rt_tgc_internal cone = cylinder;
@@ -8015,14 +8087,14 @@ check_crofton_hard_case_corpus(const struct bn_tol *tol,
     const size_t cone_indices[] = {649, 2219, 3053, 3684, 4103};
     failures += replay_converted_crofton_indices("truncated-cone",
 	&cone_intern, tol, cylinder_min, cylinder_max, cone_indices,
-	sizeof(cone_indices) / sizeof(cone_indices[0]), regular_stream_only);
+	sizeof(cone_indices) / sizeof(cone_indices[0]), stream_check);
     if (!regular_stream_only) {
 	const size_t near_trim_indices[] = {5055, 5736, 7431};
 	failures += replay_converted_crofton_indices(
 	    "truncated-cone-near-trim", &cone_intern, tol, cylinder_min,
 	    cylinder_max, near_trim_indices,
-	    sizeof(near_trim_indices) / sizeof(near_trim_indices[0]), false,
-	    true);
+	    sizeof(near_trim_indices) / sizeof(near_trim_indices[0]),
+	    crofton_proof::prepared);
     }
 
     struct rt_tor_internal torus = {};
@@ -8042,20 +8114,20 @@ check_crofton_hard_case_corpus(const struct bn_tol *tol,
     const size_t torus_indices[] = {122, 148, 158, 189, 198};
     failures += replay_converted_crofton_indices("torus", &torus_intern,
 	tol, torus_min, torus_max, torus_indices,
-	sizeof(torus_indices) / sizeof(torus_indices[0]), regular_stream_only);
+	sizeof(torus_indices) / sizeof(torus_indices[0]), stream_check);
     const size_t torus_rootless_stream_indices[] = {6206};
     failures += replay_converted_crofton_indices("torus-rootless-stream",
 	&torus_intern, tol, torus_min, torus_max,
 	torus_rootless_stream_indices,
 	sizeof(torus_rootless_stream_indices) /
-	sizeof(torus_rootless_stream_indices[0]), true);
+	sizeof(torus_rootless_stream_indices[0]), crofton_proof::regular_stream);
     if (!regular_stream_only) {
 	    const size_t mapped_regular_indices[] = {7393};
 	    failures += replay_converted_crofton_indices("torus-mapped-regular",
 		&torus_intern, tol, torus_min, torus_max,
 		mapped_regular_indices,
 		sizeof(mapped_regular_indices) /
-		sizeof(mapped_regular_indices[0]), false, true);
+		sizeof(mapped_regular_indices[0]), crofton_proof::prepared);
     }
 
     if (regular_stream_only)
@@ -11657,6 +11729,30 @@ check_brep_interval_enclosures()
 	}
     }
 
+    {
+	// Restrict (3u - 1)(3v - 1) to the central square. Unlike the
+	// half-split oracle, this requires rounding a local ratio of 1/3
+	// on both axes. All four exact corner values are representable.
+	const fastf_t controls[] = {1.0, -2.0, -2.0, 4.0};
+	const fastf_t minimum[] = {0.25, 0.25};
+	const fastf_t maximum[] = {0.75, 0.75};
+	const fastf_t expected[] = {0.0625, -0.3125, -0.3125, 1.5625};
+	fastf_t restricted[4], interval_error, uniform_error;
+	if (!_rt_brep_restrict_test(controls, 2, 2, 0.0, minimum, maximum,
+		restricted, &interval_error, &uniform_error)) {
+	    std::printf("FAIL: bilinear restriction unavailable\n");
+	    failures++;
+	} else {
+	    for (size_t i = 0; i < 4; ++i) {
+		const double error = fabs(restricted[i] - expected[i]);
+		if (!(error <= interval_error && error <= uniform_error)) {
+		    std::printf("FAIL: bilinear restriction enclosure corner=%zu\n", i);
+		    failures++;
+		}
+	    }
+	}
+    }
+
     for (size_t interval_index = 0; interval_index <
 	    sizeof(product_intervals) / sizeof(product_intervals[0]);
 	    ++interval_index) {
@@ -12187,12 +12283,13 @@ check_brep_interval_enclosures()
 			exact_dyadic expected[256];
 			fastf_t restricted[256] = {};
 			fastf_t restricted_error = 0.0;
+			fastf_t uniform_error = 0.0;
 			if (!exact_dyadic_surface_restrict_quarters(exact[equation],
 				u_order, v_order, minimum_quarters,
 				maximum_quarters, expected) ||
 				!_rt_brep_restrict_test(values[equation], u_order,
 				v_order, coefficient_error[equation], minimum,
-				maximum, restricted, &restricted_error)) {
+				maximum, restricted, &restricted_error, &uniform_error)) {
 			    std::printf("FAIL: interval restriction unavailable "
 				"order=%d/%d scale=%d case=%zu\n", u_order,
 				v_order, scale_exponent, restriction);
@@ -12208,12 +12305,16 @@ check_brep_interval_enclosures()
 			for (size_t i = 0; i < count; ++i) {
 			    const long double restricted_nominal =
 				exact_dyadic_value(expected[i]);
+			    // Both the directional screen and the tighter
+			    // interval restriction must enclose the oracle.
+			    const double enclosure = std::min(uniform_error, restricted_error);
 			    const long double restricted_lower = std::nextafter(
-				restricted[i] - restricted_error, -INFINITY);
+				restricted[i] - enclosure, -INFINITY);
 			    const long double restricted_upper = std::nextafter(
-				restricted[i] + restricted_error, INFINITY);
+				restricted[i] + enclosure, INFINITY);
 			    restriction_checks++;
-			    if (!std::isfinite((double)restricted_lower) ||
+			    if (!std::isfinite(uniform_error) ||
+				    !std::isfinite((double)restricted_lower) ||
 				    !std::isfinite((double)restricted_upper) ||
 				    restricted_lower >
 					restricted_nominal - exact_error ||
@@ -19327,9 +19428,8 @@ check_brep_edge_sector_box(const struct bn_tol *tol, struct rt_i *rtip,
 }
 
 
-static int
-check_brep_edge_sector_concave(const struct bn_tol *tol, struct rt_i *rtip,
-    struct resource *resource)
+static ON_Brep *
+concave_extrusion()
 {
     ON_3dPointArray points;
     points.Append(ON_3dPoint(-3.0, -3.0, 0.0));
@@ -19342,11 +19442,17 @@ check_brep_edge_sector_concave(const struct bn_tol *tol, struct rt_i *rtip,
     ON_PolylineCurve profile(points);
     ON_Extrusion extrusion;
     if (!ON_Extrusion::CreateFrom3dCurve(profile, &ON_Plane::World_xy,
-	    4.0, true, &extrusion)) {
-	std::printf("FAIL: concave edge-sector extrusion construction\n");
-	return 1;
-    }
-    ON_Brep *brep = extrusion.BrepForm();
+	    4.0, true, &extrusion))
+	return nullptr;
+    return extrusion.BrepForm();
+}
+
+
+static int
+check_brep_edge_sector_concave(const struct bn_tol *tol, struct rt_i *rtip,
+    struct resource *resource)
+{
+    ON_Brep *brep = concave_extrusion();
     if (!brep || !brep->IsSolid()) {
 	std::printf("FAIL: concave edge-sector BREP conversion\n");
 	delete brep;
@@ -19378,6 +19484,93 @@ check_brep_edge_sector_concave(const struct bn_tol *tol, struct rt_i *rtip,
     return check_brep_edge_sector_fixture("concave", brep,
 	target_edge_index, ON_3dVector(-1.0, -1.0, 0.0), tol, rtip,
 	resource);
+}
+
+
+// A diagonal through the reentrant corner stays inside the L. Each
+// placement is in a separate Z slab so the other copies cannot hide
+// a bad interval. Only the first two may share prepared geometry.
+static int
+check_mixed_placements(const struct bn_tol *tol)
+{
+    enum placement { original, rotated, mirrored, scaled, count };
+    mat_t transforms[count];
+    constexpr double slab_spacing = 10.0; // Greater than the doubled extrusion height.
+    for (int i = 0; i < count; ++i) {
+	MAT_IDN(transforms[i]);
+	MAT_DELTAS(transforms[i], 0.0, 0.0, slab_spacing * i);
+    }
+    // A 3-4-5 triangle gives an oblique rotation with known inverse.
+    transforms[rotated][0] = transforms[rotated][5] = 0.6;
+    transforms[rotated][1] = -0.8;
+    transforms[rotated][4] = 0.8;
+    transforms[mirrored][0] = -1.0;
+    transforms[scaled][15] = 0.5;
+
+    prepared_model model;
+    model.dbip = db_open_inmem();
+    auto *writer = model.dbip ? wdb_dbopen(model.dbip, RT_WDB_TYPE_DB_INMEM) : nullptr;
+    struct rt_brep_internal bi = {};
+    bi.magic = RT_BREP_INTERNAL_MAGIC;
+    bi.brep = concave_extrusion();
+    struct rt_db_internal ip;
+    RT_DB_INTERNAL_INIT(&ip);
+    ip.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    ip.idb_type = ID_BREP;
+    ip.idb_meth = &OBJ[ID_BREP];
+    ip.idb_ptr = &bi;
+    const bool exported = writer && bi.brep &&
+	export_internal_object(model.dbip, writer, &ip, "angle.s");
+    delete bi.brep;
+    struct wmember members;
+    BU_LIST_INIT(&members.l);
+    bool ready = exported;
+    for (auto &matrix : transforms)
+	ready = ready && mk_addmember("angle.s", &members.l, matrix, WMOP_UNION);
+    if (!ready || mk_lcomb(writer, "angles.r", &members, 1, NULL, NULL, NULL, 0) ||
+	    !prep_region_model(model, "angles.r", tol)) {
+	std::printf("FAIL: mixed placement preparation\n");
+	free_prepared_model(model);
+	return 1;
+    }
+
+    int failures = 0;
+    auto solids = prepared_model_brep_solids(model);
+    std::sort(solids.begin(), solids.end(), [](const auto *a, const auto *b) {
+	return a->st_center[Z] < b->st_center[Z];
+    });
+    if (solids.size() != count ||
+	    solids[original]->st_specific != solids[rotated]->st_specific ||
+	    solids[original]->st_specific == solids[mirrored]->st_specific ||
+	    solids[original]->st_specific == solids[scaled]->st_specific ||
+	    solids[mirrored]->st_specific == solids[scaled]->st_specific) {
+	std::printf("FAIL: mixed placement ownership\n");
+	++failures;
+    }
+    for (int i = 0; i < count; ++i) {
+	const auto &matrix = transforms[i];
+	const point_t corner = {-1.0, -1.0, 2.0};
+	point_t center;
+	MAT4X3PNT(center, matrix, corner);
+	const double half_chord = 2.0 * std::sqrt(2.0) / matrix[15];
+	for (double sign : {-1.0, 1.0}) {
+	    const vect_t diagonal = {sign, -sign, 0.0};
+	    sampled_ray ray;
+	    MAT3X3VEC(ray.direction, matrix, diagonal);
+	    VUNITIZE(ray.direction);
+	    VJOIN1(ray.origin, center, -2.0 * half_chord, ray.direction);
+	    const auto result = shoot_partitions(model, ray);
+	    if (result.partitions != 1 || !partition_result_valid(result, ray.direction) ||
+		    fabs(result.intervals[0].in_dist - half_chord) > tol->dist ||
+		    fabs(result.intervals[0].out_dist - 3.0 * half_chord) > tol->dist) {
+		std::printf("FAIL: mixed placement %d direction %g\n", i, sign);
+		report_partition_result("angle", result);
+		++failures;
+	    }
+	}
+    }
+    free_prepared_model(model);
+    return failures;
 }
 
 
@@ -19610,6 +19803,36 @@ check_brep_edge_sector_seam(const struct bn_tol *tol, struct rt_i *rtip,
 }
 
 
+// A normal through the center of the box meets both bilinear caps
+// on the first subdivision line. Each transverse root should occupy
+// just one certified box, independently of the direction of travel.
+static int
+check_brep_centered_chord(struct soltab *stp, struct rt_i *rtip,
+    struct resource *resource, double half_height)
+{
+    const double start = 2.0 * half_height;
+    int failures = 0;
+    for (int sign : {-1, 1}) {
+	point_t origin = {0.0, 0.0, -sign * start};
+	vect_t direction = {0.0, 0.0, (double)sign};
+	struct rt_brep_shot_trace trace;
+	const ray_result result = shoot_brep_trace_result(stp, rtip, resource,
+	    origin, direction, trace);
+	if (trace.surface_isolated_boxes != 2 || trace.surface_krawczyk_boxes != 2 ||
+		result.segments != 1 ||
+		!NEAR_EQUAL(result.in_dist, start - half_height, rtip->rti_tol.dist) ||
+		!NEAR_EQUAL(result.out_dist, start + half_height, rtip->rti_tol.dist)) {
+	    std::printf("FAIL: centered box chord sign=%d isolated=%zu certified=%zu "
+		"segments=%d t=%.17g/%.17g\n", sign, trace.surface_isolated_boxes,
+		trace.surface_krawczyk_boxes, result.segments, result.in_dist,
+		result.out_dist);
+	    failures++;
+	}
+    }
+    return failures;
+}
+
+
 static int
 check_brep_vertex_fan_transition(const struct bn_tol *tol, struct rt_i *rtip,
     struct resource *resource)
@@ -19696,7 +19919,7 @@ check_brep_vertex_fan_transition(const struct bn_tol *tol, struct rt_i *rtip,
 	{"surface-outward", target_point, diagonal},
 	{"surface-inward", target_point, -diagonal}
     };
-    int failures = 0;
+    int failures = check_brep_centered_chord(stp, rtip, resource, target_point.z);
     size_t maximum_contact_edges = 0;
     size_t maximum_near_inside_edges = 0;
     size_t maximum_near_closure_candidates = 0;
@@ -23704,6 +23927,20 @@ check_brep_plate_contract(struct rt_i *rtip, struct resource *resource)
 }
 
 
+// Assembly shots can traverse hundreds of partitions. Keep the small
+// fixed normal and interval arrays for the analytic fixtures only.
+static int
+replay_hit(struct application *ap, struct partition *head, struct seg *UNUSED(segs))
+{
+    auto &distances = *static_cast<std::vector<double> *>(ap->a_uptr);
+    for (auto *pp = head->pt_forw; pp != head; pp = pp->pt_forw) {
+	distances.push_back(pp->pt_inhit->hit_dist);
+	distances.push_back(pp->pt_outhit->hit_dist);
+    }
+    return 1;
+}
+
+
 /* Replay lines independently of the sampling bounds used by the converter.
  * The origin for each direction must be outside the assembly. Allow
  * direct replays of brep-audit records at their original model tolerance. */
@@ -23732,6 +23969,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     }
 
     bool valid = false;
+    std::vector<double> distances;
     std::cout.precision(std::numeric_limits<double>::max_digits10);
     while (std::cin >> std::ws && !std::cin.eof()) {
 	sampled_ray ray;
@@ -23742,13 +23980,11 @@ replay_partitions(const char *database, const char *region, const char *distance
 		MAGNITUDE(ray.direction) <= VDIVIDE_TOL)
 	    break;
 	VUNITIZE(ray.direction);
-	const partition_result result = shoot_partitions(model, ray);
-	if (result.overflow)
-	    break;
-	std::cout << result.partitions;
-	for (size_t i = 0; i < result.partitions; ++i)
-	    std::cout << ' ' << result.intervals[i].in_dist << ' '
-		<< result.intervals[i].out_dist;
+	distances.clear();
+	shoot_partition_ray(model, ray, replay_hit, &distances);
+	std::cout << distances.size() / 2;
+	for (double endpoint : distances)
+	    std::cout << ' ' << endpoint;
 	std::cout << '\n';
 	valid = std::cout.good();
     }
@@ -23813,6 +24049,7 @@ main(int argc, char **argv)
 	BU_STR_EQUAL(mode, "--local-root-only");
     const bool evaluation_cache_only = mode &&
 	BU_STR_EQUAL(mode, "--evaluation-cache-only");
+    const bool instances_only = mode && BU_STR_EQUAL(mode, "--instances-only");
     const bool deferred_recovery = mode &&
 	BU_STR_EQUAL(mode, "--deferred-recovery-only");
     const bool incomplete_recovery_only = deferred_recovery ||
@@ -23859,7 +24096,7 @@ main(int argc, char **argv)
 	    !status2_polycurve_throughput &&
 	    !interval_only && !degree_only && !restriction_only &&
 	    !local_root_only && !evaluation_cache_only &&
-	    !incomplete_recovery_only &&
+	    !instances_only && !incomplete_recovery_only &&
 	    !cleanup_only && !cleanup_reasons_only &&
 	    !grazing_root_only &&
 	    !trim_interval_only && !trim_classifier_only &&
@@ -23879,7 +24116,7 @@ main(int argc, char **argv)
 	    "--interval-only|"
 	    "--degree-only|--restriction-only|"
 	    "--local-root-only|--evaluation-cache-only|"
-	    "--incomplete-recovery-only|--deferred-recovery-only|"
+	    "--instances-only|--incomplete-recovery-only|--deferred-recovery-only|"
 	    "--cleanup-only|--cleanup-reasons-only|"
 	    "--grazing-root-only|"
 	    "--trim-interval-only|"
@@ -23959,6 +24196,12 @@ main(int argc, char **argv)
     rtip->rti_tol.dist_sq = rtip->rti_tol.dist * rtip->rti_tol.dist;
     rtip->rti_tol.perp = 1.0e-6;
     rtip->rti_tol.para = 1.0 - rtip->rti_tol.perp;
+    if (instances_only) {
+	int failures = check_nested_brep_leaf_csg_fixture(&rtip->rti_tol, true);
+	failures += check_mixed_placements(&rtip->rti_tol);
+	rt_i_destroy(rtip);
+	return failures ? 1 : 0;
+    }
 
     struct resource resp = {};
     rt_init_resource(&resp, 0, rtip);

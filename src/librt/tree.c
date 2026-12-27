@@ -129,6 +129,7 @@ _rt_gettree_region_start(struct db_tree_state *tsp, const struct db_full_path *p
 struct gettree_data
 {
     struct rt_cache *cache;
+    struct brep_instance_pool *brep_instances;
     rti_clbk_t callback;
     struct bu_ptbl callbacks;
 };
@@ -550,6 +551,7 @@ _rt_gettree_leaf(struct db_tree_state *tsp, const struct db_full_path *pathp, st
 	bu_ptbl_ins(&rtip->i->rti_new_solids, (long *)stp);
     }
 
+    const int deferred_brep = data->brep_instances && ip->idb_type == ID_BREP && !ip->idb_ptr;
     stp->st_id = ip->idb_type;
     stp->st_meth = &OBJ[ip->idb_type];
 
@@ -564,7 +566,12 @@ _rt_gettree_leaf(struct db_tree_state *tsp, const struct db_full_path *pathp, st
      * long as idb_ptr is set to null.  Note that the prep routine may
      * have changed st_id.
      */
-    if (rtip->rti_dbip->i->dbi_version > 4) {
+    if (deferred_brep && _rt_brep_try_instance(data->brep_instances, stp, tsp->ts_mat)) {
+	ret = 0;
+    } else if (deferred_brep &&
+	    rt_db_get_internal(ip, dp, tsp->ts_dbip, tsp->ts_mat) != ID_BREP) {
+	ret = -1;
+    } else if (rtip->rti_dbip->i->dbi_version > 4) {
 	ret = rt_cache_prep(data->cache, stp, ip);
     } else {
 	ret = rt_obj_prep(stp, ip, stp->st_rtip);
@@ -663,6 +670,14 @@ found_it:
     }
 
     return curtree;
+}
+
+
+int
+_rt_gettree_defer_brep(const struct db_tree_state *tsp, void *client_data)
+{
+    const struct gettree_data *data = (const struct gettree_data *)client_data;
+    return tsp->ts_leaf_func == _rt_gettree_leaf && data && data->brep_instances;
 }
 
 
@@ -1023,6 +1038,9 @@ rt_gettrees_and_attrs(struct rt_i *rtip, const char **attrs, int argc, const cha
 
     prev_sol_count = rtip->stats.nsolids;
     data.cache = NULL;
+    /* Solid debugging describes each imported object after prep. */
+    data.brep_instances = rtip->rti_dont_instance || (RT_G_DEBUG & RT_DEBUG_SOLIDS) ?
+	NULL : _rt_brep_instance_pool_create();
     data.callback = rtip->rti_gettrees_clbk;
     bu_ptbl_init(&data.callbacks, 8, "deferred gettree callbacks");
 
@@ -1102,6 +1120,8 @@ rt_gettrees_and_attrs(struct rt_i *rtip, const char **attrs, int argc, const cha
 	    rt_cache_close(data.cache);
 	}
     }
+
+    _rt_brep_instance_pool_destroy(data.brep_instances);
 
     /* DEBUG:  Ensure that all region trees are valid */
     for (BU_LIST_FOR(regp, region, &(rtip->HeadRegion))) {

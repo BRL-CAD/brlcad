@@ -11,6 +11,292 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-27 BILINEAR SURFACE ISOLATION
+
+Clipping a plane can center the intersection exactly on the next
+subdivision line. Waiting until depth four to try strict Krawczyk
+inclusion left several terminal boxes around one transverse root.
+On a bilinear span try the existing Newton corrector and inclusion
+test before splitting. Inconclusive roots still take the subdivision
+path. Production stops looking for deferred fold candidates after
+the first one triggers the replay condition. The replay itself and
+audit traces still examine every candidate.
+
+The centered box chord in the seam test originally retained eight
+unresolved boxes. It now certifies two in each direction. RCC Crofton
+ray 2219 now certifies the cap and wall directly. Require two regular
+boxes with matching roots, events and analytic partitions for that
+ray. Keep the stream recovery requirement for the other stream rays.
+
+At depth 2 the 256-square GTC01_A_MCF01_PRT_item.s view at azimuth
+35 and elevation 25 triggered 49 storage overflows. Of 3185 retained
+boxes in a separate replay, 2852 were unresolved bilinear boxes at
+depth 24. Counting proved intersections on single-span bilinear faces
+only established overflow on one ray. That extra pass was discarded.
+The median subdivision count moved from the 1024 reporting bucket
+to 256 with early inclusion. All 49 shots still exhausted storage and
+kept their original intervals. Replaying the set 20 times reduced
+total CPU seconds from 11.28 to 4.94 and instructions from 69.0 to
+30.6 billion. The storage limit remains 64 boxes.
+
+Continuing past overflow in a diagnostic replay produced 8235 boxes
+on the 49 rays, from 113 to 202 per ray. On faces with unchanged
+NURBS parameterization, 5266 boxes missed the cached outer loop UV
+bounds. Omitting only these would still overflow on 19 rays. The
+fast trim classifier marked 7504 corrected roots as clean misses,
+including all 5266. Omitting those 7504 would leave at most 33 boxes
+per ray. Neither the cached bounds nor a point classification proves
+exclusion of an entire box. No trim rejection was added.
+
+Two alternating trials of the 1024-square microphone render reduced
+mean shooting CPU seconds from 23.83 to 19.07 and total instructions
+from 143.7 to 113.0 billion. The pixels matched in both trials and
+in the five 256-square reference views. In a separate pair of trials
+with fast, selective used 19.83 versus 17.20 shooting CPU seconds
+(1.15 times fast). Including GETTREE and PREP brought this to 22.46
+versus 17.92 (1.25 times fast). These runs used one worker, depth 2,
+eager prep, both routing flags for selective and no disk or pack cache.
+
+In the rotated component sample the same 2690 shots attempted optional
+work with eager prep and sharing at depth 2. Publications rose from
+501 to 564. Uncertified attempts fell from 248 to 67 and event class
+rejections rose from 1941 to 2059. All 151452 material intervals were
+retained. Across the eager and four deferred configurations the
+largest change from the previous solver was below 0.000000375 mm.
+The spread between configurations was below 0.00000264 mm. Reversal
+agreed to within 0.00000226 mm. The two tank surveys passed in both
+directions at depths 2 and 3 on the extracted parts. Selective
+endpoints in the CSG surveys were unchanged, including the six
+outstanding differences at each depth.
+
+2026-12-27 SELECTIVE CERTIFICATION COST
+
+Keep one ray-plane projection for the last span visited by the
+directional probe. It is local to the shot. For nonterminal boxes use
+a uniform absolute error for both de Casteljau splits in each axis.
+The bound includes the rounded split ratio. It applies to restrictions
+of the original span, since restricting a previously rounded child would
+require carrying its error forward. Use interval restriction at the depth
+or work limit and when the uniform bound cannot be represented. Share
+the Jacobian intervals between the rotated hull and transversality
+checks. The looser bound can require extra subdivision. Exhaustion
+still routes to the more expensive check.
+
+For exact expansion arithmetic, retain only active components when
+copying sums and products. Accumulate residuals in place in the same
+order. Keep the component capacity, underflow checks and high-water
+accounting. The interval regression compares both restriction bounds
+against the exact dyadic controls and checks a rounded split ratio of
+one third against the exact corners of a bilinear patch.
+
+Two depth-2 trials reversed the order of the three runs. Use eager
+selective with both route flags, no disk or routing pack cache, and
+sharing for the rotated components. The table gives mean shooting CPU
+seconds. Component measurements include interval output. The five
+256-square views are the pylon, microphone, drive, trip compound and
+spring at azimuth 35 and elevation 25 with one shooting worker.
+
+    sample                       fast    selective before    after
+    107520 box targets           6.71             9.67        8.10
+    161280 including boundaries 16.82            44.13       28.64
+    five normal views            7.19             8.10        8.18
+
+The boundary-heavy runs retired 19.7 percent fewer instructions
+including prep. The equivalent reduction for box targets was 5.8
+percent. On 81 M1917 lines selected for uncertified attempts, repeated
+three times in both directions, shooting fell from 19.45 to 10.28 CPU
+seconds. These timings include other load on the host. In a separate
+profile, the 2690 optional decisions and 6979 candidate root records
+were identical. Of these attempts, 501 published, 1941 stopped on event
+class and 248 remained uncertified.
+
+All 30 images were identical to their respective reference images.
+Including GETTREE and PREP, the five views took 20.63 CPU seconds
+with selective and 11.21 with fast. The microphone alone cost 1.41
+times fast in shooting. Its profile recorded 49 optional attempts on
+29626 shots. All 49 exhausted surface box storage. The other four
+views made no optional attempts. At 1024 square the same microphone
+view took 24.60 versus 16.74 shooting CPU seconds in two paired trials
+with identical pixels. Its 1.47 ratio exceeds the 1.20 target even
+when prep is excluded.
+
+Each rotated sample reproduced the earlier intervals and normals
+byte for byte with eager sharing at depth 2 and in all four deferred
+configurations described below. Robust still reproduced the 46
+directed recoveries. Replaying the CSG surveys at both depths gave
+byte-identical results for all three solvers.
+
+2026-12-27 ROTATED TANK SHOTLINES
+
+The first 192 placements exposed 78 directed interval differences at
+depth 2 with sharing on versus off. Of these, 76 targeted an edge.
+Reversal alone missed errors common to both directions. In particular,
+the Mark VIII spool lost its second interval at depth 2 in both frames.
+
+For solid cleanup, cancel a reciprocal pair of opposite observations
+at the same point before discarding trim shadows. Require at least one
+inside observation. Include repeated reports of the same contact by
+adjacent leaves. Keep the existing duplicate point tolerance. Exercise
+the policy on a reentrant extrusion with an analytic chord and on mixed
+rigid, mirrored and scaled instances. On a NURBS leaf retry the four
+quadrant centers after a grazing stall or a single grazing root. The
+iteration normal can approach a silhouette even if the midpoint normal
+is transverse. The ordinary convergence and trim checks still apply.
+
+The expanded sample used 84 repeated solids per tank, each at two
+actual rigid placements. Include the 12 most frequent rotated parts
+and two samples stratified by database record size. Per placement
+shoot 160 box targets, 16 edge targets with both 0.001 mm offsets and
+16 surface tangents with both 0.001 mm offsets. Reverse each line from
+outside the part, sort the full set of solid intervals on the original
+line axis and compare counts and both endpoints. Use 0.0005 mm model
+tolerance and a 0.000005 mm comparison threshold.
+
+Selective publication with deferred prep, disk cache and routing packs
+off, depths 2 and 3, sharing off and on. Each of the four configurations
+shot 161280 directed rays, returning 151452 intervals, with 26120 rays
+crossing multiple intervals. All counts and endpoints agreed across
+depths, sharing and reversal. The largest endpoint change was 0.00000263
+mm. At depths 2 and 3 respectively, 629 and 632 directed rays changed
+a normal component by more than 0.0001 between sharing settings. All
+were aimed exactly at an edge. A crease has no unique normal. These
+tests compare solid intervals independently of the shading convention.
+
+Replay bench/brep_markviii.csv and bench/brep_m1917.csv against the
+original databases with bench/brep_replay.py --compare-solvers --depth 2
+--offset 100 --model-tolerance 0.0005 and repeat at depth 3. These are
+part-local coordinates. The expected_mm column records BREP intervals
+checked across frames and depths. Only the separate Boolean surveys
+supply CSG references. Of the 14 directed brep-depth shots, the previous
+fast solver lost an interval on ten at depth 2. The 46 brep-selective
+shots cover all 23 recovered intervals in both directions. Selective
+matched all 60 part-local shots at each depth on the original databases.
+Fast missed 23 pairs at depth 2 and 15 at depth 3. The 216 directed
+Boolean comparisons at each depth reproduced the previous results,
+including the six outstanding differences.
+
+At depth 2 with sharing, both eager and deferred selective recovered
+23 short intervals missing from fast in both directions. Robust agreed
+on all 46 directed shots and on 238 targeted edge and grazing shots.
+Fast at depth 4 still missed three pairs. The two selective runs agreed
+on every interval. Single trials of the component sample used the
+following CPU seconds in the shooting loop, including result output
+and any deferred construction. The host had other active work.
+
+    assembly       fast    eager selective    deferred selective
+    Mark VIII      8.00         18.75               24.75
+    M1917          9.30         27.51               38.17
+
+The sample deliberately concentrates on edges and grazing rays. It
+does not predict a full render ratio. With just the 107520 directed
+box targets the intervals agreed and fast used 6.54 CPU seconds versus
+9.53 for eager selective. A separate eager route profile of all targets
+recorded 2690 optional attempts and 501 publications. Estimated times
+were 12.75 seconds for cell/span checks, 1.68 for grazing continuation
+and 15.22 for optional work. The five 256-square normal views of the
+pylon, microphone, drive, trip compound and spring matched before and
+after the fixes. Total instructions rose by 0.7 to 10.6 percent.
+
+Assembly replay now streams the endpoints of all partitions without
+the analytic fixtures' eight-interval limit. For the Mark VIII use
+bench/brep_markviii_assembly.csv, --depth 2 --model-tolerance 0.0005,
+the default 20000 mm offset, both selective flags and deferred prep.
+Repeat with LIBRT_BREP_SHARE_INSTANCES=0 and 1. The middle of the
+12-interval shot at the exact edge originally lost 14.112956 mm in
+the unshared run. Both directions agreed on the shortened chord. A
+30-placement subset reproduces all 12 original partitions in each
+mode and the corrected intervals agree in both modes. On the original
+assembly the corrected shared and unshared runs agree on the complete
+12-interval edge shot in both directions. The unshared replay also
+matches all partitions on both 0.001 mm offsets in both directions.
+
+Full assembly controls began before the fixes. For each tank compare
+108 lines in both directions through the first twelve placements,
+four box targets and five surface or edge targets per placement. Use
+depth 2 with deferred selective, four prep workers, one shooting worker
+and a 15 GiB address-space limit. Compare ordered partition distances
+without region identities. The Mark VIII had the one edge discrepancy
+above in 3572 directed partitions. M1917 had no discrepancies in 40002
+directed partitions, with a maximum change of 0.0000000012 mm between
+sharing settings. Reversal moved two internal M1917 boundaries between
+touching partitions by up to 0.00031036 mm. The exterior endpoints
+after merging touching intervals agreed within 0.000000014 mm.
+
+Peak resident GiB in the controls, shared versus unshared, were 4.50
+versus 6.52 on Mark VIII and 6.77 versus 8.32 on M1917. The shared
+Mark VIII run included 36 extra lines, excluded from comparisons.
+Concurrent jobs and paging make these indicative measurements only.
+
+2026-12-27 PREPARATION AND REPEATED PLACEMENTS
+
+Direct routing uses second-order normal bounds when at least four
+cell bindings share a span. Retain the restriction fallback. Set
+LIBRT_BREP_EXPERIMENTAL_SECOND_ORDER_NORMAL to 0 or 1 for comparisons.
+The interval product evaluator shares outward-rounded Bernstein weights.
+Edge correspondence retains native curve and surface evaluation, reuses
+local knot hints, and screens distant grid points by squared distance.
+The seam proof bounds only overlapping trim spans and still requires
+continuous coverage of the requested interval.
+
+BRP7 stores two observation flags and one distance per edge (nine bytes).
+Validate geometry and payload before taking ownership. Recompute gap
+proofs, authorization under the current tolerance, and directional data.
+Deferred certification continues to bypass the persistent cache.
+
+LIBRT_BREP_SHARE_INSTANCES=1 imports and prepares a valid solid once per
+database walk for rigid rotations and translations. Each placement owns
+its bounds. Transform rays to local coordinates and return hit points,
+normals and curvature directions in model coordinates. Plates, scales,
+reflections and invalid objects retain ordinary handling. Shared geometry
+bypasses the disk cache and per-placement routing packs. Rotating the
+local box can enlarge the model bounds, so lock the camera for comparisons.
+
+The transformed sphere-shell fixture exposed a fast miss on line 4061
+at depth 2 even without sharing. Two interior angular seeds recover a
+0.174 mm chord when a revolved NURBS profile collapses at a pole.
+Keep the 8000-ray instance tests for fast, selective and deferred solves.
+Replay of 216 directed lines at each of depths 2 and 3 was unchanged.
+Four endpoint discrepancies on r.tail29 and two count discrepancies
+on rt_r.pyl1 remain at each depth.
+
+Eager selective, depth 2, 128 square, 35/25 normal shading, disk cache,
+instance sharing and routing packs off. Two trials in opposite orders
+gave the following GETTREE CPU seconds. The six images matched their
+pre-change controls byte for byte. Both FreeRunner variants still reject
+four placements of three incomplete parts.
+
+    object              previous          current
+    FreeRunner          136.30  142.39    114.92  120.37
+    microphone            2.16    2.78      1.85    2.75
+    right pylon           0.41    0.39      0.19    0.17
+    Mark VIII spring     10.35   11.11      3.40    3.50
+    Mark VIII drive       5.07    5.85      4.65    5.38
+    M1917 trip compound   1.40    1.30      1.24    1.21
+
+Warm BRP7 cache loads for the microphone used 0.90 to 0.94 CPU seconds
+versus 1.65 to 2.54 previously. On the pylon these figures were 0.08 to
+0.13 versus 0.24 to 0.44. The second-order bound can cost more during
+shooting. On the 512-square pylon the current automatic choice used
+22.33 billion instructions overall versus 20.86 billion with the setting
+forced off. On the 128-square spring the corresponding figures were
+35.01 and 79.87 billion. The images agreed in both comparisons.
+
+Full tank assemblies, fixed cameras matching the previous 128-square
+35/25 normal views, four workers, depth 2, 15 GiB address-space limit.
+Enable instance sharing, both route switches, deferred prep, normal slabs
+and prep profiling. Disable disk caching and routing packs. Use default
+512 MiB deferred retention and MALLOC_ARENA_MAX=3.
+
+    assembly     placements  preparations   GETTREE    SHOT   total   RSS
+    Mark VIII         31784          8189     70.72   53.68  132.00  4.06
+    M1917             11753          4431    110.01   54.11  168.33  6.41
+
+Times are wall seconds and RSS is peak GiB. Both completed with zero
+prep rejections. Concurrent work and paging varied across runs. Against
+the earlier reference images, 150 and 310 pixels changed respectively.
+Every channel difference was between 127 and 128 and the foreground
+masks matched. Interior partition equivalence still needs direct tests.
+
 2026-12-27 ACTIVE SPAN EVALUATION
 
 Newton evaluates common tensor products directly from the active
