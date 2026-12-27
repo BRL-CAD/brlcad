@@ -33,6 +33,7 @@
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/BRLCAD_Windows_Runtime.cmake")
 
 foreach(required IN ITEMS CMAKE_CXX_COMPILER CMAKE_OBJDUMP
     BRLCAD_RUNTIME_BUNDLE_DIRECTORY BRLCAD_RUNTIME_INVENTORY BRLCAD_RUNTIME_MANIFEST)
@@ -80,18 +81,8 @@ if(bundled_libraries)
   if(missing_dependencies)
     message(FATAL_ERROR "Unresolved MinGW runtime dependencies: ${missing_dependencies}")
   endif()
-  foreach(name IN LISTS conflicting_dependencies_FILENAMES)
-    set(paths ${conflicting_dependencies_${name}})
-    list(GET paths 0 reference)
-    file(SHA256 "${reference}" reference_hash)
-    foreach(path IN LISTS paths)
-      file(SHA256 "${path}" candidate_hash)
-      if(NOT candidate_hash STREQUAL reference_hash)
-        message(FATAL_ERROR "Conflicting MinGW runtime dependency ${name}: ${paths}")
-      endif()
-    endforeach()
-    list(APPEND dependencies "${reference}")
-  endforeach()
+  brlcad_resolve_runtime_conflicts(conflicting_dependencies duplicate_dependencies)
+  list(APPEND dependencies ${duplicate_dependencies})
   file(REAL_PATH "${BRLCAD_RUNTIME_BUNDLE_DIRECTORY}" bundle_directory)
   string(TOLOWER "${bundle_directory}" bundle_directory_lower)
   foreach(dependency IN LISTS dependencies)

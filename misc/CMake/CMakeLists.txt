@@ -12,6 +12,8 @@ set(
   BRLCAD_ExternalDeps.cmake
   BRLCAD_MacOS.cmake
   BRLCAD_MinGW_Runtime.cmake
+  BRLCAD_Windows_Runtime.cmake
+  InstallWindowsRuntime.cmake.in
   BRLCAD_Find_Package.cmake
   BRLCAD_GenerateInstallSbom.cmake.in
   BRLCAD_Install_Prefix.cmake
@@ -122,13 +124,16 @@ set(
   package_bundle_test.cmake
   bext_manifest_test.cmake
   macho_rpath_test.cmake
+  tbb_runtime_test.cmake
+  windows_runtime_test.cmake
+  windows-runtime-redistribution.md
 )
 cmakefiles(${cmake_ignore_files})
 
 cmakefiles(NOTES)
 
 if(BUILD_TESTING)
-  foreach(test_root bext-manifest-test package-bundle-test package-name-test)
+  foreach(test_root bext-manifest-test package-bundle-test package-name-test tbb-runtime-test windows-runtime-test)
     distclean("${CMAKE_CURRENT_BINARY_DIR}/${test_root}")
   endforeach()
   add_test(
@@ -141,6 +146,25 @@ if(BUILD_TESTING)
     NAME cmake-macho-rpath
     COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/macho_rpath_test.cmake"
   )
+  add_test(
+    NAME cmake-tbb-runtime
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/tbb-runtime-test"
+      "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+      "-DMODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tbb_runtime_test.cmake"
+  )
+  if(COMMAND brlcad_install_windows_runtimes AND NOT CMAKE_CROSSCOMPILING)
+    add_test(
+      NAME cmake-windows-runtime
+      COMMAND "${CMAKE_COMMAND}"
+        "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/windows-runtime-test"
+        "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+        "-DTEST_C_COMPILER=${CMAKE_C_COMPILER}"
+        "-DMODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/windows_runtime_test.cmake"
+    )
+  endif()
   add_test(
     NAME cmake-package-bundle
     COMMAND "${CMAKE_COMMAND}"

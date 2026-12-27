@@ -316,6 +316,9 @@ endfunction(BRLCAD_INCLUDE_DIRS)
 # Core routines for adding executables and libraries to the build and
 # install lists of CMake
 function(BRLCAD_ADDEXEC execname srcslist libslist)
+  if(COMMAND brlcad_register_imported_runtimes)
+    brlcad_register_imported_runtimes()
+  endif()
   cmake_parse_arguments(E "TEST;TEST_USESDATA;NO_INSTALL;NO_MAN;NO_STRICT;ALL_CXX;NO_CXX;NO_STRICT_CXX;GUI" "FOLDER;UNITY_BUILD_CODE_BEFORE_INCLUDE" "UNITY_BUILD_SKIP" ${ARGN})
 
   # Let CMAKEFILES know what's going on
@@ -849,6 +852,9 @@ function(
     local_include_dirs
   )
   cmake_parse_arguments(L "SHARED;STATIC;NO_INSTALL;NO_STRICT;ALL_CXX;NO_CXX;NO_STRICT_CXX;NO_UNITY;NO_STATIC_LINK_TEST" "FOLDER" "SHARED_SRCS;STATIC_SRCS;UNITY_BUILD_SKIP;PUBLIC_LIBS;PRIVATE_LIBS;INTERFACE_LIBS" ${ARGN})
+  if(COMMAND brlcad_register_imported_runtimes)
+    brlcad_register_imported_runtimes()
+  endif()
 
   # Let CMAKEFILES know what's going on
   cmakefiles(${srcslist} ${L_SHARED_SRCS} ${L_STATIC_SRCS})

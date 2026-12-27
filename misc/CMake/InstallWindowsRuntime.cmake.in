@@ -1,0 +1,154 @@
+# BRL-CAD
+#
+# Copyright (c) 2026 United States Government as represented by
+# the U.S. Army Research Laboratory.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+#
+# 1. Redistributions of source code must retain the above copyright
+# notice, this list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright
+# notice, this list of conditions and the following disclaimer in the
+# documentation and/or other materials provided with the distribution.
+#
+# 3. The name of the author may not be used to endorse or promote
+# products derived from this software without specific prior written
+# permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+# OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+# GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+# WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+# NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+set(runtime_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+include("@CMAKE_CURRENT_FUNCTION_LIST_DIR@/BRLCAD_Windows_Runtime.cmake")
+file(GLOB_RECURSE installed_files LIST_DIRECTORIES false "${runtime_root}/*")
+set(executables)
+set(libraries)
+set(installed_directories)
+foreach(path IN LISTS installed_files)
+  if(path MATCHES "[.][eE][xX][eE]$")
+    list(APPEND executables "${path}")
+  elseif(path MATCHES "[.][dD][lL][lL]$")
+    list(APPEND libraries "${path}")
+  else()
+    continue()
+  endif()
+  get_filename_component(directory "${path}" DIRECTORY)
+  list(APPEND installed_directories "${directory}")
+endforeach()
+if(NOT executables AND NOT libraries)
+  return()
+endif()
+list(REMOVE_DUPLICATES installed_directories)
+set(CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM windows+pe)
+set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL "@runtime_tool@")
+set(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND "@runtime_command@")
+set(runtime_directories "@runtime_directories@")
+set(runtime_hint_files "@runtime_hint_files@")
+set(selected_directories)
+foreach(hint_file IN LISTS runtime_hint_files)
+  file(STRINGS "${hint_file}" hints)
+  foreach(directory IN LISTS hints)
+    string(TOLOWER "${directory}" directory_lower)
+    string(TOLOWER "@CMAKE_BINARY_DIR@" build_lower)
+    cmake_path(IS_PREFIX build_lower "${directory_lower}" NORMALIZE in_build)
+    if(in_build)
+      continue()
+    endif()
+    list(APPEND selected_directories "${directory}")
+    string(REGEX REPLACE "/[Ll][Ii][Bb]/" "/bin/" runtime_directory "${directory}/")
+    if(IS_DIRECTORY "${runtime_directory}")
+      list(APPEND selected_directories "${runtime_directory}")
+    endif()
+  endforeach()
+endforeach()
+list(REMOVE_DUPLICATES selected_directories)
+if(POLICY CMP0207)
+  cmake_policy(SET CMP0207 NEW)
+endif()
+file(GET_RUNTIME_DEPENDENCIES
+  EXECUTABLES ${executables}
+  LIBRARIES ${libraries}
+  DIRECTORIES ${installed_directories} ${selected_directories} ${runtime_directories}
+  RESOLVED_DEPENDENCIES_VAR dependencies
+  UNRESOLVED_DEPENDENCIES_VAR missing_dependencies
+  CONFLICTING_DEPENDENCIES_PREFIX conflicting_dependencies
+  PRE_EXCLUDE_REGEXES "^[Aa][Pp][Ii]-[Mm][Ss]-" "^[Ee][Xx][Tt]-[Mm][Ss]-"
+  POST_EXCLUDE_REGEXES "^[A-Za-z]:[/\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\]")
+if(missing_dependencies)
+  message(FATAL_ERROR "Unresolved Windows runtime DLLs: ${missing_dependencies}. "
+    "Set BRLCAD_RUNTIME_SEARCH_DIRECTORIES to the selected SDK's runtime directories.")
+endif()
+brlcad_resolve_runtime_conflicts(conflicting_dependencies duplicate_dependencies)
+list(APPEND dependencies ${duplicate_dependencies})
+list(REMOVE_DUPLICATES dependencies)
+string(TOLOWER "${runtime_root}/@BIN_DIR@" runtime_bin_lower)
+cmake_path(NORMAL_PATH runtime_bin_lower)
+string(TOLOWER "${runtime_root}" runtime_root_lower)
+set(redistribution_manifests "@redistribution_manifests@")
+set(pending_dependencies)
+foreach(dependency IN LISTS dependencies)
+  get_filename_component(dependency_directory "${dependency}" DIRECTORY)
+  string(TOLOWER "${dependency_directory}" dependency_directory)
+  cmake_path(NORMAL_PATH dependency_directory)
+  if(dependency_directory STREQUAL runtime_bin_lower)
+    continue()
+  endif()
+  get_filename_component(name "${dependency}" NAME)
+  set(destination "${runtime_root}/@BIN_DIR@/${name}")
+  if(EXISTS "${destination}")
+    file(SHA256 "${dependency}" source_hash)
+    file(SHA256 "${destination}" destination_hash)
+    if(NOT source_hash STREQUAL destination_hash)
+      message(FATAL_ERROR "Runtime DLL would overwrite a different installed file: ${name}")
+    endif()
+    continue()
+  endif()
+  string(SHA256 dependency_id "${dependency}")
+  string(TOLOWER "${dependency}" dependency_lower)
+  cmake_path(IS_PREFIX runtime_root_lower "${dependency_lower}" NORMALIZE already_distributed)
+  if(NOT already_distributed)
+    brlcad_lookup_runtime_redistribution("${dependency}"
+      "runtime_package_${dependency_id}" "runtime_notices_${dependency_id}")
+  endif()
+  set(runtime_notice_destination_${dependency_id}
+    "${runtime_root}/@DOC_DIR@/legal/other/system-runtime/${runtime_package_${dependency_id}}")
+  foreach(notice IN LISTS runtime_notices_${dependency_id})
+    get_filename_component(notice_name "${notice}" NAME)
+    string(TOLOWER "${runtime_notice_destination_${dependency_id}}/${notice_name}" notice_key)
+    string(SHA256 notice_id "${notice_key}")
+    file(SHA256 "${notice}" notice_hash)
+    if(DEFINED notice_hash_${notice_id} AND NOT notice_hash_${notice_id} STREQUAL notice_hash)
+      message(FATAL_ERROR "Conflicting runtime notice: ${notice_key}")
+    endif()
+    set(notice_hash_${notice_id} "${notice_hash}")
+  endforeach()
+  list(APPEND pending_dependencies "${dependency}")
+endforeach()
+# Validate all external artifacts before copying any additional DLLs.
+foreach(dependency IN LISTS pending_dependencies)
+  string(SHA256 dependency_id "${dependency}")
+  if(runtime_notices_${dependency_id})
+    file(INSTALL DESTINATION "${runtime_notice_destination_${dependency_id}}"
+      TYPE FILE FILES ${runtime_notices_${dependency_id}})
+  endif()
+  file(INSTALL DESTINATION "${runtime_root}/@BIN_DIR@" TYPE SHARED_LIBRARY FILES "${dependency}")
+endforeach()
+
+# Local Variables:
+# tab-width: 8
+# mode: cmake
+# indent-tabs-mode: t
+# End:
+# ex: shiftwidth=2 tabstop=8

@@ -3026,6 +3026,7 @@ set(BRLCAD_COMPILE_USER $ENV{USERNAME})
 string(STRIP "${BRLCAD_COMPILE_USER}" BRLCAD_COMPILE_USER)
 
 if(MSVC OR MINGW)
+  include(BRLCAD_Windows_Runtime)
   # By default, do not warn when built on machines using only VS Express
   # From: http://www.cmake.org/pipermail/cmake/2011-May/044166.html
   if(NOT DEFINED CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS)
@@ -3057,6 +3058,7 @@ if(MSVC OR MINGW)
     include(InstallRequiredSystemLibraries)
   endif()
   function(brlcad_stage_runtime_libraries)
+    brlcad_register_runtime_paths(${ARGN})
     foreach(runtime IN LISTS ARGN)
       get_filename_component(runtime_name "${runtime}" NAME)
       configure_file("${runtime}"
@@ -3801,6 +3803,9 @@ endforeach(ad ${ALL_DIRS})
 #------------------------------------------------------------------------------
 # Generate the SBOM after all other install rules so it describes the actual
 # install or CPack staging tree rather than the build tree.
+if(COMMAND brlcad_install_windows_runtimes)
+  brlcad_install_windows_runtimes()
+endif()
 get_property(BRLCAD_BEXT_COMPONENT_MANIFEST GLOBAL PROPERTY BRLCAD_BEXT_COMPONENT_MANIFEST)
 get_property(BRLCAD_BEXT_SBOM GLOBAL PROPERTY BRLCAD_BEXT_SBOM)
 get_property(

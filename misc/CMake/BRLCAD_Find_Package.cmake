@@ -185,6 +185,9 @@ macro(brlcad_find_package pkg_name)
     # value - we want to ONLY eliminate it from the cache, so stash
     # the value.
     set(${nc}_tmp ${${nc}})
+    if(COMMAND brlcad_register_runtime_paths)
+      brlcad_register_runtime_paths("${nc}" "${${nc}}")
+    endif()
     # Clear the cache entry
     unset(${nc} CACHE)
     # Restore the working value with a non-cache set.
