@@ -2562,6 +2562,7 @@ brep_affine_line(const ON_CurveProxy &proxy)
 struct brep_discrepancy_query {
     const brep_correspondence_samples &lifts;
     const ON_3dPoint &edge_point;
+    int lift_sample;
     double distance;
 };
 
@@ -2601,7 +2602,12 @@ brep_edge_trim_parameter_in_domain(const ON_BrepEdge &edge,
     best_parameter = std::max(search_domain.Min(),
 	std::min(search_domain.Max(), best_parameter));
     ON_3dPoint initial_lift;
-    if (!brep_trim_lift_at(trim, best_parameter, initial_lift, NULL))
+    // Normalizing an edge parameter can lose precision. Reuse the
+    // corresponding grid lift only for an identical trim parameter.
+    if (query && brep_exact_equal(best_parameter,
+	    query->lifts.parameter(search_domain, query->lift_sample)))
+	initial_lift = query->lifts.points[query->lift_sample];
+    else if (!brep_trim_lift_at(trim, best_parameter, initial_lift, NULL))
 	return false;
     double best_distance = initial_lift.DistanceTo(edge_point);
     if (!std::isfinite(best_distance))
@@ -2748,19 +2754,37 @@ brep_curve_closest_parameter(const ON_BrepEdge &curve, const ON_3dPoint &point,
 }
 
 
-/* Retain the former bounded sampler as diagnostic evidence only.  Production
- * edge/seam eligibility is assigned later by the global proof. */
+// Each nonempty span requires the same interior observations. A trim
+// that cannot fit the screen would always fail after exhausting its
+// budget. Count nonempty spans before projecting any of its samples.
+static constexpr int BREP_SCREEN_SAMPLES_PER_SPAN = 4;
+static constexpr int BREP_SCREEN_MAX_SAMPLES = 256;
+
+
+static bool
+brep_prepare_screen_trim(const ON_BrepTrim &trim, ON_NurbsCurve &nurbs)
+{
+    if (!trim.GetNurbForm(nurbs) || nurbs.m_order < 2 ||
+	    nurbs.m_cv_count < nurbs.m_order)
+	return false;
+    // Repeated knots can put the upper bound over budget even when
+    // all nonempty spans fit.
+    constexpr int max_spans = BREP_SCREEN_MAX_SAMPLES / BREP_SCREEN_SAMPLES_PER_SPAN;
+    return nurbs.m_cv_count - nurbs.m_order + 1 <= max_spans ||
+	nurbs.SpanCount() <= max_spans;
+}
+
+
+// The sample screen is necessary for edge and vertex witnesses.
+// The complete correspondence and gap proofs are still required.
 static bool
 brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
-    const ON_BrepTrim &trim, const brep_correspondence_samples &edge_samples)
+    const ON_BrepTrim &trim, const ON_NurbsCurve &nurbs,
+    const brep_correspondence_samples &edge_samples)
 {
     const ON_BrepFace *face = trim.Face();
     const ON_Surface *surface = face ? face->SurfaceOf() : NULL;
     if (!surface || trim.m_ei != edge.m_edge_index)
-	return false;
-    ON_NurbsCurve nurbs;
-    if (!trim.GetNurbForm(nurbs) || nurbs.m_order < 2 ||
-	    nurbs.m_cv_count < nurbs.m_order)
 	return false;
     const ON_Interval edge_domain = edge.Domain();
     const ON_3dPoint &edge_start = edge_samples.points[0];
@@ -2776,7 +2800,6 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 	    1024.0 * DBL_EPSILON * edge_coordinate_scale)
 	return false;
 
-    size_t samples = 0;
     int edge_hint = 0, trim_hint = 0, surface_hint[2] = {};
     bool have_previous_parameter = false;
     double previous_edge_parameter = 0.0;
@@ -2789,11 +2812,9 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 	const double upper = nurbs.m_knot[span_index + nurbs.m_order - 1];
 	if (!(lower < upper))
 	    continue;
-	for (int sample = 1; sample <= 4; ++sample) {
-	    if (++samples > 256)
-		return false;
+	for (int sample = 1; sample <= BREP_SCREEN_SAMPLES_PER_SPAN; ++sample) {
 	    const double trim_parameter = lower +
-		((double)sample / 5.0) * (upper - lower);
+		((double)sample / (BREP_SCREEN_SAMPLES_PER_SPAN + 1)) * (upper - lower);
 	    ON_3dPoint uv;
 	    ON_3dVector trim_derivative;
 	    if (!nurbs.Ev1Der(trim_parameter, uv, trim_derivative, 0, &trim_hint) ||
@@ -2833,7 +2854,7 @@ brep_edge_trim_correspondence_regular(const ON_BrepEdge &edge,
 		return false;
 	}
     }
-    return samples > 0;
+    return have_previous_parameter;
 }
 
 
@@ -2861,7 +2882,8 @@ brep_edge_discrepancy(const ON_Brep &brep, const ON_BrepEdge &edge,
 	}
 	const int stride = straight && brep_affine_line(edge) ? edge_samples.intervals : 1;
 	for (int sample = 0; sample <= edge_samples.intervals; sample += stride) {
-	    brep_discrepancy_query query{lifts, edge_samples.points[sample], 0.0};
+	    const int lift_sample = trim.m_bRev3d ? lifts.intervals - sample : sample;
+	    brep_discrepancy_query query{lifts, edge_samples.points[sample], lift_sample, 0.0};
 	    double trim_parameter = 0.0;
 	    if (straight) {
 		// A collapsed chord needs the complete uncached search.
@@ -2966,9 +2988,12 @@ brep_build_edge_data(struct brep_specific *bs, const struct bn_tol *tol,
 	    }
 	    record.discrepancy_measured = valid && brep_edge_discrepancy(brep, edge,
 		samples, record.measured_discrepancy);
+	    ON_NurbsCurve first, second;
 	    record.correspondence_screened = valid &&
-		brep_edge_trim_correspondence_regular(edge, brep.m_T[first_trim], samples) &&
-		brep_edge_trim_correspondence_regular(edge, brep.m_T[second_trim], samples);
+		brep_prepare_screen_trim(brep.m_T[first_trim], first) &&
+		brep_prepare_screen_trim(brep.m_T[second_trim], second) &&
+		brep_edge_trim_correspondence_regular(edge, brep.m_T[first_trim], first, samples) &&
+		brep_edge_trim_correspondence_regular(edge, brep.m_T[second_trim], second, samples);
 	}
 	if (record.tolerance_inferred && record.discrepancy_measured)
 	    record.tolerance = std::max(record.tolerance,
@@ -4547,8 +4572,22 @@ brep_boundary_controls(const ON_NurbsCurve &curve, int begin, int end,
 {
     for (int i = begin; i < end + curve.Order() - 1; ++i) {
 	ON_3dPoint cv;
-	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, cv) ||
-		!box.Set(cv, i != begin))
+	const double weight = curve.Weight(i);
+	if (!(weight > 0.0) || !std::isfinite(weight) ||
+		!curve.GetCV(i, cv) || !cv.IsValid() || !box.Set(cv, i != begin))
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+brep_boundary_controls(const ON_PolylineCurve &curve, int begin, int end,
+    ON_BoundingBox &box)
+{
+    for (int i = begin; i <= end; ++i) {
+	const ON_3dPoint &point = curve.m_pline[i];
+	if (!point.IsValid() || !box.Set(point, i != begin))
 	    return false;
     }
     return true;
@@ -4575,12 +4614,9 @@ brep_build_boundary_index(brep_specific &bs)
 	for (int k = 0; k < spans; k += BREP_BOUNDARY_BLOCK_SPANS) {
 	    const int end = std::min(k + BREP_BOUNDARY_BLOCK_SPANS, spans);
 	    ON_BoundingBox box;
-	    bool valid = true;
-	    if (nurbs)
-		valid = brep_boundary_controls(*nurbs, k, end, box);
-	    else
-		for (int j = k; j <= end && valid; ++j)
-		    valid = box.Set(poly->m_pline[j], j != k);
+	    const bool valid = nurbs ?
+		brep_boundary_controls(*nurbs, k, end, box) :
+		brep_boundary_controls(*poly, k, end, box);
 	    if (!valid || !box.IsValid()) {
 		bs.boundary_boxes.resize(start);
 		break;
@@ -4625,6 +4661,11 @@ brep_build_legacy_face_hierarchy(struct brep_specific *bs)
 
 
 static void
+brep_tighten_face_box(const brep_specific &bs, const brep_face_record &record,
+    ON_BoundingBox &box);
+
+
+static void
 brep_build_prepared_face_bvh(struct brep_specific *bs)
 {
     if (!bs)
@@ -4642,6 +4683,7 @@ brep_build_prepared_face_bvh(struct brep_specific *bs)
 	    return;
 	brep_face_bvh_build_item item;
 	item.bbox = record.bbox;
+	brep_tighten_face_box(*bs, record, item.bbox);
 	item.index = record_index;
 	face_items.push_back(item);
     }
@@ -42760,6 +42802,164 @@ brep_routing_control_bbox(
 
 
 static bool
+brep_restricted_span_bbox(const brep_surface_span &span, const int order[2],
+    const double normalized_minimum[2], const double normalized_maximum[2],
+    brep_interval component[4][BREP_DIRECT_BEZIER_MAX_CVS],
+    ON_BoundingBox &box)
+{
+    const brep_surface_control_access control_access =
+	brep_surface_control_access_init(span);
+    for (int u = 0; u < order[0]; ++u) {
+	for (int v = 0; v < order[1]; ++v) {
+	    ON_4dPoint cv;
+	    if (!brep_surface_control_point(control_access, span.surface,
+		    u, v, cv) || !cv.IsValid() || !(cv.w > 0.0) ||
+		    !std::isfinite(cv.w))
+		return false;
+	    const size_t index = (size_t)u * order[1] + v;
+	    const double value[4] = {cv.x, cv.y, cv.z, cv.w};
+	    for (int coordinate = 0; coordinate < 4; ++coordinate)
+		component[coordinate][index] = {
+		    value[coordinate], value[coordinate]};
+	}
+    }
+    for (int coordinate = 0; coordinate < 4; ++coordinate)
+	if (!brep_interval_surface_restrict(component[coordinate], order[0],
+		order[1], normalized_minimum[0], normalized_maximum[0],
+		normalized_minimum[1], normalized_maximum[1],
+		component[coordinate]))
+	    return false;
+
+    brep_routing_subpatch_bbox bbox;
+    if (!brep_routing_control_bbox(component,
+	    (size_t)order[0] * order[1], bbox))
+	return false;
+    box = bbox.bbox;
+    return true;
+}
+
+
+// Bound the complete underlying curves. A proxy may reverse or shorten
+// its curve, but neither operation can enlarge the control hull.
+static bool
+brep_trim_control_box(const ON_BrepTrim &trim, ON_BoundingBox &box)
+{
+    const ON_Curve *curve = trim.TrimCurveOf();
+    if (!curve || curve->Dimension() != 2 ||
+	    (trim.m_type != ON_BrepTrim::mated &&
+	     trim.m_type != ON_BrepTrim::boundary))
+	return false;
+    if (const auto *line = ON_LineCurve::Cast(curve))
+	return line->m_line.IsValid() && box.Set(line->m_line.from, false) &&
+	    box.Set(line->m_line.to, true);
+    if (const auto *nurbs = ON_NurbsCurve::Cast(curve)) {
+	const int spans = nurbs->CVCount() - nurbs->Order() + 1;
+	return spans > 0 && brep_boundary_controls(*nurbs, 0, spans, box);
+    }
+    if (const auto *poly = ON_PolylineCurve::Cast(curve)) {
+	const int spans = poly->m_pline.SegmentCount();
+	return spans > 0 && brep_boundary_controls(*poly, 0, spans, box);
+    }
+    return false;
+}
+
+
+// A face can occupy only a small part of its support surface. Narrow
+// the spatial index while retaining the original solver domains, span
+// controls and bounds for independent surface and edge proofs.
+static void
+brep_tighten_face_box(const brep_specific &bs, const brep_face_record &record,
+    ON_BoundingBox &box)
+{
+    if (record.nurb_form_status != 1 && !record.status2_revolution_interval_map)
+	return;
+    const ON_BrepFace &face = bs.brep->m_F[record.face_index];
+    ON_BoundingBox uv;
+    double padding[2] = {BREP_EDGE_MISS_TOLERANCE, BREP_EDGE_MISS_TOLERANCE};
+    const ON_Interval domain[2] = {face.Domain(0), face.Domain(1)};
+    bool have_outer = false;
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const ON_BrepLoop *loop = face.Loop(i);
+	if (!loop || !loop->TrimCount() ||
+		(loop->m_type != ON_BrepLoop::outer && loop->m_type != ON_BrepLoop::inner))
+	    return;
+	have_outer = have_outer || loop->m_type == ON_BrepLoop::outer;
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const ON_BrepTrim *trim = loop->Trim(j);
+	    ON_BoundingBox hull;
+	    if (!trim || !brep_trim_control_box(*trim, hull) || !hull.IsValid())
+		return;
+	    uv.Union(hull);
+	    // Most native faces already fill the domain. Further trims
+	    // can only enlarge the hull.
+	    if (uv.m_min.x <= domain[0].Min() && uv.m_max.x >= domain[0].Max() &&
+		    uv.m_min.y <= domain[1].Min() && uv.m_max.y >= domain[1].Max())
+		return;
+	    for (int axis = 0; axis < 2; ++axis) {
+		const double tolerance = trim->m_tolerance[axis];
+		if (!(tolerance >= 0.0) || !std::isfinite(tolerance))
+		    return;
+		padding[axis] = std::max(padding[axis], tolerance);
+	    }
+	}
+    }
+    if (!have_outer || !uv.IsValid())
+	return;
+
+    ON_Interval region[2];
+    bool smaller = false;
+    for (int axis = 0; axis < 2; ++axis) {
+	region[axis] = domain[axis];
+	// Periodic images can cross the seam. Keep the full closed axis.
+	if (face.IsClosed(axis))
+	    continue;
+	const double scale = std::max(1.0, std::max(fabs(domain[axis].Min()),
+	    fabs(domain[axis].Max())));
+	const double margin = padding[axis] +
+	    BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
+	region[axis].Set(std::max(domain[axis].Min(),
+		std::nextafter(uv.m_min[axis] - margin, -INFINITY)),
+	    std::min(domain[axis].Max(),
+		std::nextafter(uv.m_max[axis] + margin, INFINITY)));
+	smaller = smaller || region[axis].Min() > domain[axis].Min() ||
+	    region[axis].Max() < domain[axis].Max();
+    }
+    ON_Interval mapped[2];
+    if (!smaller || !brep_routing_surface_domain_to_nurbs(&bs,
+	    record.face_index, region, mapped))
+	return;
+
+    ON_BoundingBox restricted;
+    for (size_t i = 0; i < record.span_count; ++i) {
+	const brep_surface_span &span = bs.surface_spans[record.span_begin + i];
+	if (span.singular_side_mask)
+	    return;
+	if (!brep_routing_intervals_overlap(mapped[0], span.surface_domain[0]) ||
+	    !brep_routing_intervals_overlap(mapped[1], span.surface_domain[1]))
+	    continue;
+	double minimum[2], maximum[2];
+	if (!brep_routing_cell_span_normalized_domain(mapped, span,
+		minimum, maximum))
+	    return;
+	if (minimum[0] <= 0.0 && minimum[1] <= 0.0 &&
+		maximum[0] >= 1.0 && maximum[1] >= 1.0) {
+	    restricted.Union(span.bbox);
+	    continue;
+	}
+	const int order[2] = {span.surface.Order(0), span.surface.Order(1)};
+	brep_interval component[4][BREP_DIRECT_BEZIER_MAX_CVS];
+	ON_BoundingBox span_box;
+	if (!brep_restricted_span_bbox(span, order, minimum, maximum,
+		component, span_box))
+	    return;
+	restricted.Union(span_box);
+    }
+    if (restricted.IsValid())
+	box = restricted;
+}
+
+
+static bool
 brep_routing_split_subpatch_midpoint(
     const brep_interval *input, const int order[2], int direction,
     brep_interval *left, brep_interval *right)
@@ -42921,35 +43121,9 @@ brep_routing_build_cell_span_pack(struct brep_specific *bs,
 	return false;
 
     brep_interval component[4][BREP_DIRECT_BEZIER_MAX_CVS];
-    const brep_surface_control_access control_access =
-	brep_surface_control_access_init(span);
-    for (int u = 0; u < pack.order[0]; ++u) {
-	for (int v = 0; v < pack.order[1]; ++v) {
-	    ON_4dPoint cv;
-	    if (!brep_surface_control_point(control_access, span.surface,
-		    u, v, cv) || !cv.IsValid() || !(cv.w > 0.0) ||
-		    !std::isfinite(cv.w))
-		return false;
-	    const size_t index = (size_t)u * pack.order[1] + v;
-	    const double value[4] = {cv.x, cv.y, cv.z, cv.w};
-	    for (int coordinate = 0; coordinate < 4; ++coordinate)
-		component[coordinate][index] = {
-		    value[coordinate], value[coordinate]};
-	}
-    }
-    for (int coordinate = 0; coordinate < 4; ++coordinate) {
-	if (!brep_interval_surface_restrict(component[coordinate],
-		pack.order[0], pack.order[1], normalized_minimum[0],
-		normalized_maximum[0], normalized_minimum[1],
-		normalized_maximum[1], component[coordinate]))
-	    return false;
-    }
-
-    brep_routing_subpatch_bbox complete_bbox;
-    if (!brep_routing_control_bbox(component, pack.control_count,
-	    complete_bbox))
+    if (!brep_restricted_span_bbox(span, order, normalized_minimum,
+	    normalized_maximum, component, pack.bbox))
 	return false;
-    pack.bbox = complete_bbox.bbox;
     if (brep_bbox_coordinate_scale(pack.bbox,
 	    pack.bbox_coordinate_scale))
 	pack.bbox_coordinate_scale_valid = true;
@@ -43010,34 +43184,9 @@ brep_routing_build_directional_subpatch(const brep_surface_span &span,
     }
 
     brep_interval component[4][BREP_DIRECT_BEZIER_MAX_CVS];
-    const brep_surface_control_access control_access =
-	brep_surface_control_access_init(span);
-    for (int u = 0; u < order[0]; ++u) {
-	for (int v = 0; v < order[1]; ++v) {
-	    ON_4dPoint cv;
-	    if (!brep_surface_control_point(control_access, span.surface,
-		    u, v, cv) || !cv.IsValid() || !(cv.w > 0.0) ||
-		    !std::isfinite(cv.w))
-		return false;
-	    const size_t index = (size_t)u * order[1] + v;
-	    const double value[4] = {cv.x, cv.y, cv.z, cv.w};
-	    for (int coordinate = 0; coordinate < 4; ++coordinate)
-		component[coordinate][index] = {
-		    value[coordinate], value[coordinate]};
-	}
-    }
-    for (int coordinate = 0; coordinate < 4; ++coordinate)
-	if (!brep_interval_surface_restrict(component[coordinate], order[0],
-		order[1], normalized_minimum[0], normalized_maximum[0],
-		normalized_minimum[1], normalized_maximum[1],
-		component[coordinate]))
-	    return false;
-
-    brep_routing_subpatch_bbox bbox;
-    if (!brep_routing_control_bbox(component,
-	    (size_t)order[0] * order[1], bbox))
+    if (!brep_restricted_span_bbox(span, order, normalized_minimum,
+	    normalized_maximum, component, subpatch.bbox))
 	return false;
-    subpatch.bbox = bbox.bbox;
     if (brep_bbox_coordinate_scale(subpatch.bbox,
 	    subpatch.bbox_coordinate_scale))
 	subpatch.bbox_coordinate_scale_valid = true;

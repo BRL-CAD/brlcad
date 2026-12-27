@@ -19833,6 +19833,156 @@ check_brep_centered_chord(struct soltab *stp, struct rt_i *rtip,
 }
 
 
+static ON_Brep *
+brep_test_unit_box()
+{
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(-1, -1, -1), ON_3dPoint(1, -1, -1),
+	ON_3dPoint(1, 1, -1), ON_3dPoint(-1, 1, -1),
+	ON_3dPoint(-1, -1, 1), ON_3dPoint(1, -1, 1),
+	ON_3dPoint(1, 1, 1), ON_3dPoint(-1, 1, 1)
+    };
+    return ON_BrepBox(corners);
+}
+
+
+static struct soltab *
+prep_brep_test_box(struct rt_i *rtip, ON_Brep *box)
+{
+    box->SetTrimIsoFlags();
+    struct rt_brep_internal geometry = {};
+    geometry.magic = RT_BREP_INTERNAL_MAGIC;
+    geometry.brep = box;
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_type = ID_BREP;
+    intern.idb_meth = &OBJ[ID_BREP];
+    intern.idb_ptr = &geometry;
+    struct soltab *stp = box->IsValid() && box->IsSolid() ?
+	prep_solid(rtip, &intern, ID_BREP) : NULL;
+    if (!stp)
+	delete geometry.brep;
+    return stp;
+}
+
+
+// Double interior knots increase the knot count without consuming
+// extra samples. Exercise both sides of the 256-sample cutoff with
+// identical geometry, including an over-budget second trim.
+static int
+check_brep_edge_screen_budget(struct rt_i *rtip, struct resource *resource)
+{
+    ON_Brep *box = brep_test_unit_box();
+    if (!box)
+	return 1;
+    constexpr int max_spans = 64;
+    constexpr int degree = 2;
+    for (int i : {0, 1}) {
+	ON_BrepTrim &trim = box->m_T[box->m_E[i].m_ti[i]];
+	ON_NurbsCurve *curve = ON_NurbsCurve::New();
+	const ON_Interval domain = trim.Domain();
+	const int spans = max_spans + i;
+	bool valid = curve && trim.GetNurbForm(*curve) && curve->IncreaseDegree(degree);
+	for (int j = 1; valid && j < spans; ++j)
+	    valid = curve->InsertKnot(domain.ParameterAt((double)j / spans), degree);
+	const int index = valid && curve->SpanCount() == spans ? box->AddTrimCurve(curve) : -1;
+	if (index < 0 || !box->SetTrimCurve(trim, index)) {
+	    std::printf("FAIL: construct box trim with %d spans\n", spans);
+	    if (index < 0)
+		delete curve;
+	    delete box;
+	    return 1;
+	}
+    }
+    struct soltab *stp = prep_brep_test_box(rtip, box);
+    if (!stp) {
+	std::printf("FAIL: edge screen box prep\n");
+	return 1;
+    }
+    point_t origin = {0.0, 0.0, -2.0};
+    vect_t direction = {0.0, 0.0, 1.0};
+    struct rt_brep_shot_trace trace;
+    (void)shoot_brep_trace_result(stp, rtip, resource, origin, direction, trace);
+    int failures = 0;
+    for (int i : {0, 1}) {
+	const struct rt_brep_trace_edge *edge = brep_trace_edge(trace, i);
+	if (!edge || !edge->discrepancy_measured ||
+		(bool)edge->correspondence_screened != (i == 0)) {
+	    std::printf("FAIL: %d spans measured=%d screened=%d\n", max_spans + i,
+		edge ? edge->discrepancy_measured : -1,
+		edge ? edge->correspondence_screened : -1);
+	    failures++;
+	}
+    }
+    free_solid(stp);
+    return failures;
+}
+
+
+// Extend the support surfaces without moving their trims. A line through
+// the extensions alone should never reach a surface solve. Lines within
+// the edge envelope must still reach trim and seam classification.
+static int
+check_brep_trimmed_face_bounds(struct rt_i *rtip, struct resource *resource)
+{
+    ON_Brep *box = brep_test_unit_box();
+    if (!box)
+	return 1;
+    for (int i = 0; i < box->m_S.Count(); ++i) {
+	ON_NurbsSurface *surface = ON_NurbsSurface::Cast(box->m_S[i]);
+	if (!surface || !surface->MakeRational()) {
+	    std::printf("FAIL: extended box surface %d\n", i);
+	    delete box;
+	    return 1;
+	}
+	for (int axis = 0; axis < 2; ++axis) {
+	    const ON_Interval domain = surface->Domain(axis);
+	    const ON_Interval extended(domain.Min() - domain.Length(),
+		domain.Max() + domain.Length());
+	    // Put a full span outside the trim and leave the next one
+	    // partially covered, without changing the geometry.
+	    const double knot = 0.5 * (extended.Min() + domain.Min());
+	    if (!surface->Extend(axis, extended) ||
+		    !surface->InsertKnot(axis, knot, 1)) {
+		std::printf("FAIL: extend box surface %d axis %d\n", i, axis);
+		delete box;
+		return 1;
+	    }
+	}
+    }
+    struct soltab *stp = prep_brep_test_box(rtip, box);
+    if (!stp) {
+	std::printf("FAIL: extended box prep\n");
+	return 1;
+    }
+
+    int failures = check_brep_centered_chord(stp, rtip, resource, 1.0);
+    const double near_offset = 0.5 * BREP_EDGE_MISS_TOLERANCE;
+    for (int sign : {-1, 1}) {
+	for (double offset : {-near_offset, near_offset, 1.0}) {
+	    point_t origin = {1.0 + offset, 0.0, -2.0 * sign};
+	    vect_t direction = {0.0, 0.0, (double)sign};
+	    struct rt_brep_shot_trace trace;
+	    const ray_result result = shoot_brep_trace_result(stp, rtip, resource,
+		origin, direction, trace);
+	    const bool near_edge = offset <= near_offset;
+	    if ((near_edge && trace.surface_isolated_boxes < 2) ||
+		    (!near_edge && (trace.candidate_surface_spans || result.segments)) ||
+		    (offset < 0.0 && result.segments != 1)) {
+		std::printf("FAIL: extended box sign=%d offset=%g candidates=%zu "
+		    "isolated=%zu segments=%d\n", sign, offset,
+		    trace.candidate_surface_spans, trace.surface_isolated_boxes,
+		    result.segments);
+		failures++;
+	    }
+	}
+    }
+    free_solid(stp);
+    return failures;
+}
+
+
 static int
 check_brep_vertex_fan_transition(const struct bn_tol *tol, struct rt_i *rtip,
     struct resource *resource)
@@ -24413,6 +24563,8 @@ main(int argc, char **argv)
 	failures += check_brep_cleanup_reason_reachability();
     }
     if (run_directed) {
+	failures += check_brep_trimmed_face_bounds(rtip, &resp);
+	failures += check_brep_edge_screen_budget(rtip, &resp);
 	failures += check_skew_tgc(rtip, &resp, false);
 	failures += check_skew_tgc(rtip, &resp, true);
 	for (size_t repeat = 0; repeat < 16; ++repeat) {

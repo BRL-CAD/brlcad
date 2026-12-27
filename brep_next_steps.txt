@@ -9,17 +9,42 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-27 DEFERRED EDGE SAMPLING
+
+Keep selective certification and instance sharing opt-in. Check
+both the cold first frame and shooting time with route profiling
+off. The edge sampler now skips impossible screens. Preserve the
+64/65-span regression, all recorded edge measurements and the
+independent discrepancy and correspondence proofs.
+
+For first-frame cost, profile CurveTree construction on the phone
+and tanks. CurveTree::subdivideCurve evaluates both endpoints
+before deciding to split and again for leaf bounds. BRNode then
+evaluates both endpoints and tests the entire trim for linearity
+per leaf. Measure sharing those exact results across leaves of the
+same curve. Preserve leaf order, bounding boxes and cached trim
+decisions. For selective-only cost, measure the interval surface
+products and the remaining edge projections separately.
+
+Use the 49 microphone rays as a seam stress test. Start with edge
+879 between faces 160 and 172. Reproduce the overlapping trims in
+a solid with known analytic intervals, then vary the overlap into
+a gap and reverse the shot. Require a unique material transition
+before publishing anything. Merging by distance alone could erase
+a short chord. Include microphone-15 as a negative control for
+shared-edge ownership. Resolve the face 164 corrector failures on
+microphone-25 and microphone-35 separately.
+
+The part now fits the 64-box limit on all 49 shots. Retain full
+fast partitions on incomplete proofs. The full GTA02 close view
+has different rays and still reports ten box overflows with
+routing diagnostics enabled.
+
 2026-12-27 BILINEAR SURFACE ISOLATION
 
-Keep both features opt-in. The 1024-square microphone now meets the
-shooting target, with first frame cost still above 1.20 times fast.
-Repeat the comparison with fixed assembly views and matched prep
-policies. For the 49 remaining microphone overflows, test conservative
-UV bounds derived from complete trim spans. Outer loop bounds alone
-would still leave 19 overflows in the diagnostic replay. Investigate
-the additional 2238 clean misses inside or overlapping those bounds.
-Require proof that the entire region is outside the trim, including
-uncertainty at edges and seams. Preserve all ambiguous boxes.
+The 1024-square microphone met the shooting target with first frame
+cost still above 1.20 times fast. Preserve all ambiguous boxes when
+testing tighter bounds, including uncertainty at edges and seams.
 
 The rotated component profile now has 67 uncertified attempts.
 Preserve all 23 short chords and compare both directions when

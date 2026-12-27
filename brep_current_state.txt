@@ -11,6 +11,180 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-27 DEFERRED EDGE SAMPLING
+
+Check both trims of a two-trim edge before projecting interior
+samples. The existing limit of 256 observations at four per span
+always rejects a trim with more than 64 nonempty spans. When the
+knot count alone cannot guarantee a fit, count nonempty spans in
+the converted NURBS curve. A directed box test uses double knots
+at 64 and 65 spans and checks both the screen and the independent
+discrepancy measurement. Both builds pass that test.
+
+For discrepancy measurements, reuse the point on the surface
+already evaluated at the corresponding trim grid parameter. Account
+for reversed trims and evaluate normally if the normalized edge
+parameter does not map back exactly. Keep the original search,
+tie order, tolerance rules, certification and cache format.
+
+A separate comparison ran the edge sampler on all 59956 two-trim
+edges from the GTA02 assembly database and four rotated tank subsets.
+The measurement flags, hexadecimal discrepancy values and screen
+flags matched exactly. The phone alone had 6488 over-budget trim
+checks. With counters disabled, the sampler harness used 196.06
+billion user instructions before and 130.53 billion after.
+
+The fixed 128-square GTA02 close view used one worker, depth 2,
+shared instances, deferred prep, both selective routing switches
+and no disk cache, routing packs or route diagnostics. These are
+means of two runs in opposite order and one fast reference run.
+
+    solver                GETTREE    SHOT    user CPU   instructions
+    selective before        48.80   49.54       97.37        528.28
+    selective after         47.88   39.92       87.04        475.50
+    fast                    49.21    5.56       53.75        276.76
+
+Times are CPU seconds and instructions are billions in user mode.
+GETTREE and SHOT are internal timers. User CPU covers the process.
+Concurrent tests varied wall time and memory pressure. All images
+matched byte for byte, with four prep failures on the same three
+objects. This view still exceeds the first-frame target.
+
+Separate perf runs split user cycles at the first sampled deferred
+certificate build. After that point, the screen fell from 32% to
+17% of cycles, total edge construction from 45% to 33% and deferred
+certificate prep from 56% to 47%. Interval surface products now
+account for 22%. Before that point CurveTree subdivision accounted
+for 32% and cell classification for 20%. These are inclusive
+estimates and can overlap.
+
+The microphone replay matched 98 directed references at each of
+depths 2, 3 and 4. All 60 tank references passed at depths 2 and 3.
+At both depths the CSG comparisons matched the prepared face bounds
+build byte for byte, including the four r.tail29 endpoint and two
+rt_r.pyl1 count discrepancies.
+
+All five rotated tank configurations matched their prior output
+byte for byte, with 161280 directed shots and 151452 intervals
+per configuration. Both 128-square full assemblies repeated the
+four-worker fixed-camera setup below with no prep failures and
+identical pixels. Under the 15 GiB address-space limit, Mark VIII
+peaked at 3.03 GiB resident and M1917 at 5.19 GiB. The host was
+paging. One trial per assembly with concurrent tests establishes
+completion but gives limited timing and memory comparisons.
+Shooting CPU seconds changed from 91.43 to 86.14 and from 149.47
+to 139.91 respectively. Total user CPU changed little, from
+271.87 to 270.79 and from 520.14 to 517.08.
+
+MICROPHONE SEAM DIAGNOSTICS
+
+In the 49 forward shots from bench/brep_gta02_microphone.csv,
+each fast root list after trim classification contained one pair
+of consecutive entries or consecutive exits. A separate UV winding
+check using sampled trim polylines agreed with the inside/outside
+classification of all 317 reported roots. This is a diagnostic
+check of reported points and cannot establish root completeness.
+
+On 48 shots the two faces share an edge. Both roots projected
+within its declared tolerance. On 35 shots that edge was 879
+between faces 160 and 172. The exit distances differed by 0.00088
+to 0.17680 mm and their order varied. Projecting the midpoint of
+each pair to the edge and finding the corresponding point on each
+trim gave 3D separations of 0.389 to 0.436 mm. The declared edge
+tolerance is 1.263 mm. The part passes the solid and manifold
+checks. These measurements show substantial geometric overlap
+despite consistent topology. They do not identify a unique exit.
+
+On microphone-15 the two entering faces 46 and 365 have no shared
+edge. Their roots differ by 1.318 mm. The fast partition starts
+at the later entry. The intervening topology includes face 47,
+whose support intersects the line outside the trim. Keep this
+case separate from shared-edge handling. On microphone-25 and
+microphone-35 the corrector still fails on face 164 before event
+validation. No fallback or publication rules changed.
+
+2026-12-27 PREPARED FACE BOUNDS
+
+Tighten the prepared face BVH using the full underlying trim curves.
+For line, polyline and positive-weight NURBS controls, include every
+loop and pad the UV range by trim tolerance, the near-edge envelope
+and roundoff. Retain the entire parameter range on closed axes. Use
+the existing certified rectangle map for qualified revolutions and
+the identity for status 1. Restrict the intersecting Bezier spans
+with outward interval arithmetic and bound their homogeneous control
+points. Keep the original box if any required bound is unavailable.
+The surface and edge solvers retain the original controls and domains.
+There are no new persistent records or changes to cache formats.
+
+The directed box test extends all six underlying surfaces and adds
+knots outside the trims. The original solver isolated two roots per
+direction on a line through just the extensions. The tightened index
+rejects both candidates and retains the centered chord and the roots
+within half the edge tolerance on both sides of the trim.
+
+For the 49 depth-2 microphone rays the diagnostic box count fell from
+8235 to 631 with a maximum of 29 per ray. Of the 2238 clean misses
+overlapping the cached outer UV box on status-1 faces, 2093 disappeared.
+The diagnostic classifier retained all 46 near misses. A bilinear-only
+trial removed the overflows but did not reduce replay work. Restricting
+the curved spans as well reduced mean CPU time for 20 repetitions
+from 5.67 to 4.54 seconds and instructions from 30.58 to 24.14 billion.
+All intervals matched. The storage limit is still 64. The physical
+event check declined 47 shots with odd event counts. The other two
+had unresolved correctors on revolution face 164, spans 2596 and 2598.
+All 49 retained the fast intervals.
+
+Replay bench/brep_gta02_microphone.csv with bench/brep_replay.py
+against the same converted GTA02 assembly using --compare-solvers.
+The references are depth-2 intervals from before this change. They
+check stability and do not supply an independent geometry oracle.
+All three solver modes matched 98 directed shots at each of depths
+2, 3 and 4. The two most frequent odd streams involved faces 46,
+160 and 172 with two leaving events and one entering event.
+
+Depths 2 and 3 passed the 60 directed tank references, including all
+23 short chords in both directions. The independent CSG references
+returned the same 210 matches, four r.tail29 endpoint differences
+and two rt_r.pyl1 count differences per depth. The selective interval
+lists did not change.
+
+Across the five rotated tank configurations described below, each
+of the 161280 directed shots returned exactly the same endpoints as
+before tightening, including all 151452 intervals. The maximum spread
+between configurations remained below 0.00000264 mm. No reversal
+failed at the 0.000005 mm threshold.
+
+The two 128-square tank renders repeated the fixed-camera setup
+below with four workers, shared instances and deferred selective
+prep at depth 2 under a 15 GiB limit. Each pair of images matched
+byte for byte with zero prep failures. Compare shooting CPU seconds
+and peak resident GiB before and after the change.
+
+    assembly    solids    SHOT before  after    RSS before  after
+    Mark VIII    31784          93.13  91.43          3.89   4.04
+    M1917        11753         150.71 149.47          6.21   6.19
+
+Each tank had one run per version during concurrent tests. These
+measurements demonstrate memory fit and image stability. The small
+timing differences need repeated isolated runs to establish a gain.
+
+The two alternating 1024-square microphone trials averaged 20.23
+versus 19.27 shooting CPU seconds and 112.89 versus 108.15 billion
+instructions overall. The five 256-square part images also matched.
+The fixed-camera 128-square GTA02 close view used three workers,
+shared instances, depth 2, deferred prep and no disk or pack cache.
+Previous selective, updated selective and fast produced identical
+pixels for the same 306 solids with the same four prep failures.
+Total CPU seconds were 96.66, 99.60 and 53.77 respectively. Full
+phone speed did not improve in this test.
+
+In a separate single-worker run with no route profiling, perf samples
+from the shooting window attributed 57% of user cycles to deferred
+certificate preparation, including 46% in brep_build_edge_data and
+32% in brep_edge_trim_correspondence_regular. These percentages
+overlap. Route profiling changes when deferred data are acquired.
+The shot timer alone omits work before its start.
+
 2026-12-27 BILINEAR SURFACE ISOLATION
 
 Clipping a plane can center the intersection exactly on the next

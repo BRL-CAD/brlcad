@@ -43,6 +43,7 @@ file(
 )
 
 cmakefiles(
+  brep_gta02_microphone.csv
   brep_gta02_oracle.cmake
   brep_havoc_disputed.csv
   brep_havoc_edges.csv
