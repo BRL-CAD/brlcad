@@ -17,7 +17,7 @@
 # The default run performs one warm-up and seven measured trials for a Cobb
 # sphere and a multi-face imported object.  The branch and baseline order is
 # reversed on alternate trials.  Prep caching and opt-in BREP profiling are
-# disabled.  Set INCLUDE_LEGACY=OFF to omit the branch's legacy-only control,
+# disabled.  Set INCLUDE_FAST=OFF to omit the branch's fast-only control,
 # INCLUDE_ROUTED=ON to add the opt-in nonduplicated router,
 # ROUTED_PUBLICATION=ON to give its certified optional work selective
 # publication authority, ROUTED_MISSING_ROOT_PROBE=ON to measure the
@@ -29,10 +29,10 @@
 # be redirected with IMPORTED_DATABASE and IMPORTED_OBJECT.  PROCESSORS,
 # AZIMUTH, and ELEVATION select a scaling/view configuration.  CPU and wall
 # throughput are reported separately so multi-CPU scaling is measurable.
-# When routed and legacy lanes are both selected, their per-trial CPU- and
+# When routed and fast lanes are both selected, their per-trial CPU- and
 # wall-time ratios and the observed median of those paired ratios are also
 # reported, preserving the benefit of the deliberately alternating order.  Set
-# REQUIRE_ROUTED_LEGACY_MATCH=ON when this driver is used as a qualification
+# REQUIRE_ROUTED_FAST_MATCH=ON when this driver is used as a qualification
 # gate rather than as an exploratory benchmark.  SURFACE_TREE_DEPTH,
 # LIGHT_MODEL selects an optional material-independent RT lighting mode.
 # DIRECTIONAL_CACHE_DEPTH, DIRECTIONAL_GRAZING_BOX_BUDGET, and
@@ -60,8 +60,11 @@ endif()
 if(NOT DEFINED WARMUPS)
   set(WARMUPS 1)
 endif()
-if(NOT DEFINED INCLUDE_LEGACY)
-  set(INCLUDE_LEGACY ON)
+# Accept existing benchmark scripts and keep archived CSV lane identifiers.
+if(DEFINED INCLUDE_LEGACY AND NOT DEFINED INCLUDE_FAST)
+  set(INCLUDE_FAST "${INCLUDE_LEGACY}")
+elseif(NOT DEFINED INCLUDE_FAST)
+  set(INCLUDE_FAST ON)
 endif()
 if(NOT DEFINED INCLUDE_ROUTED)
   set(INCLUDE_ROUTED OFF)
@@ -81,8 +84,10 @@ endif()
 if(NOT DEFINED KEEP_IMAGES)
   set(KEEP_IMAGES OFF)
 endif()
-if(NOT DEFINED REQUIRE_ROUTED_LEGACY_MATCH)
-  set(REQUIRE_ROUTED_LEGACY_MATCH OFF)
+if(DEFINED REQUIRE_ROUTED_LEGACY_MATCH AND NOT DEFINED REQUIRE_ROUTED_FAST_MATCH)
+  set(REQUIRE_ROUTED_FAST_MATCH "${REQUIRE_ROUTED_LEGACY_MATCH}")
+elseif(NOT DEFINED REQUIRE_ROUTED_FAST_MATCH)
+  set(REQUIRE_ROUTED_FAST_MATCH OFF)
 endif()
 if(NOT DEFINED SURFACE_TREE_DEPTH)
   set(SURFACE_TREE_DEPTH "")
@@ -170,10 +175,10 @@ if(NOT "${LIGHT_MODEL}" STREQUAL "" AND
    NOT "${LIGHT_MODEL}" MATCHES "^[0-9]+$")
   message(FATAL_ERROR "LIGHT_MODEL must be empty or a nonnegative integer")
 endif()
-if(REQUIRE_ROUTED_LEGACY_MATCH AND
-    (NOT INCLUDE_LEGACY OR NOT INCLUDE_ROUTED))
+if(REQUIRE_ROUTED_FAST_MATCH AND
+    (NOT INCLUDE_FAST OR NOT INCLUDE_ROUTED))
   message(FATAL_ERROR
-    "REQUIRE_ROUTED_LEGACY_MATCH requires INCLUDE_LEGACY=ON and INCLUDE_ROUTED=ON"
+    "REQUIRE_ROUTED_FAST_MATCH requires INCLUDE_FAST=ON and INCLUDE_ROUTED=ON"
   )
 endif()
 
@@ -399,14 +404,14 @@ file(WRITE "${manifest_file}"
   "trials=${TRIALS}\n"
   "warmups=${WARMUPS}\n"
   "cases=${CASES}\n"
-  "include_legacy=${INCLUDE_LEGACY}\n"
+  "include_legacy=${INCLUDE_FAST}\n"
   "include_routed=${INCLUDE_ROUTED}\n"
   "branch_direct_routing=${BRANCH_DIRECT_ROUTING}\n"
   "routed_publication=${ROUTED_PUBLICATION}\n"
   "routed_missing_root_probe=${ROUTED_MISSING_ROOT_PROBE}\n"
   "routed_missing_root_certificate=${ROUTED_MISSING_ROOT_CERTIFICATE}\n"
   "keep_images=${KEEP_IMAGES}\n"
-  "require_routed_legacy_match=${REQUIRE_ROUTED_LEGACY_MATCH}\n"
+  "require_routed_legacy_match=${REQUIRE_ROUTED_FAST_MATCH}\n"
   "cache=disabled (LIBRT_CACHE=off)\n"
   "surface_tree_depth=${SURFACE_TREE_DEPTH}\n"
   "directional_cache_depth=${DIRECTIONAL_CACHE_DEPTH}\n"
@@ -473,6 +478,7 @@ function(run_benchmark_case case_name implementation trial order measured)
     set(solver "")
   elseif(implementation STREQUAL "legacy")
     set(rt_program "${branch_rt}")
+    # Older benchmark binaries only recognize this spelling of the fast solver.
     set(solver legacy)
   elseif(implementation STREQUAL "routed")
     set(rt_program "${branch_rt}")
@@ -622,7 +628,7 @@ if(WARMUPS GREATER 0)
         math(EXPR order "${order} + 1")
         run_benchmark_case("${case_name}" "${implementation}" "${warmup}" "${order}" FALSE)
       endforeach()
-      if(INCLUDE_LEGACY)
+      if(INCLUDE_FAST)
         math(EXPR order "${order} + 1")
         run_benchmark_case("${case_name}" legacy "${warmup}" "${order}" FALSE)
       endif()
@@ -647,16 +653,16 @@ foreach(case_name IN LISTS CASES)
       run_benchmark_case("${case_name}" "${implementation}" "${trial}" "${order}" TRUE)
     endforeach()
     # Balance the in-branch control pair just as we balance branch/baseline.
-    # Running routed after legacy on every trial can otherwise turn CPU
+    # Running routed after fast on every trial can otherwise turn CPU
     # frequency or thermal drift into apparent routing overhead.
     set(route_pair_order)
-    if(INCLUDE_LEGACY AND INCLUDE_ROUTED)
+    if(INCLUDE_FAST AND INCLUDE_ROUTED)
       if(trial_parity EQUAL 1)
         set(route_pair_order legacy routed)
       else()
         set(route_pair_order routed legacy)
       endif()
-    elseif(INCLUDE_LEGACY)
+    elseif(INCLUDE_FAST)
       set(route_pair_order legacy)
     elseif(INCLUDE_ROUTED)
       set(route_pair_order routed)
@@ -890,7 +896,7 @@ foreach(case_name IN LISTS CASES)
     "  speed-only gate (>=95%): ${speed_gate}\n"
     "  baseline aggregate gate: ${aggregate_gate}\n"
   )
-  if(INCLUDE_LEGACY)
+  if(INCLUDE_FAST)
     observed_median(legacy_median ${${case_name}_legacy_rates})
     observed_range(legacy_minimum legacy_maximum
       ${${case_name}_legacy_rates})
@@ -908,7 +914,7 @@ foreach(case_name IN LISTS CASES)
       set(legacy_repeatability PASS)
     else()
       set(legacy_repeatability
-        "FAIL (legacy-only runs produced differing results)")
+        "FAIL (fast-only runs produced differing results)")
     endif()
     list(GET legacy_signatures 0 legacy_signature)
     list(GET legacy_aggregates 0 legacy_aggregate)
@@ -923,21 +929,21 @@ foreach(case_name IN LISTS CASES)
       set(branch_legacy_aggregate DIFFER)
     endif()
     file(APPEND "${summary_file}"
-      "  branch legacy-only median: ${legacy_median} rays/CPU-second\n"
-      "  branch legacy-only range:  ${legacy_minimum}--${legacy_maximum}\n"
-      "  branch legacy-only wall median: ${legacy_wall_median} rays/wall-second\n"
-      "  branch legacy-only wall range:  ${legacy_wall_minimum}--${legacy_wall_maximum}\n"
-      "  branch legacy-only elapsed p95: ${legacy_elapsed_p95} seconds\n"
-      "  legacy-only repeated result: ${legacy_repeatability}\n"
-      "  branch/legacy ray and hit aggregates: ${branch_legacy_aggregate}\n"
-      "  branch/legacy result digests: ${branch_legacy_result}\n"
+      "  branch fast-only median: ${legacy_median} rays/CPU-second\n"
+      "  branch fast-only range:  ${legacy_minimum}--${legacy_maximum}\n"
+      "  branch fast-only wall median: ${legacy_wall_median} rays/wall-second\n"
+      "  branch fast-only wall range:  ${legacy_wall_minimum}--${legacy_wall_maximum}\n"
+      "  branch fast-only elapsed p95: ${legacy_elapsed_p95} seconds\n"
+      "  fast-only repeated result: ${legacy_repeatability}\n"
+      "  branch/fast ray and hit aggregates: ${branch_legacy_aggregate}\n"
+      "  branch/fast result digests: ${branch_legacy_result}\n"
     )
   endif()
   if(INCLUDE_ROUTED)
     if(ROUTED_PUBLICATION)
       set(routed_authority_description "selective-authority")
     else()
-      set(routed_authority_description "legacy-authority")
+      set(routed_authority_description "fast solver")
     endif()
     observed_median(routed_median ${${case_name}_routed_rates})
     observed_range(routed_minimum routed_maximum
@@ -1008,7 +1014,7 @@ foreach(case_name IN LISTS CASES)
       "  routed CPU gate (>=100% baseline): ${routed_speed_gate}\n"
       "  routed wall gate (>=100% baseline): ${routed_wall_speed_gate}\n"
     )
-    if(INCLUDE_LEGACY)
+    if(INCLUDE_FAST)
       paired_time_ratios(routed_legacy_cpu_paired_median
         routed_legacy_cpu_paired_details
         "${case_name}_routed_cpu" "${case_name}_legacy_cpu")
@@ -1065,16 +1071,16 @@ foreach(case_name IN LISTS CASES)
         set(routed_legacy_contract_failure TRUE)
       endif()
       file(APPEND "${summary_file}"
-        "  routed CPU relative to branch legacy-only: ${routed_legacy_whole}.${routed_legacy_fraction}%\n"
-        "  routed wall relative to branch legacy-only: ${routed_legacy_wall_whole}.${routed_legacy_wall_fraction}%\n"
-        "  routed/legacy paired CPU-time ratios: ${routed_legacy_cpu_paired_details}\n"
-        "  routed/legacy median paired CPU-time ratio: ${routed_legacy_cpu_paired_median}\n"
-        "  routed/legacy paired wall-time ratios: ${routed_legacy_wall_paired_details}\n"
-        "  routed/legacy median paired wall-time ratio: ${routed_legacy_wall_paired_median}\n"
-        "  routed/legacy ray and hit aggregates: ${routed_legacy_aggregate}\n"
-        "  routed/legacy result digests: ${routed_legacy_result}\n"
-        "  routed CPU near-legacy gate (>=95%): ${routed_legacy_speed_gate}\n"
-        "  routed wall near-legacy gate (>=95%): ${routed_legacy_wall_speed_gate}\n"
+        "  routed CPU relative to branch fast-only: ${routed_legacy_whole}.${routed_legacy_fraction}%\n"
+        "  routed wall relative to branch fast-only: ${routed_legacy_wall_whole}.${routed_legacy_wall_fraction}%\n"
+        "  routed/fast paired CPU-time ratios: ${routed_legacy_cpu_paired_details}\n"
+        "  routed/fast median paired CPU-time ratio: ${routed_legacy_cpu_paired_median}\n"
+        "  routed/fast paired wall-time ratios: ${routed_legacy_wall_paired_details}\n"
+        "  routed/fast median paired wall-time ratio: ${routed_legacy_wall_paired_median}\n"
+        "  routed/fast ray and hit aggregates: ${routed_legacy_aggregate}\n"
+        "  routed/fast result digests: ${routed_legacy_result}\n"
+        "  routed CPU relative to fast gate (>=95%): ${routed_legacy_speed_gate}\n"
+        "  routed wall relative to fast gate (>=95%): ${routed_legacy_wall_speed_gate}\n"
         "  routed paired CPU-time release gate (<=1.20x): ${routed_legacy_paired_cpu_gate}\n"
         "  routed paired wall-time release gate (<=1.20x): ${routed_legacy_paired_wall_gate}\n"
       )
@@ -1083,9 +1089,9 @@ foreach(case_name IN LISTS CASES)
   file(APPEND "${summary_file}" "\n")
 endforeach()
 
-if(REQUIRE_ROUTED_LEGACY_MATCH AND routed_legacy_contract_failure)
+if(REQUIRE_ROUTED_FAST_MATCH AND routed_legacy_contract_failure)
   message(FATAL_ERROR
-    "Routed/legacy exact-output or repeatability contract failed; see ${summary_file}"
+    "Routed/fast exact-output or repeatability contract failed; see ${summary_file}"
   )
 endif()
 

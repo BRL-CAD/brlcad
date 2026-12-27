@@ -57,6 +57,15 @@ namespace brlcad {
     class SurfaceTree;
 }
 
+struct brep_patch_projection {
+    const ON_Plane &frame;
+    double extent = -1.0;
+    bool include(const ON_3dPoint &point);
+};
+
+bool brep_surface_patch_bbox(const ON_Surface *, const ON_Interval &, const ON_Interval &,
+	ON_BoundingBox &, bool, brep_patch_projection *);
+
 
 enum seam_direction {
     NORTH_SEAM,

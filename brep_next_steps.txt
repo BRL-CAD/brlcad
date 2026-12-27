@@ -1,13 +1,101 @@
 BREP RAYTRACE NEXT IMPLEMENTATION STEPS
 =======================================
 
-Last updated: 2026-10-08
+Last updated: 2026-12-27
 Repository: brlcad
 Status source: brep_current_state.txt
 
 
 CURRENT BASELINE
 ----------------
+
+2026-12-27 COST OF MISSES AND BOUNDARY RECOVERY
+
+Retain the oblique cylinder silhouette checks with status-2 routing.
+Compare short chords, clear misses and near misses in both directions.
+Keep the edge ledger overflow fallback while investigating how to
+certify larger edge populations. Profile regular stream classification
+on the pylon and prepared surface spans on the microphone. Recheck
+resident boundary index bytes and peak memory on full tank assemblies
+before extrapolating the part measurements or changing solver defaults.
+
+2026-12-27 ANALYTIC INTERSECTIONS
+
+Keep rt_brep_analytic and rt_extrude_bezier together when changing scalar
+root isolation. Compare both directions at seams and near tangencies.
+Retain the requirement for a distinct model-space hit per candidate.
+Measure shooting separately from preparation at larger image sizes on
+the tank assemblies. The first four part renders show modest reductions
+in instruction count. Full tank performance remains unmeasured for this
+change.
+
+2026-12-26 QUALIFICATION AFTER BOOLEANWORK
+
+1. Keep selective routing opt-in. Fast now matches the external reference
+   on r479 and the two ecov13 lines. Keep independent tests that actually
+   exercise fallback and publication. Preserve the two directions of
+   sphere line 8897 in the pole test. Replay bench/brep_m35_r82.csv at
+   depths 2, 3 and 4. Keep both randomized r82 sets. The new seeds
+   recover the earlier misses. Test steeper profiles and independent
+   torus orientations.
+   Test for omitted pairs that cause no winding imbalance. Reserve
+   depth zero for stress testing. Repeat the original survey with
+   bench/brep_replay.py --compare-solvers at depths 2 and 3.
+2. Preserve the bowed seam, exact join, circular extremum, periodic and
+   open gap controls together. Replay bench/brep_havoc_edges.csv and
+   check the Mark VIII cotter pair 47 at both recorded tolerances.
+   Protect the recovered intervals on pylon pairs 36 and 38. Pair 44
+   matches CSG on a fresh conversion. Keep the frozen files as controls.
+   Check r.tail29 rays 1520 and 61737 against the original CSG after
+   any change to the shared elliptical rims. Preserve the exact blade
+   conversion on r.bld101. Retest conversion of rt_r.ecov1. Check
+   coverage against both disputed-ray files by component, ray and
+   direction, including failures to convert.
+   Resolve the count policy for rt_r.pyl1 ray 34942 without hiding thin
+   material. Repeat the full survey after regenerating the assemblies.
+   Require both reversal consistency and independent interval evidence
+   before accepting a repair.
+3. Keep all thirteen passing GTA02 lines in the regression. Investigate
+   the six remaining invalid BREPs in the new FreeRunner conversion.
+   Four instances failed prep in the assembly render. Check the rear
+   cover against the source before assigning any physical interval to
+   the two discarded entries. Preserve the singleton correction without
+   sending every discarded group to the full solver.
+4. Bounded deferred preparation completed M1917 at 128 square within
+   the 15 GiB address-space limit. A 12 GiB limit exhausted virtual
+   memory during shooting. Measure the permanent geometry and tree
+   footprint separately from active and retained certificates. Verify
+   the same routing decisions with forced eviction and shared readers.
+   Keep ordinary shooting allocation-free. Repeat the assembly tests
+   at larger resolutions as more solids need certificates. Report the tree
+   depth, solver, worker count, model, view, rejected solids and peak
+   resident memory. Measure geometry preparation separately from shooting.
+   Compare timings on a quiet host only after checking the partitions.
+5. Keep the ruled and revolution bounds separate from the extrusion
+   test. Do not infer constant tangents from a straight ruling. Any
+   extension to rational profiles needs a weight check before using
+   the control hull. Include a skew revolution and a twisted strip in
+   both parameter orders when changing the tests for special cases.
+6. Repeat the centered phone view and the full frame on a quiet host
+   in alternating order. The centered view exceeded the historical
+   1.20 selective/fast SHOT ratio at depths 2 and 3. Profile the 79
+   incomplete optional attempts at depth 2. Reject work early only if
+   it cannot complete. Compare cold and cached preparation separately.
+   For repeated renders, measure OpenNURBS evaluation by surface type
+   and count repeated evaluations at the same UV during Newton steps.
+   Test shared basis and derivative work on regular spans first. Bound
+   cache size, retain double precision and compare against Ev1Der at
+   knots, periodic endpoints and singularities. Evaluate ray packets
+   only if profiles show coherent rays reaching the same spans.
+7. The normal projection is enabled. Use LIBRT_BREP_NORMAL_SLAB=0
+   for the box-only control. Preserve translated and rational patch
+   coverage, starts inside the bound, oblique tolerance padding, cache
+   round trips and the independent missing-root probe. Compare candidate
+   counts and paired partitions before considering any further planes.
+   An enclosure hit gives no root count or material interval by itself.
+
+HISTORICAL BASELINE
+-------------------
 
 2026-10-08 POST-REBASE EXECUTION PLAN
 

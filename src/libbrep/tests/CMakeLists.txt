@@ -5005,7 +5005,9 @@ add_exact_corpus_test(havoc r.rot438 curved_trim_parity 23 65536
 )
 # One of two cuts from rim to hole turns around the cutter's edge.
 # At 0.000005 mm the comparison filters thin intervals on this model.
-add_exact_corpus_test(havoc r.rot238 annular_turn 23 65536 --ray-tolerance 0.0000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.rot238 annular_turn 23 65536 --ray-tolerance 0.0000005 --require-trim-closure
+  --require-interval 12240.23537096861,-423.5220225406515,3084.48804559955,0.411852123989587,-0.9092362692154931,-0.060557697350199,1,86.3949268095008
+)
 # The section runs within 0.000025 mm of an edge on one operand.
 # The adjoining faces have no common corner to guide refinement.
 add_exact_corpus_test(havoc r.rot338 narrow_planar_strip 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
@@ -5145,7 +5147,11 @@ add_exact_corpus_test(m35 r74 shared_rim 12 16384 TIMEOUT 240
 # The cutter end plane crosses the center of the cap. Both the through
 # bore and the short flared cut used to lose the surrounding face.
 add_exact_corpus_test(m35 r481 tilted_bore 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(m35 r1010 tilted_flare 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# A slightly skew cylinder shifts this near-tangent chord when its
+# projected axes are replaced with an orthonormal frame.
+add_exact_corpus_test(m35 r1010 tilted_flare 7 65536 --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 3816.864155886642,-850.2581326476642,1486.362982853629,-0.0156209266621102,-0.755088485540797,-0.655436774718907,1,1.629498768833014
+)
 
 # Rotating the circular taper's seam away from the adjoining cylinder
 # previously left the subtraction open at their common rim.
@@ -5502,8 +5508,12 @@ add_exact_corpus_test(havoc lt_r.ecov15 crescent_ends 6 16384 TIMEOUT 90 --ray-t
 
 # Four plane sections must form a closed loop on the torus in each
 # handedness.  The cylindrical cut also needs the narrow side of a rim.
-add_exact_corpus_test(havoc lt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(havoc rt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# The two panels have distinct support planes. Retaining their junctions
+# adds three faces and avoids extending one plane over a shallow chord.
+add_exact_corpus_test(havoc lt_r.ecov10 torus_loop 16 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc rt_r.ecov10 torus_loop 16 65536 --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 12317.81677498319,-795.4441812893185,2025.222709177802,-0.259064145493246,0.8557102952044801,0.447934882768596,1,12.7190185514041
+)
 add_exact_corpus_test(havoc r.tgear1 curved_rim 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Both assemblies mix planar and curved cuts inside each union term.
@@ -5738,10 +5748,10 @@ add_exact_corpus_test(havoc r.wind3 short_connector 46 65536 TIMEOUT 120
   --ray-tolerance 0.000005 --max-trim-gap 0.00004
 )
 
-# A straight edge spans two uses of the same input rim. The final
-# union must keep the short transition between shared curved walls
-# and match their interiors even next to a transverse face.
-add_exact_corpus_test(havoc lt_r.pyl1_atch shared_transition 41 65536 TIMEOUT 420
+# The final union exposes two rims on a shared wall. When refining
+# the section loses their contact, reversing ownership must preserve
+# the short transition and close the shell without moving either part.
+add_exact_corpus_test(havoc lt_r.pyl1_atch shared_transition 40 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure --max-trim-gap 0.0002
   --check-trim-loops --require-connected-fans --require-distinct-corners
 )
@@ -5762,6 +5772,7 @@ add_exact_corpus_test(havoc lt_r.pyl1 shared_wall 48 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure
   --check-trim-loops --require-connected-fans --require-distinct-corners
   --require-interval 10849.156331629123,1310.912014041658,1458.022137043249,0.412232638095,0.262607341819,-0.872411391553,5,6.2537624
+  --require-interval 11065.89384075565,1935.297252019784,1393.097872329421,-0.0725741442530668,-0.947228355493868,0.312236186458771,1,1.00063751782518,132.873814315073,141.12392519064
 )
 
 # Cutting the curved opening before hollowing the planar base can
@@ -5772,6 +5783,7 @@ add_exact_corpus_test(havoc rt_r.pyl1 planar_base 54 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure
   --check-trim-loops --require-connected-fans --require-distinct-corners
   --require-interval 11400,-1400,1700,0,0,-1,146.35902924906,146.91316302083,161.48297773915,161.48300830941,266.08843701586,267.11083540098
+  --require-interval 11111.61428121136,-1772.447964451222,1455.094703349116,0.952470989836842,-0.304205150968185,0.016069836453733,1,10.57584664734351,133.017059110376,133.017254353407,205.630801272381,205.631007234357,239.166657695659,245.221553289208
 )
 
 # The equator and the start of the bore differ by 1/1024 mm.  Keep
@@ -6749,6 +6761,8 @@ brlcad_add_test(NAME brep_pullback_context COMMAND test_pullback_context)
 # internal NURBS knot boundaries have established well-behaved subdomains.
 brlcad_addexec(test_surfacetree_knots surfacetree_knots.cpp "libbrep" TEST)
 brlcad_add_test(NAME brep_surfacetree_knots COMMAND test_surfacetree_knots)
+brlcad_add_test(NAME brep_surfacetree_knots_box_only COMMAND test_surfacetree_knots)
+set_property(TEST brep_surfacetree_knots_box_only PROPERTY ENVIRONMENT "LIBRT_BREP_NORMAL_SLAB=0")
 
 cmakefiles(
   CMakeLists.txt

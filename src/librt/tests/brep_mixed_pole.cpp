@@ -36,6 +36,7 @@
 #include "brep.h"
 #include "wdb.h"
 #include "../librt_private.h"
+#include "brep_nurbs_fixture.h"
 
 
 static const int MIXED_POLE_SURFACE_TREE_DEPTH = 2;
@@ -770,7 +771,7 @@ free_rtip(struct rt_i *rtip, struct resource *resource)
 static ON_Brep *
 make_oriented_ellipsoid_brep(const point_t center, const vect_t first_axis,
     const vect_t second_axis, const vect_t third_axis,
-    const struct bn_tol *tolerance)
+    const struct bn_tol *UNUSED(tolerance))
 {
     struct rt_ell_internal ellipsoid = {};
     ellipsoid.magic = RT_ELL_INTERNAL_MAGIC;
@@ -778,18 +779,7 @@ make_oriented_ellipsoid_brep(const point_t center, const vect_t first_axis,
     VMOVE(ellipsoid.a, first_axis);
     VMOVE(ellipsoid.b, second_axis);
     VMOVE(ellipsoid.c, third_axis);
-    struct rt_db_internal ellipsoid_internal;
-    RT_DB_INTERNAL_INIT(&ellipsoid_internal);
-    ellipsoid_internal.idb_major_type = DB5_MAJORTYPE_BRLCAD;
-    ellipsoid_internal.idb_type = ID_ELL;
-    ellipsoid_internal.idb_meth = &OBJ[ID_ELL];
-    ellipsoid_internal.idb_ptr = &ellipsoid;
-
-    ON_Brep *brep = ON_Brep::New();
-    if (!brep)
-	return NULL;
-    OBJ[ID_ELL].ft_brep(&brep, &ellipsoid_internal, tolerance);
-    return brep;
+    return nurbs_ellipsoid_fixture(ellipsoid);
 }
 
 
@@ -1100,7 +1090,7 @@ trace_is_prepared_segment_result(const struct rt_brep_shot_trace &trace,
     const int expected_hits = 2 * static_cast<int>(segment_count);
     return hits == expected_hits && trace.prepared_production_selected == 1 &&
 	trace.prepared_production_fallback == RT_BREP_PREPARED_FALLBACK_NONE &&
-	trace.prepared_production_hits == expected_hits &&
+	trace.prepared_production_hits == 2 * segment_count &&
 	trace.physical_event_complete == 1 &&
 	trace.physical_event_material_segments == segment_count &&
 	!trace.physical_event_unresolved && !trace.physical_event_state_failures &&
@@ -1222,7 +1212,7 @@ trace_is_prepared_fold_regular_stream_result(
     const int expected_hits = static_cast<int>(event_count);
     return hits == expected_hits && trace.prepared_production_selected == 1 &&
 	trace.prepared_production_fallback == RT_BREP_PREPARED_FALLBACK_NONE &&
-	trace.prepared_production_hits == expected_hits &&
+	trace.prepared_production_hits == event_count &&
 	trace.stored_surface_boxes == event_count &&
 	trace.stored_local_roots == event_count &&
 	trace.surface_fold_complete == fold_count &&
@@ -5790,16 +5780,16 @@ report_surface_spans(const ON_Brep *brep)
 		if (!(v_lower < v_upper))
 		    continue;
 		unsigned int singular_mask = 0;
-		if (v_lower == domain[1].Min() && surface->IsSingular(0) &&
+		if (EQUAL(v_lower, domain[1].Min()) && surface->IsSingular(0) &&
 		    nurbs.IsSingular(0))
 		    singular_mask |= 1u << 0;
-		if (u_upper == domain[0].Max() && surface->IsSingular(1) &&
+		if (EQUAL(u_upper, domain[0].Max()) && surface->IsSingular(1) &&
 		    nurbs.IsSingular(1))
 		    singular_mask |= 1u << 1;
-		if (v_upper == domain[1].Max() && surface->IsSingular(2) &&
+		if (EQUAL(v_upper, domain[1].Max()) && surface->IsSingular(2) &&
 		    nurbs.IsSingular(2))
 		    singular_mask |= 1u << 2;
-		if (u_lower == domain[0].Min() && surface->IsSingular(3) &&
+		if (EQUAL(u_lower, domain[0].Min()) && surface->IsSingular(3) &&
 		    nurbs.IsSingular(3))
 		    singular_mask |= 1u << 3;
 		std::printf("  prepared span[%zu] face=%d uv=[%.17g,%.17g]x[%.17g,%.17g] mask=%u\n",
@@ -9401,7 +9391,7 @@ check_multi_periodic_pole_regular_stream(struct rt_i *rtip,
 
 
 int
-main(int argc, char **argv)
+main(int UNUSED(argc), char **argv)
 {
     bu_setprogname(argv[0]);
     struct rt_i *rtip = rt_dirbuild_inmem(NULL, 0, NULL, 0);

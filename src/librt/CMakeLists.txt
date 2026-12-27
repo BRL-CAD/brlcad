@@ -356,6 +356,8 @@ set(
   primitives/bot/tie_kdtree.c
   primitives/bot/tieprivate.h
   primitives/brep/brep_debug.h
+  primitives/bezier_scalar.h
+  primitives/brep/analytic.h
   primitives/brep/brep_local.h
   primitives/brep/primitive_brep.h
   primitives/sketch/sketch_brep.h

@@ -268,6 +268,9 @@ add_dependencies(rt_brep_boolean_worker_test brep_boolean_worker)
 brlcad_add_test(NAME rt_brep_boolean_worker COMMAND rt_brep_boolean_worker_test)
 set_tests_properties(rt_brep_boolean_worker PROPERTIES TIMEOUT 60)
 
+brlcad_addexec(rt_brep_analytic brep_analytic.cpp "librt;libbrep;libbn;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_brep_analytic COMMAND rt_brep_analytic)
+
 # Directed analytic primitive vs converted-BRep ray intersections
 brlcad_addexec(rt_brep_ray brep_ray.cpp "librt;libbrep;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_brep_ray COMMAND rt_brep_ray --directed-only)
@@ -275,6 +278,31 @@ brlcad_add_test(
   NAME rt_brep_ray_incomplete_transaction_recovery
   COMMAND rt_brep_ray --incomplete-recovery-only --surface-tree-depth=3
 )
+brlcad_add_test(
+  NAME rt_brep_ray_deferred_recovery
+  COMMAND rt_brep_ray --deferred-recovery-only --surface-tree-depth=2
+)
+brlcad_add_test(
+  NAME rt_brep_ray_deferred_eviction
+  COMMAND rt_brep_ray --deferred-recovery-only --surface-tree-depth=2
+)
+# Compare routed publication with independent trim, pole and grazing
+# oracles when the fast solver returns an empty or partial partition.
+foreach(suite seam pole affine)
+  brlcad_add_test(
+    NAME rt_brep_ray_selective_${suite}
+    COMMAND rt_brep_ray --${suite}-only --surface-tree-depth=2
+  )
+endforeach()
+set_property(
+  TEST rt_brep_ray_deferred_recovery rt_brep_ray_deferred_eviction
+    rt_brep_ray_selective_seam rt_brep_ray_selective_pole rt_brep_ray_selective_affine
+  PROPERTY ENVIRONMENT
+    "LIBRT_BREP_ROUTE_DIRECT=1"
+    "LIBRT_BREP_ROUTE_PUBLISH=1"
+    "LIBRT_BREP_DEFER_PREP=1"
+)
+set_property(TEST rt_brep_ray_deferred_eviction APPEND PROPERTY ENVIRONMENT "LIBRT_BREP_CERT_CACHE_BYTES=0")
 brlcad_add_test(
   NAME rt_brep_ray_status2_packless
   COMMAND rt_brep_ray --status2-routing-only
@@ -358,6 +386,10 @@ brlcad_add_test(
 brlcad_add_test(
   NAME rt_brep_ray_grazing_root
   COMMAND rt_brep_ray --grazing-root-only
+)
+brlcad_add_test(
+  NAME rt_brep_ray_grazing_coarse
+  COMMAND rt_brep_ray --surface-tree-depth=2 --grazing-root-only
 )
 brlcad_add_test(
   NAME rt_brep_ray_trim_interval
@@ -446,6 +478,8 @@ set(
   brep_import.c
   brep_io.cpp
   brep_mixed_pole.cpp
+  brep_analytic.cpp
+  brep_nurbs_fixture.h
   brep_ray.cpp
   canonicalize.c
   crofton.c

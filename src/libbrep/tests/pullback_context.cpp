@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -401,6 +402,60 @@ contains(const ON_BoundingBox &box, const ON_3dPoint &point)
 
 
 static bool
+check_patch_box(const ON_Surface &surface, const ON_Interval &u, const ON_Interval &v)
+{
+    ON_BoundingBox box;
+    if (!surface_GetBoundingBox(&surface, u, v, box, false) || !box.IsValid())
+	return false;
+    constexpr int samples = 16;
+    for (int i = 0; i <= samples; ++i) {
+	for (int j = 0; j <= samples; ++j) {
+	    const ON_3dPoint point = surface.PointAt(
+		u.ParameterAt(double(i)/samples), v.ParameterAt(double(j)/samples));
+	    if (!point.IsValid() || !contains(box, point))
+		return false;
+	}
+    }
+    return true;
+}
+
+
+static bool
+exercise_ruled_bounding_boxes()
+{
+    // The two end curves have different heights and tangents. Restrict
+    // both parameters inside an interior span, then swap the rulings.
+    for (int order : {4, 15}) {
+	ON_NurbsSurface strip(3, false, order, 2, order + 2, 2);
+	if (!strip.MakeClampedUniformKnotVector(0) ||
+		!strip.MakeClampedUniformKnotVector(1))
+	    return false;
+	for (int i = 0; i < strip.CVCount(0); ++i) {
+	    if (!strip.SetCV(i, 0, ON_3dPoint(i, 0, std::sin(i))) ||
+		    !strip.SetCV(i, 1, ON_3dPoint(i, 1, std::cos(i))))
+		return false;
+	}
+	const ON_Interval profile(1.25, 1.75), ruling(0.2, 0.6);
+	if (!check_patch_box(strip, profile, ruling) || !strip.Transpose() ||
+		!check_patch_box(strip, ruling, profile))
+	    return false;
+    }
+
+    // A skew line sweeps neither a cone nor a cylinder. Include angular
+    // extrema away from the endpoints and a non-radian angle domain.
+    ON_RevSurface rev;
+    rev.m_curve = new ON_LineCurve(ON_3dPoint(4, 0, 1), ON_3dPoint(0, 2, 6));
+    rev.m_axis = ON_Line(ON_3dPoint(1, 1, 0), ON_3dPoint(2, 2, 3));
+    rev.m_angle = ON_Interval(0.2, 0.2 + ON_PI);
+    rev.m_t = ON_Interval(-2, 2);
+    const ON_Interval band = rev.Domain(1).ParameterAt(ON_Interval(0.15, 0.85));
+    const ON_Interval turn(-1.75, 1.5);
+    return check_patch_box(rev, turn, band) && rev.Transpose() &&
+	check_patch_box(rev, band, turn);
+}
+
+
+static bool
 exercise_revolution_bounding_boxes()
 {
     const ON_Sphere sphere(ON_3dPoint::Origin, 1.0);
@@ -427,6 +482,21 @@ exercise_revolution_bounding_boxes()
 	    if (!contains(box, surface->PointAt(u, v)))
 		return false;
 	}
+    }
+    // The low end of a trim control box can be just below the seam.
+    // Adding a period rounds the overhang to a single meridian.
+    ON_NurbsSurface nurbs;
+    if (!surface->GetNurbForm(nurbs) || !nurbs.IsClosed(0))
+	return false;
+    const double seam = nurbs.Domain(0).Min();
+    const ON_Interval overhang(seam - std::numeric_limits<double>::epsilon(), seam);
+    ON_BoundingBox meridian = ON_BoundingBox::EmptyBoundingBox;
+    if (!surface_GetBoundingBox(&nurbs, overhang, band, meridian, false) ||
+	    !meridian.IsValid())
+	return false;
+    for (double v : {band.Min(), band.Mid(), band.Max()}) {
+	if (!contains(meridian, nurbs.PointAt(seam, v)))
+	    return false;
     }
     return true;
 }
@@ -467,19 +537,8 @@ exercise_nurbs_span_bounding_boxes()
 		whole_u.ParameterAt(0.8));
 	    const ON_Interval sub_v(whole_v.ParameterAt(0.15),
 		whole_v.ParameterAt(0.7));
-	    ON_BoundingBox box;
-	    if (!surface_GetBoundingBox(&surface, sub_u, sub_v, box, false) ||
-		    !box.IsValid())
+	    if (!check_patch_box(surface, sub_u, sub_v))
 		return false;
-	    for (int ui = 0; ui <= 8; ++ui) {
-		for (int vi = 0; vi <= 8; ++vi) {
-		    const ON_3dPoint point = surface.PointAt(
-			sub_u.ParameterAt(ui / 8.0),
-			sub_v.ParameterAt(vi / 8.0));
-		    if (!point.IsValid() || !contains(box, point))
-			return false;
-		}
-	    }
 	}
     }
 
@@ -680,6 +739,22 @@ exercise_analytic_revsurface_closest_point()
     ON_Cylinder cyl(ON_Circle(ON_xy_plane, 3.5), 10.0);
     std::unique_ptr<ON_RevSurface> cyl_s(cyl.RevSurfaceForm());
     if (!verify_surface(cyl_s.get(), 1.0e-6))
+	return false;
+
+    // A point just before the periodic seam must not project onto
+    // the opposite ruling. This offset lies between the old radian
+    // and turn-based endpoint tolerances.
+    constexpr double seam_offset = 3.0e-12;
+    constexpr double lift_tolerance = 1.0e-9;
+    const ON_3dPoint near_seam = cyl_s->PointAt(
+	cyl_s->Domain(0).Max() - seam_offset, cyl_s->Domain(1).Mid());
+    brlcad::PullbackContext seam_context;
+    ON_2dPoint uv;
+    ON_3dPoint lift;
+    double distance = DBL_MAX;
+    if (!seam_context.SurfaceClosestPoint(cyl_s.get(), near_seam, uv, lift,
+		distance, 0, lift_tolerance, lift_tolerance) ||
+	    lift.DistanceTo(near_seam) > lift_tolerance)
 	return false;
 
     ON_Sphere sph(ON_3dPoint(1.0, -2.0, 3.0), 4.0);
@@ -929,6 +1004,10 @@ main(int, const char **argv)
 
     if (!exercise_revolution_bounding_boxes())
 	std::cerr << "revolution patch bounding-box check failed" << std::endl,
+	valid.store(false);
+
+    if (!exercise_ruled_bounding_boxes())
+	std::cerr << "ruled patch bounding-box check failed" << std::endl,
 	valid.store(false);
 
     /* Degenerate but valid imported faces can have a collapsed trim-domain

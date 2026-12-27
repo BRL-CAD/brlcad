@@ -913,6 +913,40 @@ db_follow_path_for_state(struct db_tree_state *tsp, struct db_full_path *total_p
     return ret;
 }
 
+static union tree *
+_db_gettree_leaf(struct db_tree_state *, const struct db_full_path *,
+	struct rt_db_internal *, void *);
+
+
+/* During region discovery the private leaf callback only snapshots the
+ * path and transform. Defer expensive B-Rep archive reads to the second
+ * pass, which imports and validates the solid before the user's callback.
+ * Other walkers can also stop at regions and still need the geometry. */
+static bool
+db_load_tree_leaf(struct rt_db_internal *intern, struct directory *dp,
+	struct db_tree_state *tsp)
+{
+    if (bn_mat_ck(dp->d_namep, tsp->ts_mat) < 0) {
+	bu_log("db_recurse(%s):  matrix does not preserve axis perpendicularity.\n",
+		dp->d_namep);
+	bn_mat_print("bad matrix", tsp->ts_mat);
+	return false;
+    }
+    if (tsp->ts_leaf_func == _db_gettree_leaf &&
+	    dp->d_major_type == DB5_MAJORTYPE_BRLCAD &&
+	    dp->d_minor_type == DB5_MINORTYPE_BRLCAD_BREP)
+	return true;
+
+    if (RT_G_DEBUG & RT_DEBUG_TREEWALK)
+	bu_log("db_recurse() rt_db_get_internal(%s) solid\n", dp->d_namep);
+    if (rt_db_get_internal(intern, dp, tsp->ts_dbip, tsp->ts_mat) < 0) {
+	bu_log("db_recurse() rt_db_get_internal(%s) FAIL\n", dp->d_namep);
+	return false;
+    }
+    return true;
+}
+
+
 union tree *
 db_recurse2(struct db_tree_state *tsp, struct db_full_path *pathp, struct combined_tree_state **region_start_statepp,   void *client_data, void *cmap);
 
@@ -1162,23 +1196,8 @@ db_recurse2(struct db_tree_state *tsp, struct db_full_path *pathp, struct combin
 	if (curtree) RT_CK_TREE(curtree);
     } else if (dp->d_flags & RT_DIR_SOLID) {
 
-	if (bn_mat_ck(dp->d_namep, tsp->ts_mat) < 0) {
-	    bu_log("db_recurse(%s):  matrix does not preserve axis perpendicularity.\n",
-		   dp->d_namep);
-	    bn_mat_print("bad matrix", tsp->ts_mat);
-	    curtree = TREE_NULL;		/* FAIL */
+	if (!db_load_tree_leaf(&intern, dp, tsp))
 	    goto out;
-	}
-
-	if (RT_G_DEBUG&RT_DEBUG_TREEWALK)
-	    bu_log("db_recurse() rt_db_get_internal(%s) solid\n", dp->d_namep);
-
-	RT_DB_INTERNAL_INIT(&intern);
-	if (rt_db_get_internal(&intern, dp, tsp->ts_dbip, tsp->ts_mat) < 0) {
-	    bu_log("db_recurse() rt_db_get_internal(%s) FAIL\n", dp->d_namep);
-	    curtree = TREE_NULL;		/* FAIL */
-	    goto out;
-	}
 
 	if ((tsp->ts_sofar & TS_SOFAR_REGION) == 0 &&
 	    tsp->ts_stop_at_regions == 0) {
@@ -3053,23 +3072,8 @@ db_recurse(struct db_tree_state *tsp, struct db_full_path *pathp, struct combine
 	if (curtree) RT_CK_TREE(curtree);
     } else if (dp->d_flags & RT_DIR_SOLID) {
 
-	if (bn_mat_ck(dp->d_namep, tsp->ts_mat) < 0) {
-	    bu_log("db_recurse(%s):  matrix does not preserve axis perpendicularity.\n",
-		   dp->d_namep);
-	    bn_mat_print("bad matrix", tsp->ts_mat);
-	    curtree = TREE_NULL;		/* FAIL */
+	if (!db_load_tree_leaf(&intern, dp, tsp))
 	    goto out;
-	}
-
-	if (RT_G_DEBUG&RT_DEBUG_TREEWALK)
-	    bu_log("db_recurse() rt_db_get_internal(%s) solid\n", dp->d_namep);
-
-	RT_DB_INTERNAL_INIT(&intern);
-	if (rt_db_get_internal(&intern, dp, tsp->ts_dbip, tsp->ts_mat) < 0) {
-	    bu_log("db_recurse() rt_db_get_internal(%s) FAIL\n", dp->d_namep);
-	    curtree = TREE_NULL;		/* FAIL */
-	    goto out;
-	}
 
 	if ((tsp->ts_sofar & TS_SOFAR_REGION) == 0 &&
 	    tsp->ts_stop_at_regions == 0) {

@@ -2458,10 +2458,10 @@ ray_audit_route_stratum_for(const ray_audit_shot &shot)
 	return RAY_AUDIT_ROUTE_MIXED_HAZARD;
     if (qualification & RT_BREP_ROUTE_QUAL_CLEAN_ORDINARY)
 	return RAY_AUDIT_ROUTE_CLEAN_ORDINARY;
-    /* Observation strata describe the legacy roots, independently of the
+    /* Observation strata describe the fast roots, independently of the
      * optional work chosen by the router.  In particular, an all-hazard ray
      * remains all-hazard when a narrower contact selector correctly leaves it
-     * on the retained legacy transaction. */
+     * on the retained fast transaction. */
     if (qualification & RT_BREP_ROUTE_QUAL_CORRECTION_RISK)
 	return RAY_AUDIT_ROUTE_ALL_HAZARD;
     return RAY_AUDIT_ROUTE_UNCLASSIFIED;
@@ -3131,7 +3131,7 @@ raytrace_cached_prep_result(struct db_i *dbip, struct directory *dp,
 
 /* Exercise the production selective transaction without trace-mode side
  * effects.  This is deliberately separate from ray_audit_shoot: trace mode
- * constructs both prepared and legacy records, while the direct transaction
+ * constructs both prepared and fast records, while the direct transaction
  * must prove that it publishes exactly one complete result. */
 static ray_audit_shot
 ray_audit_shoot_routed(audit_prepared_brep &prepared,
@@ -3225,8 +3225,8 @@ ray_audit_shoot_routed(audit_prepared_brep &prepared,
     return result;
 }
 
-/* A completed prepared physical-event stream is independent of the legacy
- * cleanup that published the comparison interval.  If every raw legacy root
+/* A completed prepared physical-event stream is independent of the fast
+ * cleanup that published the comparison interval.  If every raw fast root
  * is either grazing or on a trim boundary, that reduced stream proves the
  * disagreement belongs to the boundary/contact stratum rather than the clean
  * ordinary stratum. */
@@ -5105,6 +5105,8 @@ print_ray_audit_failure_records(
 	    continue;
 	if (record_index)
 	    std::cout << ",";
+	// Reconstructing the second endpoint from the unit direction and
+	// length can move an edge-grazing ray to the other side of a trim.
 	std::cout << "{\"pair_index\":" << pair
 	    << ",\"sample_kind\":"
 	    << json_quote(ray_audit_sample_kind_name(samples[forward].kind))
@@ -5115,6 +5117,9 @@ print_ray_audit_failure_records(
 	    << ",\"origin\":[" << samples[forward].origin[X] << ","
 	    << samples[forward].origin[Y] << ","
 	    << samples[forward].origin[Z] << "]"
+	    << ",\"reverse_origin\":[" << samples[reverse].origin[X] << ","
+	    << samples[reverse].origin[Y] << ","
+	    << samples[reverse].origin[Z] << "]"
 	    << ",\"direction\":[" << samples[forward].direction[X] << ","
 	    << samples[forward].direction[Y] << ","
 	    << samples[forward].direction[Z] << "]"
@@ -5254,9 +5259,9 @@ ray_depth_compare(struct db_i *dbip, const char *db_path,
 		samples, legacy_only, transform);
 	if (routing_truth && reference.prep.ret == BRLCAD_OK)
 	    /* Exercise the actual direct-routing/no-publication lane for the
-	     * retained baseline.  A traced legacy shot also runs audit-only
+	     * retained baseline.  A traced fast shot also runs audit-only
 	     * selective replay when route decisions are enabled, so it is not a
-	     * valid legacy oracle for naturally incomplete transactions. */
+	     * valid fast oracle for naturally incomplete transactions. */
 	    routing_legacy = ray_audit_run_routed(dbip, dp, reference_depth,
 		&tol, samples, false, false, transform);
 	if (routing_publication && routing_legacy.prep.ret == BRLCAD_OK)
@@ -8550,7 +8555,7 @@ audit_brep(struct db_i *dbip, struct directory *dp, const char *db_path,
     std::cout << ",\"shaded\":";
     if (run_shaded && !excluded) print_result(shaded, ref_dims);
     else std::cout << "null";
-	std::cout << ",\"quality\":";
+    std::cout << ",\"quality\":";
     if (run_quality && !excluded && !quality_not_applicable)
 	print_result(quality, ref_dims);
     else std::cout << "null";
@@ -8566,6 +8571,8 @@ audit_brep(struct db_i *dbip, struct directory *dp, const char *db_path,
     malloc_trim(0);
 #endif
     return excluded || okay ? 0 : 1;
+}
+
 static int
 profile_all_surface_trees(struct db_i *dbip, const char *db_path,
     int depth_limit)
@@ -8666,7 +8673,7 @@ main(int argc, const char **argv)
     long image_size = 1024;
     const char *batch_object_file = NULL;
     const char *mode_name = "both";
-    struct bu_opt_desc d[67];
+    struct bu_opt_desc d[68];
     long surface_tree_depth = BREP_MAX_FT_DEPTH;
     long candidate_depth = 3;
     long reference_depth = RT_BREP_DEFAULT_SURFACE_TREE_DEPTH;
@@ -8795,8 +8802,8 @@ main(int argc, const char **argv)
 	"Deterministic random chord pairs (three axis pairs are added)");
     BU_OPT(d[53], "", "ray-pair", "#", &bu_opt_long, &ray_pair,
 	"Shoot only one deterministic chord pair by global index");
-    BU_OPT(d[54], "", "legacy-only", "", NULL, &legacy_only,
-	"Skip prepared solving while tracing the legacy SurfaceTree path");
+    BU_OPT(d[54], "", "fast-only", "", NULL, &legacy_only,
+	"Trace only the fast SurfaceTree solver");
     BU_OPT(d[55], "", "trim-query", "face,u,v", &bu_opt_str,
 	&trim_query_arg,
 	"Compare production and sampled-polygon trim classification");
@@ -8806,9 +8813,9 @@ main(int argc, const char **argv)
     BU_OPT(d[57], "", "prep-repeat", "#", &bu_opt_long, &prep_repeat,
 	"Prepare and fully unload the same BREP repeatedly");
     BU_OPT(d[58], "", "seeded-verify", "", NULL, &seeded_verify,
-	"Run the audit-only legacy-seeded independent partition verifier");
+	"Verify partitions independently using seeds from the fast solver");
     BU_OPT(d[59], "", "routing-truth", "", NULL, &routing_truth,
-	"Compare prepared and legacy partitions on identical rays");
+	"Compare prepared and fast solver partitions on identical rays");
     BU_OPT(d[60], "", "routing-publication", "", NULL,
 	&routing_publication, "Emit publication-oriented routing evidence");
     BU_OPT(d[61], "", "routing-missing-root-injection", "", NULL,
@@ -8824,7 +8831,9 @@ main(int argc, const char **argv)
     BU_OPT(d[65], "", "mesh-ray-face", "#", &bu_opt_long,
 	&mesh_ray_face,
 	"Intersect an exact ray with an independent fast tessellation of one face");
-    BU_OPT_NULL(d[66]);
+    BU_OPT(d[66], "", "legacy-only", "", NULL, &legacy_only,
+	"Compatibility alias for --fast-only");
+    BU_OPT_NULL(d[67]);
     int ac = bu_opt_parse(NULL, argc, argv, d);
     trim_query_spec parsed_trim_query;
     const bool trim_query_only = trim_query_arg != NULL;
@@ -8842,7 +8851,7 @@ main(int argc, const char **argv)
 	"[--list|--batch|--prep-only|--cached-prep-only|--surface-trees-only|"
 	"--surface-trees-all|--ray-depth-compare|"
 	"--trim-query face,u,v|--mesh-ray-face #] "
-	"[--routing-truth] [--routing-publication] "
+	"[--fast-only|--routing-truth] [--routing-publication] "
 	"[--routing-missing-root-injection] "
 	"[--ray ox,oy,oz,dx,dy,dz] [--transform m00,...,m33] "
 	"file.g [brep]\n";

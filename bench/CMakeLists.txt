@@ -44,6 +44,11 @@ file(
 
 cmakefiles(
   brep_gta02_oracle.cmake
+  brep_havoc_disputed.csv
+  brep_havoc_edges.csv
+  brep_m35_disputed.csv
+  brep_m35_r82.csv
+  brep_replay.py
   brep_raytrace.cmake
   brep_raytrace_matrix.cmake
   brep_routing_corpus.cmake

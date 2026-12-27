@@ -179,6 +179,9 @@ namespace brlcad {
 	uint32_t m_leaf_ordinal;
 	/* Arena construction nodes are destroyed shallowly by their arena. */
 	bool m_arena_node;
+	/** Half-width along m_normal about m_estimate. Zero means AABB only.
+	 * Only bounded leaves store this value in serialized trees. */
+	float m_normal_extent = 0.0f;
 
 	/** Point used for closeness testing - usually based on evaluation
 	 * of the curve/surface at the center of the parametric domain

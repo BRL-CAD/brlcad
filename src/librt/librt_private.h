@@ -89,6 +89,11 @@ struct rt_resource_internal {
     struct rt_bot_resource bot;
 };
 
+/* Use the same projection axes for primitive shots and B-Rep conversion. */
+int _rt_tgc_is_rec(const struct rt_tgc_internal *tip, fastf_t dist);
+void _rt_tgc_frame(vect_t u, vect_t v, vect_t normal, const vect_t a,
+	const vect_t b, const vect_t height);
+
 /* Relative sampling scales used by tolerance-controlled faceted B-Rep
  * converters.  These values are also exposed as conversion metadata, so keep
  * the converter and reporting paths tied to the same definitions. */
@@ -111,6 +116,10 @@ bool _rt_brep_clipped_union(ON_Brep &result, const plane_t planes[6],
 	const struct rt_tgc_internal *cylinders, size_t cylinder_count,
 	const struct rt_arb_internal *prisms, size_t prism_count,
 	double distance_tolerance);
+
+/* A shared rim and a shear correction have different error budgets. */
+void _rt_tgc_brep(ON_Brep **brep, const struct rt_db_internal *internal,
+	fastf_t cylinder_tolerance, fastf_t rim_tolerance);
 
 /* Convert an ELL while reporting the maximum radial displacement when two
  * machine-equal axes are represented by one spheroid radius. */
@@ -268,7 +277,11 @@ struct rt_i_internal {
     struct region **    Regions;        	/**< @brief  ptrs to regions [reg_bit] */
     struct bu_ptbl      delete_regs;    /**< @brief  list of region pointers to delete after light_init() */
 
+    struct brep_deferred_cache *brep_cache;
 };
+
+struct brep_deferred_cache *_rt_brep_deferred_cache_create(void);
+void _rt_brep_deferred_cache_destroy(struct brep_deferred_cache *cache);
 
 struct rt_i_internal * rt_i_internal_create(void);
 void rt_i_internal_destroy(struct rt_i_internal *i);

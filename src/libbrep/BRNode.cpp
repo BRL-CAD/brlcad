@@ -25,6 +25,7 @@
 
 #include "bu/log.h"
 #include "brep/brnode.h"
+#include "analytic_patch.h"
 
 
 namespace brlcad {
@@ -65,36 +66,11 @@ BRNode::BRNode(
     m_start[1] = start.y;
     m_end[0] = end.x;
     m_end[1] = end.y;
-    /* check for vertical segments they can be removed from trims
-     * above (can't tell direction and don't need
-     */
-    m_Horizontal = false;
-    m_Vertical = false;
-
-    /*
-     * should be okay since we split on Horz/Vert tangents
-     */
-    if (NEAR_EQUAL(m_end[X], m_start[X], BREP_UV_DIST_FUZZ)) {
-	m_Vertical = true;
-	if (m_innerTrim) {
-	    m_XIncreasing = false;
-	} else {
-	    m_XIncreasing = true;
-	}
-    } else if (NEAR_EQUAL(m_end[Y], m_start[Y], BREP_UV_DIST_FUZZ)) {
-	m_Horizontal = true;
-	if ((m_end[X] - m_start[X]) > 0.0) {
-	    m_XIncreasing = true;
-	} else {
-	    m_XIncreasing = false;
-	}
-    } else {
-	if ((m_end[X] - m_start[X]) > 0.0) {
-	    m_XIncreasing = true;
-	} else {
-	    m_XIncreasing = false;
-	}
-    }
+    // A short UV interval can span an entire side of a model. Only
+    // constant coordinates are parallel to the classification ray.
+    m_Vertical = EQUAL(m_start[X], m_end[X]);
+    m_Horizontal = EQUAL(m_start[Y], m_end[Y]);
+    m_XIncreasing = m_Vertical ? !m_innerTrim : m_end[X] > m_start[X];
 }
 
 
@@ -196,15 +172,27 @@ BRNode::curveDistance(const ON_2dPoint &uv) const
 	const double closest_y = std::fma(fraction, dy, m_start[Y]);
 	return hypot(closest_x - uv.x, closest_y - uv.y);
     }
-    const size_t sample_count = 8;
+    // Keep the span hint local to one search. The bracket usually
+    // remains in the same knot span throughout refinement.
+    int hint = 0;
+    const auto squared_distance = [&](double x, double y) {
+	const double dx = x - uv.x;
+	const double dy = y - uv.y;
+	return dx * dx + dy * dy;
+    };
+    const auto sample_distance = [&](double fraction) -> double {
+	ON_3dPoint point;
+	if (!m_trim->EvPoint(m_t.ParameterAt(fraction), point, 0, &hint))
+	    return INFINITY;
+	return squared_distance(point.x, point.y);
+    };
+    constexpr size_t sample_count = 8;
     size_t best_sample = 0;
-    double best_squared = INFINITY;
-    for (size_t sample = 0; sample <= sample_count; ++sample) {
-	const double fraction = (double)sample / (double)sample_count;
-	const ON_3dPoint point = m_trim->PointAt(m_t.ParameterAt(fraction));
-	const double dx = point.x - uv.x;
-	const double dy = point.y - uv.y;
-	const double squared = dx * dx + dy * dy;
+    double best_squared = squared_distance(m_start[X], m_start[Y]);
+    for (size_t sample = 1; sample <= sample_count; ++sample) {
+	const double squared = sample == sample_count ?
+	    squared_distance(m_end[X], m_end[Y]) :
+	    sample_distance((double)sample / sample_count);
 	if (squared < best_squared) {
 	    best_squared = squared;
 	    best_sample = sample;
@@ -218,14 +206,8 @@ BRNode::curveDistance(const ON_2dPoint &uv) const
     const double golden = 0.6180339887498948482;
     double first = high - golden * (high - low);
     double second = low + golden * (high - low);
-    auto squared_distance = [this, &uv](double fraction) {
-	const ON_3dPoint point = m_trim->PointAt(m_t.ParameterAt(fraction));
-	const double dx = point.x - uv.x;
-	const double dy = point.y - uv.y;
-	return dx * dx + dy * dy;
-    };
-    double first_squared = squared_distance(first);
-    double second_squared = squared_distance(second);
+    double first_squared = sample_distance(first);
+    double second_squared = sample_distance(second);
     for (int iteration = 0; iteration < 24; ++iteration) {
 	best_squared = std::min(best_squared,
 	    std::min(first_squared, second_squared));
@@ -234,13 +216,13 @@ BRNode::curveDistance(const ON_2dPoint &uv) const
 	    second = first;
 	    second_squared = first_squared;
 	    first = high - golden * (high - low);
-	    first_squared = squared_distance(first);
+	    first_squared = sample_distance(first);
 	} else {
 	    low = first;
 	    first = second;
 	    first_squared = second_squared;
 	    second = low + golden * (high - low);
-	    second_squared = squared_distance(second);
+	    second_squared = sample_distance(second);
 	}
     }
     best_squared = std::min(best_squared,
@@ -360,10 +342,17 @@ trim_coordinate(const ON_Curve &curve, const ON_Interval &domain,
     if (target >= hi)
 	return last[other];
 
+    double coordinate;
+    if (quadratic_trim_coordinate(curve, domain, axis, target, tolerance, coordinate))
+	return coordinate;
+
     double a = domain[forward ? 0 : 1], b = domain[forward ? 1 : 0];
-    // A secant is exact on a line. Require at least a quarter of the
-    // bracket to be discarded or bisect on the next iteration.
+    // Near a root, secants can converge rapidly from just one side.
+    // Bisect if neither the parameter bracket nor the moving endpoint's
+    // residual shrinks appreciably. Keep the same crossing tolerance.
     constexpr double minimum_progress = 0.25;
+    constexpr double residual_ratio = 0.5;
+    int hint = 0;
     bool bisect = false;
     for (;;) {
 	const double fraction = bisect ? 0.5 : (target - lo) / (hi - lo);
@@ -376,19 +365,21 @@ trim_coordinate(const ON_Curve &curve, const ON_Interval &domain,
 	    bisect = true;
 	    continue;
 	}
-	const ON_3dPoint point = curve.PointAt(t);
-	if (!point.IsValid())
+	ON_3dPoint point;
+	if (!curve.EvPoint(t, point, 0, &hint) || !point.IsValid())
 	    return ON_UNSET_VALUE;
 	if (NEAR_EQUAL(point[axis], target, tolerance))
 	    return point[other];
 	if (point[axis] < target) {
+	    bisect = fraction < minimum_progress &&
+		target - point[axis] > residual_ratio * (target - lo);
 	    a = t;
 	    lo = point[axis];
-	    bisect = fraction < minimum_progress;
 	} else {
+	    bisect = fraction > 1.0 - minimum_progress &&
+		point[axis] - target > residual_ratio * (hi - target);
 	    b = t;
 	    hi = point[axis];
-	    bisect = fraction > 1.0 - minimum_progress;
 	}
     }
 }

@@ -151,6 +151,7 @@ rt_i_internal_create(void)
      * shallow-tree qualification.  The selected value is copied into the
      * prepared-cache identity before any primitive is loaded. */
     ip->rti_brep_surface_tree_depth = rt_brep_surface_tree_depth_default();
+    ip->brep_cache = _rt_brep_deferred_cache_create();
 
     for (int i=0; i < RT_DBNHASH; i++) {
 	BU_LIST_INIT(&(ip->rti_solidheads[i]));
@@ -177,6 +178,7 @@ rt_i_internal_destroy(struct rt_i_internal *i)
     if (!i)
 	return;
 
+    _rt_brep_deferred_cache_destroy(i->brep_cache);
     bu_ptbl_free(&i->delete_regs);
 
     BU_PUT(i, struct rt_i_internal);
@@ -585,7 +587,7 @@ rt_prep_parallel(struct rt_i *rtip, int ncpu)
 		const struct soltab *brep_stp =
 		    rtip->i->rti_sol_by_type[ID_BREP][index];
 		bu_log("BREP routing pack scene object: index=%llu name=%s "
-		    "required=%llu assigned=%llu weight=%.17Lg "
+		    "required=%llu assigned=%llu weight=%.17g "
 		    "minimum=(%.17g,%.17g,%.17g) "
 		    "maximum=(%.17g,%.17g,%.17g)\n",
 		    (unsigned long long)index,
@@ -593,7 +595,7 @@ rt_prep_parallel(struct rt_i *rtip, int ncpu)
 			"(unnamed)",
 		    (unsigned long long)required[index],
 		    (unsigned long long)assigned[index],
-		    weight[index],
+		    static_cast<double>(weight[index]),
 		    brep_stp ? brep_stp->st_min[X] : 0.0,
 		    brep_stp ? brep_stp->st_min[Y] : 0.0,
 		    brep_stp ? brep_stp->st_min[Z] : 0.0,

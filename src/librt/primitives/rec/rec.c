@@ -367,6 +367,41 @@ rt_rec_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct 
     return 0;
 }
 
+
+C_DECL int
+_rt_tgc_is_rec(const struct rt_tgc_internal *tip, fastf_t dist)
+{
+    const double magsq_h = MAGSQ(tip->h);
+    const double magsq_a = MAGSQ(tip->a);
+    const double magsq_b = MAGSQ(tip->b);
+    const double mag_h = sqrt(magsq_h);
+    const double mag_a = sqrt(magsq_a);
+    const double mag_b = sqrt(magsq_b);
+    if (NEAR_ZERO(mag_h, RT_LEN_TOL) || NEAR_ZERO(mag_a, RT_LEN_TOL) ||
+	    NEAR_ZERO(mag_b, RT_LEN_TOL))
+	return 0;
+
+    if (!NEAR_ZERO(DIST_PNT_PNT(tip->a, tip->c), RT_LEN_TOL) ||
+	    !NEAR_ZERO(DIST_PNT_PNT(tip->b, tip->d), RT_LEN_TOL) ||
+	    !NEAR_ZERO(VDOT(tip->a, tip->b) / (mag_a * mag_b), RT_DOT_TOL))
+	return 0;
+
+    const fastf_t ha = VDOT(tip->h, tip->a) / (mag_h * mag_a);
+    const fastf_t hb = VDOT(tip->h, tip->b) / (mag_h * mag_b);
+    if (!NEAR_ZERO(ha, RT_DOT_TOL) || !NEAR_ZERO(hb, RT_DOT_TOL))
+	return 0;
+
+    /* The REC transform treats H as perpendicular to the end planes.
+     * Bound both the lateral shift of the far end and the excursion
+     * of a rim along H. Leave larger shears to the TGC transform. */
+    if (magsq_h * (ha * ha + hb * hb) > dist * dist ||
+	magsq_a * ha * ha + magsq_b * hb * hb > dist * dist)
+	return 0;
+
+    return 1;
+}
+
+
 /**
  * Given a pointer to a GED database record, and a transformation matrix,
  * determine if this is a valid REC,
@@ -391,7 +426,6 @@ rt_rec_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
     mat_t Rinv;
     mat_t S;
     vect_t invsq;	/* [ 1/(|A|**2), 1/(|B|**2), 1/(|Hv|**2) ] */
-    vect_t work;
     fastf_t f;
 
     if (!stp || !ip)
@@ -403,46 +437,12 @@ rt_rec_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
     tip = (struct rt_tgc_internal *)ip->idb_ptr;
     RT_TGC_CK_MAGIC(tip);
 
-    /* Validate that |H| > 0, compute |A| |B| |C| |D| */
+    if (!_rt_tgc_is_rec(tip, rtip ? rtip->rti_tol.dist : RT_LEN_TOL))
+	return 1;
+
     mag_h = sqrt(magsq_h = MAGSQ(tip->h));
     mag_a = sqrt(magsq_a = MAGSQ(tip->a));
     mag_b = sqrt(magsq_b = MAGSQ(tip->b));
-
-    /* Check for |H| > 0, |A| > 0, |B| > 0 */
-    if (NEAR_ZERO(mag_h, RT_LEN_TOL) || NEAR_ZERO(mag_a, RT_LEN_TOL)
-	|| NEAR_ZERO(mag_b, RT_LEN_TOL)) {
-	return 1;		/* BAD, too small */
-    }
-
-    /* Make sure that A == C, B == D */
-    VSUB2(work, tip->a, tip->c);
-    f = MAGNITUDE(work);
-    if (! NEAR_ZERO(f, RT_LEN_TOL)) {
-	return 1;		/* BAD, !cylinder */
-    }
-    VSUB2(work, tip->b, tip->d);
-    f = MAGNITUDE(work);
-    if (! NEAR_ZERO(f, RT_LEN_TOL)) {
-	return 1;		/* BAD, !cylinder */
-    }
-
-    /* Check for A.B == 0, H.A == 0 and H.B == 0 */
-    f = VDOT(tip->a, tip->b) / (mag_a * mag_b);
-    if (! NEAR_ZERO(f, RT_DOT_TOL)) {
-	return 1;		/* BAD */
-    }
-    const fastf_t ha = VDOT(tip->h, tip->a) / (mag_h * mag_a);
-    const fastf_t hb = VDOT(tip->h, tip->b) / (mag_h * mag_b);
-    if (!NEAR_ZERO(ha, RT_DOT_TOL) || !NEAR_ZERO(hb, RT_DOT_TOL))
-	return 1;
-
-    /* The REC transform treats H as perpendicular to the end planes.
-     * Bound both the lateral shift of the far end and the excursion
-     * of a rim along H. Leave larger shears to the TGC transform. */
-    const fastf_t dist = rtip ? rtip->rti_tol.dist : RT_LEN_TOL;
-    if (magsq_h * (ha * ha + hb * hb) > dist * dist ||
-	magsq_a * ha * ha + magsq_b * hb * hb > dist * dist)
-	return 1;
 
     /*
      * This TGC is really an REC

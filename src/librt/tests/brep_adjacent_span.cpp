@@ -588,10 +588,43 @@ trace_has_hierarchy_pruning(const struct soltab *solid,
 }
 
 
+static bool
+check_interval_rounding()
+{
+    const auto matches = [](double value) {
+	for (bool upward : {false, true}) {
+	    const double expected = std::nextafter(value, upward ? INFINITY : -INFINITY);
+	    const double actual = brep_interval_step(value, upward);
+	    if (std::memcmp(&expected, &actual, sizeof(double)))
+		return false;
+	}
+	return true;
+    };
+    using limits = std::numeric_limits<double>;
+    for (double value : {0.0, limits::denorm_min(), limits::min(),
+	    limits::max(), limits::infinity()})
+	if (!matches(value) || !matches(-value))
+	    return false;
+    // Exercise every normal exponent at the binade boundary and inside.
+    for (int e = limits::min_exponent - 1; e < limits::max_exponent; ++e) {
+	for (double fraction : {1.0, 1.5}) {
+	    const double value = std::ldexp(fraction, e);
+	    if (!matches(value) || !matches(-value))
+		return false;
+	}
+    }
+    return true;
+}
+
+
 int
-main(int argc, char **argv)
+main(int UNUSED(argc), char **argv)
 {
     bu_setprogname(argv[0]);
+    if (!check_interval_rounding()) {
+	std::printf("FAIL: outward interval rounding differs from nextafter\n");
+	return 1;
+    }
     struct rt_i *rtip = rt_dirbuild_inmem(NULL, 0, NULL, 0);
     if (!rtip) {
 	std::printf("FAIL: in-memory raytrace setup\n");

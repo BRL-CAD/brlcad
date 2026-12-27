@@ -85,6 +85,7 @@ add_subdirectory(tests)
 cmakefiles(
   CMakeLists.txt
   affine_surface.h
+  analytic_patch.h
   boolean_assembly.h
   bezier_lift.h
   boolean_caps.h

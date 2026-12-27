@@ -89,6 +89,9 @@ namespace brlcad {
 	    int64_t curve_deadline);
 	~SurfaceTree();
 
+	/** Whether to build additional leaf bounds along the midpoint normal. */
+	static bool NormalSlabsEnabled();
+
 	/* Report whether the tree is in a usable state */
 	bool Valid() const {
 	    if (!m_root)

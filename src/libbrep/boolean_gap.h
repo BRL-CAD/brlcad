@@ -16,6 +16,14 @@
 
 #include "bn/tol.h"
 #include "brep.h"
+#include "brep_defines.h"
+
+// Resolve an ambiguous trim one decimal place below the usual intersection
+// tolerance.  Reserve another place for distinguishing the sides of a cut
+// from the computed section itself.
+static constexpr double BOOLEAN_TRIM_REFINEMENT = 0.1;
+static constexpr double BOOLEAN_REFINED_SSI_TOL = BOOLEAN_TRIM_REFINEMENT * INTERSECTION_TOL;
+static constexpr double BOOLEAN_REFINED_TRIM_TOL = BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_SSI_TOL;
 
 
 // Two trims can have been transformed into this chart independently.

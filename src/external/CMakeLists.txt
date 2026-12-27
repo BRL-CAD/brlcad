@@ -8,7 +8,7 @@ add_subdirectory(Creo)
 add_subdirectory(Cubit)
 add_subdirectory(Unigraphics)
 
-if(WIN32 AND BUILD_SHARED_LIBS)
+if(BUILD_SHARED_LIBS)
   # Without exports MSVC omits the import libraries declared as Ninja outputs,
   # leaving the build-test DLL targets perpetually out of date.
   foreach(external_target creo-brl g-sat ug-g)

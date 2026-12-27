@@ -223,14 +223,17 @@ test_concurrent_imports(const struct bu_external *external)
 
 // Thirteen unit boxes give multiple levels of uneven face groups.
 static constexpr int box_count = 13;
+// The narrow opening is resolvable in model space, but smaller than the
+// near-miss threshold. A seam repair must not bridge disconnected shells.
+static constexpr double narrow_gap = 4 * BN_TOL_DIST;
 
 static bool
 check_intervals(struct soltab *solid, struct application *ap, double x,
-	double dx, double dz, int expected)
+	double dx, double dz, int expected, double pitch)
 {
     struct xray ray = {};
     ray.magic = RT_RAY_MAGIC;
-    VSET(ray.r_pt, x, 0.5, ZERO(dz) ? 0.5 : -1.0);
+    VSET(ray.r_pt, x, 0.5, ZERO(dz) ? 0.5 : (dz > 0.0 ? -1.0 : 2.0));
     VSET(ray.r_dir, dx, 0.0, dz);
     struct seg head;
     BU_LIST_INIT(&head.l);
@@ -250,7 +253,7 @@ check_intervals(struct soltab *solid, struct application *ap, double x,
 	return false;
     std::sort(entries.begin(), entries.end());
     for (int i = 0; i < expected; ++i)
-	if (!NEAR_EQUAL(entries[i], 2*i + 1.0, BN_TOL_DIST))
+	if (!NEAR_EQUAL(entries[i], pitch*i + 1.0, BN_TOL_DIST))
 	    return false;
     return true;
 }
@@ -258,7 +261,7 @@ check_intervals(struct soltab *solid, struct application *ap, double x,
 
 static bool
 check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
-	struct bu_external *cache, size_t *version, bool load)
+	struct bu_external *cache, size_t *version, bool load, double pitch)
 {
     struct rt_brep_internal bi = {};
     bi.magic = RT_BREP_INTERNAL_MAGIC;
@@ -277,13 +280,36 @@ check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
     solid.st_id = ID_BREP;
     solid.st_meth = ip.idb_meth;
 
-    bool ok = load || !ip.idb_meth->ft_prep(&solid, &ip, rtip);
+    // BRP6 precedes the face count with the payload tag and tree depth.
+    constexpr size_t count_offset = 2 * SIZEOF_NETWORK_LONG;
+    bool ok = true;
+    if (!load) {
+	// Partial STEP imports can leave a face without any trims. A failed
+	// prep must neither publish a faceless tree nor take the input away.
+	ON_Brep *original = bi.brep;
+	original->m_L[0].m_ti.SetCount(0);
+	ok = ip.idb_meth->ft_prep(&solid, &ip, rtip) != 0 &&
+	    !solid.st_specific && bi.brep == original;
+	if (ok) {
+	    delete bi.brep;
+	    bi.brep = new ON_Brep(boxes);
+	    ok = !ip.idb_meth->ft_prep(&solid, &ip, rtip);
+	}
+    }
+    if (load) {
+	// A mismatched face count must fail before taking ownership of the
+	// geometry or consuming the buffer needed for the valid retry.
+	cache->ext_buf[count_offset] ^= 1u;
+	ok = ip.idb_meth->ft_prep_serialize(&solid, &ip, cache, version) != 0 &&
+	    !solid.st_specific && bi.brep && cache->ext_buf;
+	if (ok)
+	    cache->ext_buf[count_offset] ^= 1u;
+    }
     if (ok)
 	ok = !ip.idb_meth->ft_prep_serialize(&solid, &ip, cache, version);
-    // Existing caches store one record per face in original face order.
-    if (ok)
-	ok = cache->ext_nbytes >= SIZEOF_NETWORK_LONG &&
-	    BU_GLONG(cache->ext_buf) == static_cast<uint32_t>(boxes.m_F.Count());
+    if (ok && !load)
+	ok = cache->ext_nbytes >= count_offset + SIZEOF_NETWORK_LONG &&
+	    BU_GLONG(cache->ext_buf + count_offset) == static_cast<uint32_t>(boxes.m_F.Count());
 
     struct resource resource = {};
     rt_init_resource(&resource, 0, nullptr);
@@ -292,11 +318,18 @@ check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
     ap.a_rt_i = rtip;
     ap.a_resource = &resource;
     if (ok)
-	ok = check_intervals(&solid, &ap, -1.0, 1.0, 0.0, box_count) &&
-	    check_intervals(&solid, &ap, 2*box_count, -1.0, 0.0, box_count);
-    for (int i = 0; ok && i < box_count; ++i)
-	ok = check_intervals(&solid, &ap, 2*i + 0.5, 0.0, 1.0, 1) &&
-	    check_intervals(&solid, &ap, 2*i + 1.5, 0.0, 1.0, 0);
+	ok = check_intervals(&solid, &ap, -1.0, 1.0, 0.0, box_count, pitch) &&
+	    check_intervals(&solid, &ap, pitch*(box_count-1) + 2.0, -1.0, 0.0, box_count, pitch);
+    for (int i = 0; ok && i < box_count; ++i) {
+	const double center = pitch*i + 0.5;
+	for (double dz : {-1.0, 1.0}) {
+	    if (!check_intervals(&solid, &ap, center, 0.0, dz, 1, pitch) ||
+		    !check_intervals(&solid, &ap, center + pitch/2, 0.0, dz, 0, pitch)) {
+		ok = false;
+		break;
+	    }
+	}
+    }
 
     rt_clean_resource_basic(nullptr, &resource);
     if (solid.st_specific)
@@ -307,11 +340,11 @@ check_face_cache(const ON_Brep &boxes, struct rt_i *rtip,
 
 
 static int
-test_face_cache()
+test_face_cache(double pitch)
 {
     ON_Brep boxes;
     for (int i = 0; i < box_count; ++i) {
-	double x = 2*i;
+	double x = pitch*i;
 	const ON_3dPoint corners[] = {
 	    ON_3dPoint(x, 0, 0), ON_3dPoint(x+1, 0, 0), ON_3dPoint(x+1, 1, 0), ON_3dPoint(x, 1, 0),
 	    ON_3dPoint(x, 0, 1), ON_3dPoint(x+1, 0, 1), ON_3dPoint(x+1, 1, 1), ON_3dPoint(x, 1, 1)
@@ -326,8 +359,8 @@ test_face_cache()
 	return BRLCAD_ERROR;
     struct bu_external cache = BU_EXTERNAL_INIT_ZERO;
     size_t version = 0;
-    bool ok = check_face_cache(boxes, rtip, &cache, &version, false) &&
-	check_face_cache(boxes, rtip, &cache, &version, true);
+    bool ok = check_face_cache(boxes, rtip, &cache, &version, false, pitch) &&
+	check_face_cache(boxes, rtip, &cache, &version, true, pitch);
     bu_free_external(&cache);
     rt_i_destroy(rtip);
     if (!ok)
@@ -352,7 +385,7 @@ main(int argc, char **argv)
     }
 
     int ret = test_concurrent_imports(&external);
-    if (test_face_cache() != BRLCAD_OK)
+    if (test_face_cache(2.0) != BRLCAD_OK || test_face_cache(1.0 + narrow_gap) != BRLCAD_OK)
 	ret = BRLCAD_ERROR;
     if (import_brep_archive(&external, true) != BRLCAD_OK)
 	ret = BRLCAD_ERROR;

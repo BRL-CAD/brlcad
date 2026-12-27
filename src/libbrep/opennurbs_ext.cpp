@@ -27,6 +27,7 @@
 
 #include "bio.h"
 #include <assert.h>
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <vector>
@@ -43,9 +44,12 @@
 #include "brep/pullback.h"
 #include "brep/cdt.h" // for ON_Brep_Report_Faces - should go away
 #include "bg/tri_ray.h" // for ON_Brep_Report_Faces - should go away
+#include "bu/str.h"
 #include "bg/lseg.h"
 #include "./tools/tools.h"
 #include "nurbs_closest.h"
+#include "PullbackCurve.h"
+#include "analytic_patch.h"
 #include "bn/dvec.h"
 
 #define RANGE_HI 0.55
@@ -675,54 +679,33 @@ CurveTree::CurveTree(const ON_BrepFace* face, std::size_t max_bytes,
 	    const ON_Curve* trimCurve = trim.TrimCurveOf();
 	    double min, max;
 	    (void) trimCurve->GetDomain(&min, &max);
-	    ON_Interval t(min, max);
-
-	    TRACE("need to subdivide");
-	    // divide on param interval
-
-	    if (!trimCurve->IsLinear()) {
-		int knotcnt = trimCurve->SpanCount();
-		double *knots = new double[knotcnt + 1];
-
-		trimCurve->GetSpanVector(knots);
-		std::list<fastf_t> splitlist;
-		for (int knot_index = 1; knot_index <= knotcnt; knot_index++) {
-		    if (deadlineExpired())
-			break;
-		    ON_Interval range(knots[knot_index - 1], knots[knot_index]);
-
-		    if (range.Length() > BREP_UV_DIST_FUZZ)
-			getHVTangents(trimCurve, range, splitlist);
+	    // Parameter length is independent of the UV and model lengths.
+	    // Dropping a short span can open the loop and invert its parity.
+	    const auto append_interval = [&](double end) {
+		if (!m_limit_reached && end > min) {
+		    subdivideCurve(trimCurve, trim_index, adj_face_index,
+			min, end, innerLoop, 0);
+		    min = end;
 		}
-		for (std::list<fastf_t>::const_iterator l = splitlist.begin(); l != splitlist.end() && !m_limit_reached; l++) {
-		    double xmax = *l;
-		    if (!NEAR_EQUAL(xmax, min, BREP_UV_DIST_FUZZ)) {
-			subdivideCurve(trimCurve, trim_index, adj_face_index,
-			    min, xmax, innerLoop, 0);
+	    };
+	    const int spans = trimCurve->SpanCount();
+	    std::vector<double> knots(spans + 1);
+	    if (spans > 0 && trimCurve->GetSpanVector(knots.data())) {
+		if (trimCurve->IsLinear()) {
+		    for (int i = 1; i <= spans && !m_limit_reached; ++i)
+			append_interval(knots[i]);
+		} else {
+		    std::list<fastf_t> splits;
+		    for (int i = 1; i <= spans && !deadlineExpired(); ++i) {
+			ON_Interval range(knots[i - 1], knots[i]);
+			if (range.Length() > BREP_UV_DIST_FUZZ)
+			    getHVTangents(trimCurve, range, splits);
 		    }
-		    min = xmax;
+		    for (double split : splits)
+			append_interval(split);
 		}
-		delete [] knots;
-	    } else {
-		int knotcnt = trimCurve->SpanCount();
-		double *knots = new double[knotcnt + 1];
-
-		trimCurve->GetSpanVector(knots);
-		for (int knot_index = 1; knot_index <= knotcnt && !m_limit_reached; knot_index++) {
-		    double xmax = knots[knot_index];
-		    if (!NEAR_EQUAL(xmax, min, BREP_UV_DIST_FUZZ)) {
-			subdivideCurve(trimCurve, trim_index, adj_face_index,
-			    min, xmax, innerLoop, 0);
-		    }
-		    min = xmax;
-		}
-		delete [] knots;
 	    }
-
-	    if (!NEAR_EQUAL(max, min, BREP_UV_DIST_FUZZ)) {
-		subdivideCurve(trimCurve, trim_index, adj_face_index,
-		    min, max, innerLoop, 0);
-	    }
+	    append_interval(max);
 	}
     }
 
@@ -779,21 +762,17 @@ CurveTree::prepareLoopLeaves()
 
     const ON_Brep *brep = m_face->Brep();
     const ON_Surface *surface = m_face->SurfaceOf();
-    const bool closed[2] = {
-	surface ? surface->IsClosed(0) : false,
-	surface ? surface->IsClosed(1) : false
-    };
-    const double period[2] = {
-	surface ? surface->Domain(0).Length() : 0.0,
-	surface ? surface->Domain(1).Length() : 0.0
-    };
-    const ON_Interval domain[2] = {
-	surface ? surface->Domain(0) : ON_Interval::EmptyInterval,
-	surface ? surface->Domain(1) : ON_Interval::EmptyInterval
-    };
+    auto &closed = m_stl->closed;
+    auto &domain = m_stl->domain;
+    double period[2];
+    for (int i = 0; i < 2; ++i) {
+	closed[i] = surface && surface->IsClosed(i);
+	domain[i] = surface ? surface->Domain(i) : ON_Interval::EmptyInterval;
+	period[i] = domain[i].Length();
+    }
     const double periodic_envelope = std::max(BREP_UV_DIST_FUZZ,
 	(double)BREP_EDGE_MISS_TOLERANCE);
-    const int classification_axis = surface && surface->IsClosed(1) ? 0 : 1;
+    const int classification_axis = closed[1] ? 0 : 1;
 
     /* Endpoint tolerance is a crack repair, not a general enlargement of
      * every half-open trim interval.  Record only joins whose next endpoint
@@ -1193,10 +1172,10 @@ CurveTree::subdivideCurve(const ON_Curve* curve, int trim_index,
     ON_BoundingBox bb(points[0], points[1]);
 
     ON_Interval t(min, max);
-    const double mid = min + (max - min) * 0.5;
+    double mid = min + (max - min) * 0.5;
+    const bool linear = canUseLeaf(curve, min, max, mid);
     const bool midpoint_stagnant = !std::isfinite(mid) ||
 	!(mid > min) || !(mid < max);
-    const bool linear = isLinear(curve, min, max);
 
     /* The trim curve lives in UV space, whose units and scale are arbitrary.
      * For display callers that supplied a model-space feature tolerance,
@@ -1284,17 +1263,32 @@ CurveTree::subdivideCurve(const ON_Curve* curve, int trim_index,
 }
 
 
-/**
- * Determine whether a given curve segment is linear
- */
 bool
-CurveTree::isLinear(const ON_Curve* curve, double min, double max) const
+CurveTree::canUseLeaf(const ON_Curve* curve, double min, double max,
+	double &split) const
 {
     ON_3dVector tangent_start = curve->TangentAt(min);
     ON_3dVector tangent_end = curve->TangentAt(max);
     double vdot = tangent_start * tangent_end;
     if (vdot < BREP_CURVE_FLATNESS)
 	return false;
+
+    /* A knot span can contain several turns, including pairs invisible
+     * to its endpoint tangents.  Check again on the flat subintervals.
+     * Scanline crossings need a monotone coordinate even on shallow arcs. */
+    for (int axis = X; axis <= Y; ++axis) {
+	if ((tangent_start[axis] < 0.0) == (tangent_end[axis] < 0.0) ||
+		fabs(tangent_start[axis]) <= ON_ZERO_TOLERANCE ||
+		fabs(tangent_end[axis]) <= ON_ZERO_TOLERANCE)
+	    continue;
+	const double turn = axis == X ?
+	    ON_Curve_Get_Vertical_Tangent(curve, min, max, ON_ZERO_TOLERANCE) :
+	    ON_Curve_Get_Horizontal_Tangent(curve, min, max, ON_ZERO_TOLERANCE);
+	if (turn > min && turn < max) {
+	    split = turn;
+	    return false;
+	}
+    }
 
     ON_3dPoint pmin = curve->PointAt(min);
     ON_3dPoint pmax = curve->PointAt(max);
@@ -1341,7 +1335,33 @@ struct SurfaceSplitCache {
     const ON_Surface *surface = NULL;
     ON_Interval domain[2];
     std::vector<double> spans[2];
+    bool closed[2] = {};
+    int extrusion = -1;
 };
+
+
+// A fixed translation leaves both partial derivatives unchanged along
+// the ruling. Degree one alone is insufficient on a twisted strip.
+static int
+surface_extrusion_direction(const ON_Surface *surface)
+{
+    if (const auto *rev = ON_RevSurface::Cast(surface)) {
+	const auto *line = ON_LineCurve::Cast(rev->m_curve);
+	if (line && ON_CrossProduct(rev->m_axis.Tangent(), line->m_line.Tangent()).IsZero())
+	    return rev->m_bTransposed ? 0 : 1;
+	return -1;
+    }
+    const auto *patch = ON_NurbsSurface::Cast(surface);
+    if (!patch || patch->IsRational() ||
+	    (patch->Degree(0) == 1 && patch->Degree(1) == 1))
+	return -1;
+    for (int dir = 0; dir < 2; ++dir) {
+	ON_3dVector translation;
+	if (surface_translation(*patch, dir, 0, patch->CVCount(1 - dir), translation))
+	    return dir;
+    }
+    return -1;
+}
 
 
 SurfaceTree::SurfaceTree(const ON_BrepFace* face, bool removeTrimmed,
@@ -1399,10 +1419,8 @@ SurfaceTree::SurfaceTree(const ON_BrepFace* face, bool removeTrimmed,
 	    bGrowBox = true;
 	}
     }
-    if (!bGrowBox) {
-	surf->GetBoundingBox(min, max);
+    if (!bGrowBox)
 	removeTrimmed = false;
-    }
 
     // first, build the Curve Tree
     if (removeTrimmed) {
@@ -1426,28 +1444,40 @@ SurfaceTree::SurfaceTree(const ON_BrepFace* face, bool removeTrimmed,
     max[1] += within_distance_tol;
 #endif
     if ((min != ON_3dPoint::UnsetPoint) && (max != ON_3dPoint::UnsetPoint)) {
+	// A trim control polygon can extend beyond an open surface even
+	// when the entire curve lies in its domain. Splitting at the domain
+	// endpoint would create an empty outer span. Closed directions
+	// instead need the shifted interval for seam-crossing trims.
+	for (int dir = 0; dir < 2; ++dir) {
+	    const ON_Interval domain = surf->Domain(dir);
+	    if ((min[dir] < domain.Min() || max[dir] > domain.Max()) &&
+		    !surf->IsClosed(dir)) {
+		min[dir] = std::max(min[dir], domain.Min());
+		max[dir] = std::min(max[dir], domain.Max());
+	    }
+	}
 	u.Set(min[0], max[0]);
 	v.Set(min[1], max[1]);
+	if (!u.IsIncreasing() || !v.IsIncreasing()) {
+	    recordFailure(FAILURE_BOUNDING_BOX, u, v, 0);
+	    return;
+	}
     }
 
-    double uq = u.Length()*0.25;
-    double vq = v.Length()*0.25;
-
-    ///////////////////////////////////////////////////////////////////////
-    // Populate initial frames array for use in tree build
     ON_Plane frames[9];
-    surf->FrameAt(u.Min(), v.Min(), frames[0]);
-    surf->FrameAt(u.Max(), v.Min(), frames[1]);
-    surf->FrameAt(u.Max(), v.Max(), frames[2]);
-    surf->FrameAt(u.Min(), v.Max(), frames[3]);
-    surf->FrameAt(u.Mid(), v.Mid(), frames[4]);
-    surf->FrameAt(u.Mid() - uq, v.Mid() - vq, frames[5]);
-    surf->FrameAt(u.Mid() - uq, v.Mid() + vq, frames[6]);
-    surf->FrameAt(u.Mid() + uq, v.Mid() - vq, frames[7]);
-    surf->FrameAt(u.Mid() + uq, v.Mid() + vq, frames[8]);
-
-    BBNode *built_root = subdivideSurface(surf, u, v, frames, 0,
-	depthLimit, 1, within_distance_tol);
+    BBNode *built_root;
+    const bool have_frame = surf->FrameAt(u.Mid(), v.Mid(), frames[4]);
+    if (have_frame && surface_has_affine_chart(surf)) {
+	// Retain the original parameterization, bounds and trim classifier.
+	built_root = surfaceBBox(surf, true, frames, u, v, 0, within_distance_tol);
+    } else {
+	surf->FrameAt(u.Min(), v.Min(), frames[0]);
+	surf->FrameAt(u.Max(), v.Min(), frames[1]);
+	surf->FrameAt(u.Max(), v.Max(), frames[2]);
+	surf->FrameAt(u.Min(), v.Max(), frames[3]);
+	built_root = subdivideSurface(surf, u, v, frames, 0,
+		depthLimit, 1, within_distance_tol);
+    }
     if (built_root) {
 	m_root = m_node_arena->finish(built_root);
 	m_node_arena = NULL;
@@ -1456,9 +1486,6 @@ SurfaceTree::SurfaceTree(const ON_BrepFace* face, bool removeTrimmed,
     if (!m_root && m_failure == FAILURE_NONE)
 	recordFailure(FAILURE_SUBDIVISION, u, v, 0);
 
-    if (m_root) {
-	m_root->BuildBBox();
-    }
     TRACE("u: [" << u[0] << ", " << u[1] << "]");
     TRACE("v: [" << v[0] << ", " << v[1] << "]");
     TRACE("m_root: " << m_root);
@@ -1697,7 +1724,17 @@ SurfaceTree::getSurfacePoint(const ON_3dPoint& pt, ON_2dPoint& uv, const ON_3dPo
 }
 
 
-//static int bb_cnt=0;
+bool
+SurfaceTree::NormalSlabsEnabled()
+{
+    static const bool enabled = []() {
+	const char *value = getenv("LIBRT_BREP_NORMAL_SLAB");
+	return !value || (!BU_STR_EQUAL(value, "0") && !BU_STR_EQUAL(value, "off"));
+    }();
+    return enabled;
+}
+
+
 BBNode *
 SurfaceTree::surfaceBBox(const ON_Surface *localsurf,
 			 bool isLeaf,
@@ -1707,56 +1744,37 @@ SurfaceTree::surfaceBBox(const ON_Surface *localsurf,
 			 int depth,
 			 double within_distance_tol) const
 {
-    point_t min, max, buffer;
+    // Internal boxes are the union of their retained child boxes.
     ON_BoundingBox bbox = ON_BoundingBox::EmptyBoundingBox;
-    if (!surface_GetBoundingBox(localsurf, u, v, bbox, false)) {
-	recordFailure(FAILURE_BOUNDING_BOX, u, v, depth);
-	return NULL;
-    }
-
-    VSETALL(buffer, within_distance_tol);
-
-    //bu_log("in bb%d rpp %f %f %f %f %f %f\n", bb_cnt, min[0], max[0], min[1], max[1], min[2], max[2]);
-    VMOVE(min, bbox.Min());
-    VMOVE(max, bbox.Max());
-
-    // calculate the estimate point on the surface: i.e. use the point
-    // on the surface defined by (u.Mid(), v.Mid()) as a heuristic for
-    // finding the uv domain bounding a portion of the surface close
-    // to an arbitrary model-space point (see
-    // getClosestPointEstimate())
-    ON_3dPoint estimate;
-    ON_3dVector normal;
-    estimate = frames[4].origin;
-    normal = frames[4].zaxis;
-
-    BBNode* node;
+    brep_patch_projection projection{frames[4]};
     if (isLeaf) {
-	/* vect_t delta; */
-
-	VSUB2(min, min, buffer);
-	VADD2(max, max, buffer);
-	/*	VSUB2(delta, max, min);
-		VSCALE(delta, delta, BBOX_GROW_3D);
-		VSUB2(min, min, delta);
-		VADD2(max, max, delta);
-	*/
-	TRACE("creating leaf: u(" << u.Min() << ", " << u.Max() <<
-	      ") v(" << v.Min() << ", " << v.Max() << ")");
-	node = m_node_arena->make(m_ctree,
-	    ON_BoundingBox(ON_3dPoint(min), ON_3dPoint(max)), u, v,
-	    false, false);
-	node->prepTrims(within_distance_tol);
-
-    } else {
-	node = m_node_arena->make(
-	    ON_BoundingBox(ON_3dPoint(min), ON_3dPoint(max)), m_ctree);
+	const bool use_slab = NormalSlabsEnabled() && projection.frame.IsValid();
+	if (!brep_surface_patch_bbox(localsurf, u, v, bbox, false,
+		    use_slab ? &projection : nullptr) || !bbox.IsValid()) {
+	    recordFailure(FAILURE_BOUNDING_BOX, u, v, depth);
+	    return NULL;
+	}
+	for (int axis = X; axis <= Z; ++axis) {
+	    bbox.m_min[axis] -= within_distance_tol;
+	    bbox.m_max[axis] += within_distance_tol;
+	}
     }
-
-    node->m_estimate = estimate;
-    node->m_normal = normal;
-    node->m_u = u;
-    node->m_v = v;
+    BBNode *node = m_node_arena->make(m_ctree, bbox, u, v, false, false);
+    if (isLeaf)
+	node->prepTrims(within_distance_tol);
+    node->m_estimate = frames[4].origin;
+    node->m_normal = frames[4].zaxis;
+    if (projection.extent >= 0.0) {
+	// Preserve the same per-axis padding as the leaf box. Its
+	// projection on an oblique normal can exceed one tolerance.
+	const ON_3dVector &n = node->m_normal;
+	const double padding = std::max(within_distance_tol, ON_ZERO_TOLERANCE);
+	const double extent = projection.extent +
+	    padding * (fabs(n.x) + fabs(n.y) + fabs(n.z));
+	// Round outwards when storing a double bound in the node's float.
+	if (extent < FLT_MAX)
+	    node->m_normal_extent = std::nextafter((float)extent, FLT_MAX);
+    }
     return node;
 }
 
@@ -1766,10 +1784,6 @@ SurfaceTree::initialBBox(const CurveTree* ctree, const ON_Surface* surf,
 	const ON_Interval& u, const ON_Interval& v, int depth) const
 {
     ON_BoundingBox bb = ON_BoundingBox::EmptyBoundingBox;
-    if (!surface_GetBoundingBox(surf, u, v, bb, false)) {
-	recordFailure(FAILURE_BOUNDING_BOX, u, v, depth);
-	return NULL;
-    }
     ON_3dPoint estimate;
     ON_3dVector normal;
     if (!surface_EvNormal(surf, u.Mid(), v.Mid(), estimate, normal)) {
@@ -1828,8 +1842,10 @@ SurfaceTree::hasSplit(const ON_Surface *surf, const int dir,
      * could select stale knot data while processing a later solid. */
     SurfaceSplitCache &cache = *m_split_cache;
     if (cache.surface != surf) {
+	cache.extrusion = surface_extrusion_direction(surf);
 	for(int i=0; i<2; i++) {
 	    cache.domain[i] = surf->Domain(i);
+	    cache.closed[i] = surf->IsClosed(i);
 	    const int span_count = surf->SpanCount(i);
 	    cache.spans[i].resize((size_t)span_count + 1);
 	    surf->GetSpanVector(i, cache.spans[i].data());
@@ -1840,7 +1856,7 @@ SurfaceTree::hasSplit(const ON_Surface *surf, const int dir,
     // find direction split based on setting of 'dir'
 
     // first, if closed in 'dir' check to see if it extends over seam and use that as split
-    if (surf->IsClosed(dir)) {
+    if (cache.closed[dir]) {
 	bool testOpen = true;
 	if (interval.Includes(cache.domain[dir].m_t[0], testOpen)) { //crosses lower boundary
 	    split = cache.domain[dir].m_t[0];
@@ -1851,22 +1867,13 @@ SurfaceTree::hasSplit(const ON_Surface *surf, const int dir,
 	}
     }
 
-    // next lets see if we have a knots in interval, if so split on middle knot
-    const int span_count = (int)cache.spans[dir].size() - 1;
-    if (span_count > 1) {
-	int sum = 0;
-	int cnt = 0;
-	for(int i=0; i<span_count+1; i++) {
-	    bool testOpen = true;
-	    if (interval.Includes(cache.spans[dir][i], testOpen)) { //crosses lower boundary
-		sum = sum + i;
-		cnt++;
-	    }
-	}
-	if (cnt > 0) {
-	    split = cache.spans[dir][sum/cnt];
-	    return true;
-	}
+    // Pick the lower median of the strictly interior knots.
+    const auto &knots = cache.spans[dir];
+    const auto first = std::upper_bound(knots.begin(), knots.end(), interval.Min());
+    const auto last = std::lower_bound(first, knots.end(), interval.Max());
+    if (first != last) {
+	split = first[(last - first - 1) / 2];
+	return true;
     }
 
     return false;
@@ -1886,23 +1893,11 @@ SurfaceTree::subdivideSurface(const ON_Surface *localsurf,
 {
     BBNode* quads[4] = {};
     BBNode* parent = NULL;
-    double usplit = 0.0;
-    double vsplit = 0.0;
-    double width = 0.0;
-    double height = 0.0;
-    double ratio = 5.0;
-    double uq = u.Length()*0.25;
-    double vq = v.Length()*0.25;
-    localsurf->FrameAt(u.Mid() - uq, v.Mid() - vq, frames[5]);
-    localsurf->FrameAt(u.Mid() - uq, v.Mid() + vq, frames[6]);
-    localsurf->FrameAt(u.Mid() + uq, v.Mid() - vq, frames[7]);
-    localsurf->FrameAt(u.Mid() + uq, v.Mid() + vq, frames[8]);
-    unsigned int do_u_split = 0;
-    unsigned int do_v_split = 0;
-    unsigned int do_both_splits = 0;
-
-    usplit = u.Mid();
-    vsplit = v.Mid();
+    double usplit = u.Mid();
+    double vsplit = v.Mid();
+    bool do_u_split = false;
+    bool do_v_split = false;
+    bool do_both_splits = false;
 
     /* Closed seams and interior knot boundaries define the domains on which
      * the subsequent flatness tests and ray seeds are meaningful.  They are
@@ -1915,57 +1910,92 @@ SurfaceTree::subdivideSurface(const ON_Surface *localsurf,
 	    within_distance_tol);
     }
 
-    // The non-knot case where all criteria are satisfied is the
-    // terminating case for the recursion - handle that first
-    if (!prev_knot) {
-	width = u.Length();
-	height = v.Length();
-	if (((width/height < ratio) && (width/height > 1.0/ratio) && isFlat(frames) && isStraight(frames))
-	    || (divDepth >= depthLimit)) { //BREP_MAX_FT_DEPTH
-	    return surfaceBBox(localsurf, true, frames, u, v, divDepth,
-		within_distance_tol);
-	}
-    }
-
-    // Knots
     if (prev_knot) {
-	int dir = 0; // U direction
-	if (hasSplit(localsurf, dir, u, usplit)) {
-	    do_u_split = 1;
-	}
-	dir = 1; // V direction
-	if (hasSplit(localsurf, dir, v, vsplit)) {
-	    if (do_u_split) {
-		do_both_splits = 1;
-		do_u_split = 0;
-	    } else {
-		do_v_split = 1;
-	    }
+	do_u_split = hasSplit(localsurf, 0, u, usplit);
+	do_v_split = hasSplit(localsurf, 1, v, vsplit);
+	do_both_splits = do_u_split && do_v_split;
+	if (!do_u_split && !do_v_split) {
+	    // No structural boundary remains. Enter the adaptive phase
+	    // without allocating a discarded node for every knot span.
+	    return subdivideSurface(localsurf, u, v, frames, 0, depthLimit,
+		0, within_distance_tol);
 	}
 	parent = initialBBox(m_ctree, localsurf, u, v, divDepth);
     }
+
+    const double uq = u.Length()*0.25;
+    const double vq = v.Length()*0.25;
+    const int extrusion = m_split_cache->extrusion;
+    if (!prev_knot && extrusion == 0) {
+	localsurf->FrameAt(u.Mid(), v.Mid() - vq, frames[5]);
+	localsurf->FrameAt(u.Mid(), v.Mid() + vq, frames[6]);
+	frames[7] = frames[5];
+	frames[8] = frames[6];
+    } else if (!prev_knot && extrusion == 1) {
+	localsurf->FrameAt(u.Mid() - uq, v.Mid(), frames[5]);
+	localsurf->FrameAt(u.Mid() + uq, v.Mid(), frames[7]);
+	frames[6] = frames[5];
+	frames[8] = frames[7];
+    } else if (!prev_knot || do_both_splits) {
+	localsurf->FrameAt(u.Mid() - uq, v.Mid() - vq, frames[5]);
+	localsurf->FrameAt(u.Mid() - uq, v.Mid() + vq, frames[6]);
+	localsurf->FrameAt(u.Mid() + uq, v.Mid() - vq, frames[7]);
+	localsurf->FrameAt(u.Mid() + uq, v.Mid() + vq, frames[8]);
+    }
     // Flatness
     if (!prev_knot) {
-	bool isUFlat = isFlatU(frames);
-	bool isVFlat = isFlatV(frames);
+	constexpr double max_aspect = 5.0;
+	const double aspect = u.Length()/v.Length();
+	if ((extrusion == 0 || aspect < max_aspect) &&
+		(extrusion == 1 || aspect > 1.0/max_aspect) &&
+		isFlat(frames) && isStraight(frames))
+	    return surfaceBBox(localsurf, true, frames, u, v, divDepth,
+		within_distance_tol);
 
 	parent = (divDepth == 0) ?
 	    initialBBox(m_ctree, localsurf, u, v, divDepth) :
 	    surfaceBBox(localsurf, false, frames, u, v, divDepth,
 		within_distance_tol);
 
-	if ((!isVFlat || (width/height > ratio)) && (!isUFlat || (height/width > ratio))) {
-	    do_both_splits = 1;
-	}
-	if ((!isUFlat || (width/height > ratio)) && !do_both_splits) {
-	    do_u_split = 1;
-	}
-	if (!do_both_splits && ! do_u_split) {
-	    do_v_split = 1;
+	if (extrusion >= 0) {
+	    // Only the curved parameter can improve the seed. Preserve
+	    // every knot and seam split made by the structural phase.
+	    do_u_split = extrusion == 1;
+	    do_v_split = extrusion == 0;
+	} else {
+	    const bool u_flat = isFlatU(frames);
+	    const bool v_flat = isFlatV(frames);
+	    const bool wide = aspect > max_aspect;
+	    do_both_splits = (!v_flat || wide) &&
+		(!u_flat || v.Length()/u.Length() > max_aspect);
+	    do_u_split = !do_both_splits && (!u_flat || wide);
+	    do_v_split = !do_both_splits && !do_u_split;
 	}
     }
     if (!parent)
 	return nullptr;
+
+    // Children have already been bounded. Building each box once avoids
+    // trimming the complete NURBS net at every interior knot and repeatedly
+    // walking finished subtrees. A fully trimmed root still needs a box.
+    const auto finish_children = [&](int count) -> BBNode * {
+	parent->m_trimmed = true;
+	parent->m_checkTrim = false;
+	for (int i = 0; i < count; ++i) {
+	    if (!quads[i])
+		return nullptr;
+	    parent->m_trimmed &= quads[i]->m_trimmed;
+	    parent->m_checkTrim |= quads[i]->m_checkTrim;
+	    if (!m_removeTrimmed || !quads[i]->m_trimmed) {
+		parent->addChild(quads[i]);
+		parent->m_node.Union(quads[i]->m_node);
+	    }
+	}
+	if (!parent->childCount())
+	    for (int i = 0; i < count; ++i)
+		parent->m_node.Union(quads[i]->m_node);
+	return parent;
+    };
 
     if (do_both_splits) {
 	ON_Interval firstu(u.Min(), usplit);
@@ -2079,355 +2109,66 @@ SurfaceTree::subdivideSurface(const ON_Surface *localsurf,
 	quads[3] = subdivideSurface(q3surf, firstu, secondv, newframes, divDepth+1, depthLimit, prev_knot, within_distance_tol);
 	for (int i = 0; i < 9; i++) newframes[i] = ON_Plane();
 	m_f_queue->push(newframes);
-	for (int i = 0; i < 4; ++i) {
-	    if (quads[i])
-		continue;
-	    /* The face arena reclaims this incomplete construction in bulk. */
-	    return NULL;
-	}
-
-	parent->m_trimmed = true;
-	parent->m_checkTrim = false;
-
-	for (int i = 0; i < 4; i++) {
-	    if (!quads[i]) {
-		continue;
-	    }
-	    if (!(quads[i]->m_trimmed)) {
-		parent->m_trimmed = false;
-	    }
-	    if (quads[i]->m_checkTrim) {
-		parent->m_checkTrim = true;
-	    }
-	}
-	if (m_removeTrimmed) {
-	    for (int i = 0; i < 4; i++) {
-		if (!quads[i]) {
-		    continue;
-		}
-		if (!(quads[i]->m_trimmed)) {
-		    parent->addChild(quads[i]);
-		}
-	    }
-	} else {
-	    for (int i = 0; i < 4; i++) {
-		parent->addChild(quads[i]);
-	    }
-	}
-	parent->BuildBBox();
-	return parent;
+	return finish_children(4);
     }
-    //////////////////////////////////////
-    if (do_u_split) {
-	ON_Interval firstu(u.Min(), usplit);
-	ON_Interval secondu(usplit, u.Max());
-
-	const ON_Surface *east = localsurf;
-	const ON_Surface *west = localsurf;
-
-	//////////////////////////////////
-	/*********************************************************************
-	 * In order to avoid fairly expensive re-calculation of 3d points at
-	 * uv coordinates, all values that are shared between children at
-	 * the same depth of a surface subdivision are pre-computed and
-	 * passed as parameters.
-	 *
-	 * The majority of these points are already evaluated in the process
-	 * of testing whether a subdivision has produced a leaf node.  These
-	 * values are in the normals and corners arrays and have index values
-	 * corresponding to the values of the figure on the left below.  There
-	 * are four other shared values that are precomputed in the sharedcorners
-	 * and sharednormals arrays; their index values in those arrays are
-	 * illustrated in the figure on the right:
-	 *
-	 *
-	 *   3-------------------2      +---------2---------+
-	 *   |                   |      |                   |
-	 *   |    6         8    |      |                   |
-	 *   |                   |      |                   |
-	 *  V|         4         |      1                   3
-	 *   |                   |      |                   |
-	 *   |    5         7    |      |                   |
-	 *   |                   |      |                   |
-	 *   0-------------------1      +---------0---------+
-	 *             U                          U
-	 *
-	 *   Values inherited from      Values pre-prepared in
-	 *   parent subdivision         shared arrays
-	 *
-	 *
-	 * When the four subdivisions are made, the parent parameters
-	 * are passed to the children as follows (values from the
-	 * shared arrays are prefaced with an s):
-	 *
-	 *    3--------------S1     S1--------------2
-	 *    |               |     |               |
-	 *    |               |     |               |
-	 *  V |       4       |     |       5       |
-	 *    |               |     |               |
-	 *    |               |     |               |
-	 *    0--------------S0     S0--------------1
-	 *             U                         U
-	 *
-	 *        East                 West
-	 *
-	 *
-	 **********************************************************************/
-	/* When the four subdivisions are made, the parent parameters
-	 * are passed to the children as follows (values from the
-	 * shared arrays are prefaced with an s):
-	 *
-	 *    3--------------S2     S2--------------2
-	 *    |               |     |               |
-	 *    |               |     |               |
-	 *  V |       6       |     |       8       |
-	 *    |               |     |               |
-	 *    |               |     |               |
-	 *    S1--------------4     4--------------S3
-	 *            U                     U
-	 *
-	 *        Quadrant 3            Quadrant 2
-	 *
-	 *    S1--------------4     4--------------S3
-	 *    |               |     |               |
-	 *    |               |     |               |
-	 *  V |       5       |     |       7       |
-	 *    |               |     |               |
-	 *    |               |     |               |
-	 *    0--------------S0     S0--------------1
-	 *             U                         U
-	 *
-	 *        Quadrant 0            Quadrant 1
-	 *
-	 *
-	 **********************************************************************/
-
-	ON_Plane sharedframes[4];
-	localsurf->FrameAt(usplit, v.Min(), sharedframes[0]);
-	localsurf->FrameAt(usplit, v.Max(), sharedframes[1]);
-
-	ON_Plane *newframes;
-	if (!m_f_queue->empty()) {
-	    newframes = m_f_queue->front(); m_f_queue->pop();
-	} else {
-	    newframes = (ON_Plane *)bu_malloc(9*sizeof(ON_Plane), "new frames");
-	}
-	newframes[0] = frames[0];
-	newframes[1] = sharedframes[0];
-	newframes[2] = sharedframes[1];
-	newframes[3] = frames[3];
-
-	if (prev_knot) {
-	    localsurf->FrameAt(firstu.Mid(), v.Mid(), newframes[4]);
-	    quads[0] = subdivideSurface(east, firstu, v, newframes, divDepth+1, depthLimit, prev_knot, within_distance_tol);
-	} else {
-	    ON_Interval first(0, 0.5);
-	    localsurf->FrameAt(u.Mid() - uq, v.Mid(), newframes[4]);
-	    quads[0] = subdivideSurface(east, u.ParameterAt(first), v, newframes, divDepth + 1, depthLimit, prev_knot, within_distance_tol);
-	}
-
-	newframes[0] = sharedframes[0];
-	newframes[1] = frames[1];
-	newframes[2] = frames[2];
-	newframes[3] = sharedframes[1];
-
-	if (prev_knot) {
-	    localsurf->FrameAt(secondu.Mid(), v.Mid(), newframes[4]);
-	    quads[1] = subdivideSurface(west, secondu, v, newframes, divDepth+1, depthLimit, prev_knot, within_distance_tol);
-	} else {
-	    ON_Interval second(0.5, 1.0);
-	    localsurf->FrameAt(u.Mid() + uq, v.Mid(), newframes[4]);
-	    quads[1] = subdivideSurface(west, u.ParameterAt(second), v, newframes, divDepth + 1, depthLimit, prev_knot, within_distance_tol);
-	}
-
-	for (int i = 0; i < 9; i++) newframes[i] = ON_Plane();
-	m_f_queue->push(newframes);
-	if (!quads[0] || !quads[1]) {
-	    return NULL;
-	}
-
-	parent->m_trimmed = true;
-	parent->m_checkTrim = false;
-
-	for (int i = 0; i < 2; i++) {
-	    if (!quads[i]) {
-		continue;
-	    }
-	    if (!(quads[i]->m_trimmed)) {
-		parent->m_trimmed = false;
-	    }
-	    if (quads[i]->m_checkTrim) {
-		parent->m_checkTrim = true;
-	    }
-	}
-	if (m_removeTrimmed) {
-	    for (int i = 0; i < 2; i++) {
-		if (!quads[i]) {
-		    continue;
-		}
-		if (!(quads[i]->m_trimmed)) {
-		    parent->addChild(quads[i]);
-		}
-	    }
-	} else {
-	    for (int i = 0; i < 2; i++) {
-		parent->addChild(quads[i]);
-	    }
-	}
-	parent->BuildBBox();
-	return parent;
-    }
-    if (do_v_split || !prev_knot) {
-	ON_Interval firstv(v.Min(), vsplit);
-	ON_Interval secondv(vsplit, v.Max());
-
-	const ON_Surface *north = localsurf;
-	const ON_Surface *south = localsurf;
-	//////////////////////////////////
-	/*********************************************************************
-	 * In order to avoid fairly expensive re-calculation of 3d points at
-	 * uv coordinates, all values that are shared between children at
-	 * the same depth of a surface subdivision are pre-computed and
-	 * passed as parameters.
-	 *
-	 * The majority of these points are already evaluated in the process
-	 * of testing whether a subdivision has produced a leaf node.  These
-	 * values are in the normals and corners arrays and have index values
-	 * corresponding to the values of the figure on the left below.  There
-	 * are four other shared values that are precomputed in the sharedcorners
-	 * and sharednormals arrays; their index values in those arrays are
-	 * illustrated in the figure on the right:
-	 *
-	 *
-	 *   3-------------------2      +---------2---------+
-	 *   |                   |      |                   |
-	 *   |    6         8    |      |                   |
-	 *   |                   |      |                   |
-	 *  V|         4         |      1                   3
-	 *   |                   |      |                   |
-	 *   |    5         7    |      |                   |
-	 *   |                   |      |                   |
-	 *   0-------------------1      +---------0---------+
-	 *             U                          U
-	 *
-	 *   Values inherited from      Values pre-prepared in
-	 *   parent subdivision         shared arrays
-	 *
-	 *
-	 * When the four subdivisions are made, the parent parameters
-	 * are passed to the children as follows (values from the
-	 * shared arrays are prefaced with an s):
-	 *
-	 *    3--------------------2
-	 *    |                    |
-	 *    |                    |
-	 *  V |         5          |
-	 *    |                    |
-	 *    |                    |
-	 *    S0-------------------S1
-	 *            U
-	 *
-	 *        North
-	 *
-	 *    S0-------------------S1
-	 *    |                    |
-	 *    |                    |
-	 *  V |         4          |
-	 *    |                    |
-	 *    |                    |
-	 *    0--------------------1
-	 *             U
-	 *
-	 *        South
-	 *
-	 *
-	 **********************************************************************/
-
-	ON_Plane sharedframes[2];
-	localsurf->FrameAt(u.Min(), vsplit, sharedframes[0]);
-	localsurf->FrameAt(u.Max(), vsplit, sharedframes[1]);
-
-	ON_Plane *newframes;
-	if (!m_f_queue->empty()) {
-	    newframes = m_f_queue->front(); m_f_queue->pop();
-	} else {
-	    newframes = (ON_Plane *)bu_malloc(9*sizeof(ON_Plane), "new frames");
-	}
-	newframes[0] = frames[0];
-	newframes[1] = frames[1];
-	newframes[2] = sharedframes[1];
-	newframes[3] = sharedframes[0];
-	if (prev_knot) {
-	    localsurf->FrameAt(u.Mid(), firstv.Mid(), newframes[4]);
-	    quads[0] = subdivideSurface(south, u, firstv, newframes, divDepth+1, depthLimit, prev_knot, within_distance_tol);
-	} else {
-	    ON_Interval first(0, 0.5);
-	    localsurf->FrameAt(u.Mid(), v.Mid() - vq, newframes[4]);
-	    quads[0] = subdivideSurface(south, u, v.ParameterAt(first), newframes, divDepth + 1, depthLimit, prev_knot, within_distance_tol);
-	}
-
-	newframes[0] = sharedframes[0];
-	newframes[1] = sharedframes[1];
-	newframes[2] = frames[2];
-	newframes[3] = frames[3];
-
-	if (prev_knot) {
-	    localsurf->FrameAt(u.Mid(), secondv.Mid(), newframes[4]);
-	    quads[1] = subdivideSurface(north, u, secondv, newframes, divDepth+1, depthLimit, prev_knot, within_distance_tol);
-	} else {
-	    ON_Interval second(0.5, 1.0);
-	    localsurf->FrameAt(u.Mid(), v.Mid() + vq, newframes[4]);
-	    quads[1] = subdivideSurface(north, u, v.ParameterAt(second), newframes, divDepth + 1, depthLimit, prev_knot, within_distance_tol);
-	}
-
-	for (int i = 0; i < 9; i++) newframes[i] = ON_Plane();
-	m_f_queue->push(newframes);
-	if (!quads[0] || !quads[1]) {
-	    return NULL;
-	}
-
-	parent->m_trimmed = true;
-	parent->m_checkTrim = false;
-
-	for (int i = 0; i < 2; i++) {
-	    if (!quads[i]) {
-		continue;
-	    }
-	    if (!(quads[i]->m_trimmed)) {
-		parent->m_trimmed = false;
-	    }
-	    if (quads[i]->m_checkTrim) {
-		parent->m_checkTrim = true;
-	    }
-	}
-	if (m_removeTrimmed) {
-	    for (int i = 0; i < 2; i++) {
-		if (!quads[i]) {
-		    continue;
-		}
-		if (!(quads[i]->m_trimmed)) {
-		    parent->addChild(quads[i]);
-		}
-	    }
-	} else {
-	    for (int i = 0; i < 2; i++) {
-		parent->addChild(quads[i]);
-	    }
-	}
-
-	parent->BuildBBox();
-	return parent;
+    if (!do_u_split && !do_v_split) {
+	recordFailure(FAILURE_SUBDIVISION, u, v, divDepth);
+	return nullptr;
     }
 
-    if (!do_both_splits && !do_u_split && !do_v_split) {
-	(const_cast<ON_Surface *>(localsurf))->ClearBoundingBox();
-	return subdivideSurface(localsurf, u, v, frames, 0, depthLimit, 0, within_distance_tol);
+    // Corners are ordered counterclockwise from (umin,vmin). A split
+    // replaces the two corners on the inner edge of each child. For an
+    // extrusion only their axes are needed, identical across the ruling.
+    ON_Plane shared[2];
+    const bool reuse = !prev_knot && extrusion >= 0;
+    if (reuse) {
+	shared[0] = shared[1] = frames[4];
+    } else if (do_u_split) {
+	localsurf->FrameAt(usplit, v.Min(), shared[0]);
+	localsurf->FrameAt(usplit, v.Max(), shared[1]);
+    } else {
+	localsurf->FrameAt(u.Min(), vsplit, shared[0]);
+	localsurf->FrameAt(u.Max(), vsplit, shared[1]);
     }
 
-    // Should never get here
-
-    recordFailure(FAILURE_SUBDIVISION, u, v, divDepth);
-    return NULL;
+    ON_Plane *child;
+    if (!m_f_queue->empty()) {
+	child = m_f_queue->front();
+	m_f_queue->pop();
+    } else {
+	child = (ON_Plane *)bu_malloc(9*sizeof(ON_Plane), "new frames");
+    }
+    for (int side = 0; side < 2; ++side) {
+	ON_Interval cu = u, cv = v;
+	std::copy(frames, frames + 4, child);
+	if (do_u_split) {
+	    cu[1 - side] = usplit;
+	    child[1 - side] = shared[0];
+	    child[2 + side] = shared[1];
+	} else {
+	    cv[1 - side] = vsplit;
+	    child[side ? 0 : 3] = shared[0];
+	    child[side ? 1 : 2] = shared[1];
+	}
+	if (reuse) {
+	    child[4] = frames[side ? 8 : 5];
+	} else if (prev_knot) {
+	    localsurf->FrameAt(cu.Mid(), cv.Mid(), child[4]);
+	} else {
+	    // Match the parent's quarter-point samples even when averaging
+	    // the two child endpoints would round to a different parameter.
+	    const double du = do_u_split ? uq : 0.0;
+	    const double dv = do_v_split ? vq : 0.0;
+	    localsurf->FrameAt(u.Mid() + (side ? du : -du),
+		    v.Mid() + (side ? dv : -dv), child[4]);
+	}
+	quads[side] = subdivideSurface(localsurf, cu, cv, child,
+		divDepth + 1, depthLimit, prev_knot, within_distance_tol);
+    }
+    for (int i = 0; i < 9; ++i)
+	child[i] = ON_Plane();
+    m_f_queue->push(child);
+    return finish_children(2);
 }
 
 

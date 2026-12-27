@@ -25,8 +25,43 @@
 #ifndef LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H
 #define LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
+#include <list>
+#include <mutex>
+#include <optional>
 #include <vector>
+
+
+// Every interval operation rounds both endpoints outward. On IEEE binary64
+// the encodings of adjacent finite values differ by one, in reverse order
+// for negative values. Preserve nextafter's handling of signed zero and
+// nonfinite inputs. Only the returned value is used, not floating exceptions.
+inline double
+brep_interval_step(double value, bool upward)
+{
+    if constexpr (sizeof(double) == sizeof(uint64_t) &&
+	    std::numeric_limits<double>::is_iec559 &&
+	    std::numeric_limits<double>::digits == 53) {
+	constexpr uint64_t sign = uint64_t{1} << 63;
+	// Integer and floating-point words can have different byte orders.
+	const double negative_zero = -0.0;
+	uint64_t sign_encoding, bits;
+	std::memcpy(&sign_encoding, &negative_zero, sizeof(sign_encoding));
+	std::memcpy(&bits, &value, sizeof(bits));
+	if (sign_encoding == sign && (bits & ~sign) && std::isfinite(value)) {
+	    if (upward != ((bits & sign) != 0))
+		++bits;
+	    else
+		--bits;
+	    std::memcpy(&value, &bits, sizeof(value));
+	    return value;
+	}
+    }
+    return std::nextafter(value, upward ? INFINITY : -INFINITY);
+}
 
 
 struct brep_directional_object_shared_cache;
@@ -349,16 +384,9 @@ enum brep_prepared_support_flag {
 };
 
 
-/**
- * The b-rep specific data structure for caching the prepared
- * acceleration data structure.
- */
-struct brep_specific {
-    ON_Brep *brep = NULL;
-    BrepBoundingVolume *bvh = NULL;
-    std::vector<brep_face_bvh_node> legacy_face_nodes;
-    size_t legacy_face_root = (size_t)-1;
-    std::vector<const brlcad::CurveTree *> ctrees;
+// Discard these tables as a unit. The fast hierarchy and the original
+// geometry remain live even when a deferred certificate is evicted.
+struct brep_certification_data {
     std::vector<brep_edge_record> edge_records;
     std::vector<brep_edge_span> edge_spans;
     std::vector<brep_edge_trim_cell> edge_trim_cells;
@@ -417,6 +445,30 @@ struct brep_specific {
     size_t prepared_supported_edges = 0;
     size_t prepared_correspondence_edges = 0;
     size_t prepared_supported_vertices = 0;
+};
+
+
+struct brep_certification_entry {
+    explicit brep_certification_entry(struct brep_specific *solid) : bs(solid) {}
+    struct brep_specific *bs;
+    std::once_flag once;
+    size_t users = 0;
+    size_t bytes = 0;
+};
+
+
+/**
+ * The b-rep specific data structure for caching the prepared
+ * acceleration data structure.
+ */
+struct brep_specific : brep_certification_data {
+    ON_Brep *brep = NULL;
+    BrepBoundingVolume *bvh = NULL;
+    std::vector<brep_face_bvh_node> legacy_face_nodes;
+    std::vector<size_t> boundary_offsets;
+    std::vector<ON_BoundingBox> boundary_boxes;
+    size_t legacy_face_root = (size_t)-1;
+    std::vector<const brlcad::CurveTree *> ctrees;
     int surface_tree_depth_limit = 0;
     int surface_tree_maximum_depth = 0;
     size_t surface_tree_nodes = 0;
@@ -427,6 +479,8 @@ struct brep_specific {
     int plate_mode = 0;
     int plate_mode_nocos = 0;
     double plate_mode_thickness = 0.0;
+    struct brep_deferred_cache *cache = NULL;
+    std::optional<std::list<brep_certification_entry>::iterator> entry;
 };
 
 #endif /* LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H */

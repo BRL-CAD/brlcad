@@ -500,6 +500,24 @@ rt_tgc_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
 }
 
 
+C_DECL void
+_rt_tgc_frame(vect_t uA, vect_t uB, vect_t uC, const vect_t a,
+	const vect_t b, const vect_t height)
+{
+    VMOVE(uA, a);
+    VUNITIZE(uA);
+    VMOVE(uB, b);
+    VUNITIZE(uB);
+
+    /* With slightly skew input axes the residual differs from the
+     * cross product. The cap planes must use the shot transform. */
+    const fastf_t mag_ha = VDOT(height, uA);
+    const fastf_t mag_hb = VDOT(height, uB);
+    VJOIN2(uC, height, -mag_ha, uA, -mag_hb, uB);
+    VUNITIZE(uC);
+}
+
+
 /**
  * To rotate vectors A and B (where A is perpendicular to B) to the X
  * and Y axes respectively, create a rotation matrix
@@ -522,25 +540,7 @@ static void
 rt_tgc_rotate(fastf_t *A, fastf_t *B, fastf_t *Hv, fastf_t *Rot, fastf_t *Inv, struct tgc_specific *tgc)
 {
     vect_t uA, uB, uC;	/* unit vectors */
-    fastf_t mag_ha;	/* magnitude of H in the */
-    fastf_t mag_hb;	/* A and B directions */
-
-    /* copy A and B, then 'unitize' the results */
-    VMOVE(uA, A);
-    VUNITIZE(uA);
-    VMOVE(uB, B);
-    VUNITIZE(uB);
-
-    /* Find component of H in the A direction */
-    mag_ha = VDOT(Hv, uA);
-    /* Find component of H in the B direction */
-    mag_hb = VDOT(Hv, uB);
-
-    /* Subtract the A and B components of H to find the component
-     * perpendicular to both, then 'unitize' the result.
-     */
-    VJOIN2(uC, Hv, -mag_ha, uA, -mag_hb, uB);
-    VUNITIZE(uC);
+    _rt_tgc_frame(uA, uB, uC, A, B, Hv);
     VMOVE(tgc->tgc_N, uC);
 
     MAT_IDN(Rot);

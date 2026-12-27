@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iostream>
 #include <limits>
 #include <random>
 #include <vector>
@@ -39,6 +40,7 @@
 #include "brep.h"
 #include "wdb.h"
 #include "../librt_private.h"
+#include "brep_nurbs_fixture.h"
 
 
 struct ray_result {
@@ -532,7 +534,7 @@ export_brep_conversion(struct db_i *dbip, struct rt_wdb *wdbp,
 
 static bool
 prep_region_model(prepared_model &model, const char *region_name,
-    const struct bn_tol *tol)
+    const struct bn_tol *tol, bool include_air = false)
 {
     if (!model.dbip)
 	return false;
@@ -544,6 +546,7 @@ prep_region_model(prepared_model &model, const char *region_name,
 	    brep_test_surface_tree_depth))
 	return false;
     model.rtip->rti_tol = *tol;
+    model.rtip->useair = include_air;
     if (rt_gettree(model.rtip, region_name) < 0)
 	return false;
     rt_prep_parallel(model.rtip, 1);
@@ -1906,6 +1909,39 @@ check_brep_cleanup_reason_reachability()
     };
     failures += check_case("coincident-grazing-positive", grazing_positive,
 	2, 1, 1, RT_BREP_LEGACY_CLEANUP_COINCIDENT_GRAZING, 1, 1);
+
+    // The two ends of a tangent ruling can each report both sides of
+    // the same rounded trim. Keeping just the inside roots invents a wall.
+    const double grazing = BREP_GRAZING_DOT_TOL / 4.0;
+    const struct rt_brep_cleanup_test_hit ruling[] = {
+	{1.0, -grazing, cleanup_reason_near_hit, 0, 1, 0, 0, 1},
+	{1.0, 0.0, cleanup_reason_near_miss, 1, 1, 0, 1, 0},
+	{1.0002, grazing, cleanup_reason_near_miss, 1, 1, 0, 0, 1},
+	{2.0, -grazing, cleanup_reason_near_miss, 1, 1, 0, 2, 1},
+	{2.0002, 0.0, cleanup_reason_near_miss, 1, 1, 0, 1, 2},
+	{2.0002, grazing, cleanup_reason_near_hit, 0, 1, 0, 2, 1}
+    };
+    failures += check_case("trimmed-tangent-ruling", ruling,
+	6, 1, 0, RT_BREP_LEGACY_CLEANUP_COINCIDENT_GRAZING, 6, 6);
+
+    // The first two observations at the exit cancel on one shared
+    // edge. They must not consume either witness from the next edge.
+    const double duplicate = 0.5 * BREP_SAME_POINT_TOLERANCE;
+    struct rt_brep_cleanup_test_hit seam[] = {
+	{1.0, -1.0, cleanup_reason_near_hit, 0, 1, 0, 0, 1},
+	{2.0, 1.0, cleanup_reason_near_hit, 0, 1, 0, 2, 3},
+	{2.0 + duplicate, -1.0, cleanup_reason_near_hit, 0, 1, 0, 3, 2},
+	{2.0002, 1.0, cleanup_reason_near_miss, 1, 1, 0, 4, 5},
+	{2.0002, 1.0, cleanup_reason_near_miss, 1, 1, 0, 5, 4}
+    };
+    failures += check_case("duplicate-before-seam", seam,
+	5, 1, 2, RT_BREP_LEGACY_CLEANUP_NEAR_MISS_CRACK_MERGE, 1, 3);
+    for (auto &hit : seam) {
+	hit.distance = 3.0 - hit.distance;
+	hit.normal_dot = -hit.normal_dot;
+    }
+    failures += check_case("duplicate-before-seam-reversed", seam,
+	5, 1, 2, RT_BREP_LEGACY_CLEANUP_NEAR_MISS_CRACK_MERGE, 1, 3);
     const struct rt_brep_cleanup_test_hit grazing_negative[] = {
 	{1.0, -1.0, cleanup_reason_clean_hit, 0, 0, 0, -1, -1},
 	{1.002, 0.0, cleanup_reason_clean_hit, 0, 0, 0, -1, -1}
@@ -2251,8 +2287,8 @@ check_brep_evaluation_cache(struct soltab *brep_stp, struct rt_i *rtip,
 	    trace.local_roots[event.source_root];
 	if (event.certificate != RT_BREP_TRACE_EVENT_REGULAR_INTERIOR ||
 		event.face_index != root.face_index ||
-		event.span_index != root.span_index || event.dist != root.dist ||
-		event.uv[0] != root.uv[0] || event.uv[1] != root.uv[1] ||
+		event.span_index != root.span_index || !EQUAL(event.dist, root.dist) ||
+		!EQUAL(event.uv[0], root.uv[0]) || !EQUAL(event.uv[1], root.uv[1]) ||
 		event.direction != root.direction)
 	    valid = false;
 	local_root_events++;
@@ -2523,6 +2559,68 @@ check_ray(const char *label, struct soltab *implicit_stp,
 	failures++;
     }
 
+    return failures;
+}
+
+
+// The two projected coordinates of a skew ellipse are independent.
+// Orthogonalizing its minor axis shifts this chord by more than the ray
+// tolerance, although the axes pass the angular validation test.
+static int
+check_skew_tgc(struct rt_i *rtip, struct resource *resp, bool tapered)
+{
+    const double major = 2000.0;
+    const double minor = 20.0;
+    const double skew = 8.0e-7;
+    const double top_scale = tapered ? 0.5 : 1.0;
+    struct rt_tgc_internal shape = {};
+    shape.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(shape.h, 0.0, 0.0, 100.0);
+    VSET(shape.a, major, 0.0, 0.0);
+    VSET(shape.b, minor * skew, minor, 0.0);
+    VSCALE(shape.c, shape.a, top_scale);
+    VSCALE(shape.d, shape.b, top_scale);
+    struct rt_db_internal source;
+    RT_DB_INTERNAL_INIT(&source);
+    source.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    source.idb_type = ID_TGC;
+    source.idb_meth = &OBJ[ID_TGC];
+    source.idb_ptr = &shape;
+
+    struct rt_brep_internal geometry = {};
+    geometry.magic = RT_BREP_INTERNAL_MAGIC;
+    geometry.brep = ON_Brep::New();
+    source.idb_meth->ft_brep(&geometry.brep, &source, &rtip->rti_tol);
+    struct rt_db_internal converted;
+    RT_DB_INTERNAL_INIT(&converted);
+    converted.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    converted.idb_type = ID_BREP;
+    converted.idb_meth = &OBJ[ID_BREP];
+    converted.idb_ptr = &geometry;
+    struct soltab *implicit = prep_solid(rtip, &source, ID_TGC);
+    struct soltab *brep = geometry.brep && geometry.brep->IsValid() &&
+	geometry.brep->IsSolid() ? prep_solid(rtip, &converted, ID_BREP) : NULL;
+    int failures = 0;
+    if (!implicit || !brep || implicit->st_id != (tapered ? ID_TGC : ID_REC)) {
+	std::printf("FAIL: skew ellipse conversion or preparation\n");
+	failures++;
+    } else {
+	// At half height take a 3-4-5 chord in projected coordinates.
+	const double scale = 0.5 * (1.0 + top_scale);
+	const double x = 0.8 * scale * major;
+	const double half = 0.6 * scale * minor * (1.0 + skew * skew);
+	for (int sign : {-1, 1}) {
+	    const point_t origin = {x, -sign * minor, 0.5 * shape.h[Z]};
+	    const vect_t direction = {0.0, (double)sign, 0.0};
+	    const double center = minor - sign * skew * x;
+	    failures += check_ray(tapered ? "skew TGC" : "skew REC", implicit,
+		brep, rtip, resp, origin, direction, center - half, center + half);
+	}
+    }
+    if (!brep)
+	delete geometry.brep;
+    free_solid(brep);
+    free_solid(implicit);
     return failures;
 }
 
@@ -4503,6 +4601,40 @@ check_torus_grazing_local_root_certificate_trend(struct rt_i *rtip,
 	return 1;
     }
 
+    // On coarse revolved arcs the initial solve used to lose one
+    // crossing, dropping a whole interval. Cover interior pairs, roots
+    // near profile ends and a pair straddling a sweep boundary.
+    const sampled_ray chords[] = {
+	{{3.0, -2.0, 1.27}, {9.0, 8.0, -5.0}},
+	{{-1.0, 8.0, 1.947}, {-3.0, 7.0, 2.0}},
+	{{-8.0, -15.0, -1.612}, {-8.0, -8.0, 3.0}},
+	{{8.0, -8.0, 2.744}, {-4.0, 3.0, -2.0}}
+    };
+    int failures = 0;
+    const double outside = 2.0 * (torus.r_a + torus.r_h);
+    for (const auto &chord : chords) {
+	for (double sign : {1.0, -1.0}) {
+	    vect_t direction;
+	    VSCALE(direction, chord.direction, sign);
+	    VUNITIZE(direction);
+	    point_t origin;
+	    VJOIN1(origin, chord.origin, -outside, direction);
+	    const auto reference = shoot_solid(implicit_stp, rtip, resp,
+		    origin, direction);
+	    const auto fast = shoot_brep_legacy(solid_brep_stp, rtip, resp,
+		    origin, direction);
+	    if (reference.segments != 1 || fast.segments != 1 ||
+		    !NEAR_EQUAL(reference.in_dist, fast.in_dist, rtip->rti_tol.dist) ||
+		    !NEAR_EQUAL(reference.out_dist, fast.out_dist, rtip->rti_tol.dist)) {
+		std::printf("FAIL: torus chord (%g %g %g) implicit=%d [%g %g] "
+			"fast=%d [%g %g]\n", V3ARGS(direction), reference.segments,
+			reference.in_dist, reference.out_dist, fast.segments,
+			fast.in_dist, fast.out_dist);
+		failures++;
+	    }
+	}
+    }
+
     const double theta = 0.731;
     const double phi = 0.647;
     const ON_3dVector major_radial(cos(theta), sin(theta), 0.0);
@@ -4512,7 +4644,7 @@ check_torus_grazing_local_root_certificate_trend(struct rt_i *rtip,
     const ON_3dVector tube_tangent = -sin(phi) * major_radial +
 	cos(phi) * ON_3dVector::ZAxis;
     const ON_3dPoint tube_center = torus.r_a * major_radial;
-    int failures = check_grazing_local_root_certificate_trend(brep_stp,
+    failures += check_grazing_local_root_certificate_trend(brep_stp,
 	implicit_stp, solid_brep_stp, rtip, resp, torus.r_h,
 	"Torus tube-direction", tube_center, tube_radial, tube_tangent,
 	1.0, 0, false, true, true, true);
@@ -5439,7 +5571,7 @@ check_status2_revolution_sphere_poles(struct rt_i *rtip,
 
 static int
 check_status2_revolution_line_profile(struct rt_i *rtip,
-    struct resource *resp)
+    struct resource *resp, bool deferred = false)
 {
     if (!rtip || !resp)
 	return 1;
@@ -5519,14 +5651,9 @@ check_status2_revolution_line_profile(struct rt_i *rtip,
 
     int failures = 0;
     struct rt_brep_prep_stats prep_stats = {};
-    if (!_rt_brep_prep_stats(stp, &prep_stats) ||
-	    !(prep_stats.routing_capability_flags &
-		RT_BREP_ROUTE_CAP_DEGREE_THEOREM) ||
-	    !prep_stats.routing_feature_cell_span_bindings) {
-	std::printf("FAIL: status-2 revolution line routing prep "
-	    "capabilities=%u bindings=%zu\n",
-	    prep_stats.routing_capability_flags,
-	    prep_stats.routing_feature_cell_span_bindings);
+    if (deferred && (!_rt_brep_prep_stats(stp, &prep_stats) ||
+		prep_stats.routing_feature_cell_span_bindings)) {
+	std::printf("FAIL: expected no routing bindings before first shot\n");
 	failures++;
     }
     size_t recoveries = 0;
@@ -5600,6 +5727,46 @@ check_status2_revolution_line_profile(struct rt_i *rtip,
 		route_probe.optional_published);
 	    failures++;
 	}
+    }
+    // An oblique tangent cuts the cylinder's bounding box. Move it by
+    // less than the model tolerance to either side of the silhouette.
+    // The inner ray must retain both ends of its short chord, including
+    // when the profile lies on a subdivision boundary.
+    const double tolerance = rtip->rti_tol.dist;
+    const double diagonal = sqrt(0.5);
+    for (const double sign : {-1.0, 1.0}) {
+	const vect_t direction = {sign * diagonal, -sign * diagonal, 0.0};
+	const double travel = 2.0 * radius;
+	for (const double clearance : {-0.1 * radius, -0.5 * tolerance, 0.5 * tolerance}) {
+	    const double offset = (radius - clearance) * diagonal;
+	    const point_t start = {offset - travel * direction[X],
+		offset - travel * direction[Y], height * 0.5};
+	    const ray_result chord = shoot_brep_legacy(stp, rtip, resp, start, direction);
+	    const double half = sqrt(std::max(0.0, clearance * (2.0 * radius - clearance)));
+	    const bool match = clearance < 0.0 ? chord.segments == 0 :
+		chord.segments == 1 && fabs(chord.in_dist - (travel - half)) <= tolerance &&
+		fabs(chord.out_dist - (travel + half)) <= tolerance;
+	    if (!match) {
+		std::printf("FAIL: cylinder clearance=%g direction=%g segments=%d ends=%g,%g\n",
+		    clearance, sign, chord.segments, chord.in_dist, chord.out_dist);
+		failures++;
+	    }
+	}
+    }
+    // A zero budget forces a rebuild between shots. Both directions must
+    // still publish the independently recovered transaction above.
+    const char *budget = getenv("LIBRT_BREP_CERT_CACHE_BYTES");
+    const bool evict = deferred && budget && BU_STR_EQUAL(budget, "0");
+    const bool measured = _rt_brep_prep_stats(stp, &prep_stats);
+    const bool retained = (prep_stats.routing_capability_flags &
+	RT_BREP_ROUTE_CAP_DEGREE_THEOREM) && prep_stats.routing_feature_cell_span_bindings;
+    if (!measured || (evict ? (prep_stats.routing_feature_cell_span_bindings ||
+		    prep_stats.bezier_spans) : !retained)) {
+	std::printf("FAIL: status-2 revolution line routing prep "
+	    "eviction=%d capabilities=%u bindings=%zu spans=%zu\n",
+	    evict, prep_stats.routing_capability_flags,
+	    prep_stats.routing_feature_cell_span_bindings, prep_stats.bezier_spans);
+	failures++;
     }
     if (recoveries != 2)
 	failures++;
@@ -6229,8 +6396,8 @@ check_status2_revolution_proxy_profiles(struct rt_i *rtip,
 		expected_segments += (size_t)legacy.segments;
 		if (legacy.segments != routed.segments ||
 			(legacy.segments &&
-			 (legacy.in_dist != routed.in_dist ||
-			  legacy.out_dist != routed.out_dist))) {
+			 (!EQUAL(legacy.in_dist, routed.in_dist) ||
+			  !EQUAL(legacy.out_dist, routed.out_dist)))) {
 		    std::printf("FAIL: status-2 proxy throughput output "
 			"ray=%zu segments=%d/%d distances=%.17g/%.17g "
 			"%.17g/%.17g\n", ray_index, legacy.segments,
@@ -6633,8 +6800,8 @@ check_status2_revolution_polycurve_profiles(struct rt_i *rtip,
 		expected_segments += (size_t)legacy.segments;
 		if (legacy.segments != routed.segments ||
 			(legacy.segments &&
-			 (legacy.in_dist != routed.in_dist ||
-			  legacy.out_dist != routed.out_dist))) {
+			 (!EQUAL(legacy.in_dist, routed.in_dist) ||
+			  !EQUAL(legacy.out_dist, routed.out_dist)))) {
 		    std::printf("FAIL: status-2 polycurve throughput output "
 			"ray=%zu segments=%d/%d distances=%.17g/%.17g "
 			"%.17g/%.17g\n", ray_index, legacy.segments,
@@ -7754,7 +7921,7 @@ replay_directed_crofton_rays(const char *label,
 		    valid = trace.surface_boxes[box_index].disposition ==
 			RT_BREP_TRACE_BOX_RESOLVED_PERIODIC_SELF_SEAM &&
 			!trace.surface_boxes[box_index].determinant_sign;
-		valid = valid && hits == 2 * rays[ray_index].partitions &&
+		valid = valid && hits >= 0 && static_cast<size_t>(hits) == 2 * rays[ray_index].partitions &&
 		    trace.prepared_production_selected == 1 &&
 		    trace.prepared_production_fallback ==
 			RT_BREP_PREPARED_FALLBACK_NONE &&
@@ -14684,8 +14851,7 @@ check_sphere_adaptive_similarity(const struct bn_tol *tol)
 	struct resource resource = {};
 	rt_init_resource(&resource, 0, rtip);
 	struct soltab *implicit_stp = prep_solid(rtip, &ell_intern, ID_ELL);
-	ON_Brep *brep = ON_Brep::New();
-	OBJ[ID_ELL].ft_brep(&brep, &ell_intern, &case_tol);
+	ON_Brep *brep = nurbs_ellipsoid_fixture(ell);
 	struct rt_brep_internal brep_internal = {};
 	brep_internal.magic = RT_BREP_INTERNAL_MAGIC;
 	brep_internal.brep = brep;
@@ -15647,8 +15813,7 @@ check_ellipsoid_adaptive_affine(const struct bn_tol *tol)
 	struct resource resource = {};
 	rt_init_resource(&resource, 0, rtip);
 	struct soltab *implicit_stp = prep_solid(rtip, &ell_intern, ID_ELL);
-	ON_Brep *brep = ON_Brep::New();
-	OBJ[ID_ELL].ft_brep(&brep, &ell_intern, &case_tol);
+	ON_Brep *brep = nurbs_ellipsoid_fixture(ell);
 	struct rt_brep_internal brep_internal = {};
 	brep_internal.magic = RT_BREP_INTERNAL_MAGIC;
 	brep_internal.brep = brep;
@@ -19410,8 +19575,7 @@ check_brep_edge_sector_seam(const struct bn_tol *tol, struct rt_i *rtip,
     struct rt_db_internal sphere_intern;
     point_t center = VINIT_ZERO;
     init_sphere_internal(sphere, sphere_intern, center, 5.0);
-    ON_Brep *brep = ON_Brep::New();
-    OBJ[ID_ELL].ft_brep(&brep, &sphere_intern, tol);
+    ON_Brep *brep = nurbs_ellipsoid_fixture(sphere);
     if (!brep || !brep->IsSolid()) {
 	std::printf("FAIL: same-surface seam BREP conversion\n");
 	delete brep;
@@ -22531,10 +22695,10 @@ check_crofton_sphere(struct rt_db_internal *ell_intern,
 
 static bool
 append_classifier_trim(ON_Brep *brep, ON_BrepLoop &loop,
-	const ON_2dPoint &start, const ON_2dPoint &end)
+	const ON_2dPoint &start, const ON_2dPoint &end, double domain_length = 1.0)
 {
     ON_LineCurve *curve = new ON_LineCurve(start, end);
-    if (!curve->SetDomain(0.0, 1.0)) {
+    if (!curve->SetDomain(0.0, domain_length)) {
 	delete curve;
 	return false;
     }
@@ -22546,6 +22710,87 @@ append_classifier_trim(ON_Brep *brep, ON_BrepLoop &loop,
     trim.m_tolerance[0] = 0.01;
     trim.m_tolerance[1] = 0.01;
     return trim.m_trim_index >= 0;
+}
+
+
+static int
+check_brep_trim_classifier_scale()
+{
+    // Vary the surface chart and curve domain independently. The
+    // material rectangle stays one model unit wide in both cases.
+    const double narrow = 0.5 * BREP_UV_DIST_FUZZ;
+    for (bool short_curve : {false, true}) {
+	const double width = short_curve ? 1.0 : narrow;
+	ON_Brep brep;
+	ON_PlaneSurface *surface = new ON_PlaneSurface(ON_xy_plane);
+	for (int axis = 0; axis < 2; ++axis) {
+	    surface->SetExtents(axis, ON_Interval(0.0, 1.0));
+	    surface->SetDomain(axis, 0.0, axis == 0 ? width : 1.0);
+	}
+	ON_BrepFace &face = brep.NewFace(brep.AddSurface(surface));
+	ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer, face);
+	const ON_2dPoint corners[] = {
+	    ON_2dPoint(0, 0), ON_2dPoint(width, 0),
+	    ON_2dPoint(width, 1), ON_2dPoint(0, 1)
+	};
+	for (int edge = 0; edge < 4; ++edge) {
+	    if (!append_classifier_trim(&brep, loop, corners[edge],
+		    corners[(edge + 1) % 4], short_curve ? narrow : 1.0))
+		return 1;
+	}
+	brlcad::CurveTree tree(&face);
+	double distance;
+	const brlcad::BRNode *closest = NULL;
+	if (tree.isTrimmed(ON_2dPoint(width * 0.5, 0.5), &closest,
+		distance, BREP_EDGE_MISS_TOLERANCE) ||
+		!tree.isTrimmed(ON_2dPoint(width * 0.5, -0.5), &closest,
+		    distance, BREP_EDGE_MISS_TOLERANCE)) {
+	    std::printf("FAIL: trim parity changed under %s rescaling\n",
+		    short_curve ? "curve" : "surface");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_brep_trim_classifier_extrema()
+{
+    ON_Brep brep;
+    ON_PlaneSurface *surface = new ON_PlaneSurface(ON_xy_plane);
+    for (int axis = 0; axis < 2; ++axis) {
+	surface->SetDomain(axis, -2.0, 2.0);
+	surface->SetExtents(axis, surface->Domain(axis));
+    }
+    ON_BrepFace &face = brep.NewFace(brep.AddSurface(surface));
+    ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer, face);
+
+    /* Rotate the parameter seam off the axes so a midpoint subdivision
+     * straddles both U extrema. The full circle has parallel end tangents. */
+    ON_Circle circle(ON_xy_plane, 1.0);
+    circle.Rotate(0.05, ON_3dVector::ZAxis);
+    ON_ArcCurve *curve = new ON_ArcCurve(circle);
+    if (!curve->ChangeDimension(2)) {
+	delete curve;
+	return 1;
+    }
+    brep.NewTrim(false, loop, brep.AddTrimCurve(curve)).m_type = ON_BrepTrim::boundary;
+    brlcad::CurveTree tree(&face);
+    const double offset = 100.0 * BREP_UV_DIST_FUZZ;
+    for (double sign : {-1.0, 1.0}) {
+	for (double delta : {-offset, offset}) {
+	    const ON_2dPoint point(sign * (1.0 + delta), 0.0);
+	    const brlcad::BRNode *closest = NULL;
+	    double distance = -1.0;
+	    if (tree.isTrimmed(point, &closest, distance, BREP_UV_DIST_FUZZ) !=
+		    (delta > 0.0)) {
+		std::printf("FAIL: circular trim at u=%.17g\n", point.x);
+		return 1;
+	    }
+	}
+    }
+    return 0;
 }
 
 
@@ -22949,8 +23194,8 @@ check_brep_curvature_fallback(const struct bn_tol *tol, struct rt_i *rtip,
 	singular_normal.available = rt_obj_curve(&singular_normal.value,
 	    &singular_normal.hit, brep_stp) == 0;
 	const bool singular_valid = singular_normal.available &&
-	    singular_normal.value.crv_c1 == 0.0 &&
-	    singular_normal.value.crv_c2 == 0.0 &&
+	    ZERO(singular_normal.value.crv_c1) &&
+	    ZERO(singular_normal.value.crv_c2) &&
 	    fabs(singular_normal.value.crv_pdir[X] - 1.0) <= SMALL_FASTF &&
 	    fabs(singular_normal.value.crv_pdir[Y]) <= SMALL_FASTF &&
 	    fabs(singular_normal.value.crv_pdir[Z]) <= SMALL_FASTF;
@@ -23459,6 +23704,63 @@ check_brep_plate_contract(struct rt_i *rtip, struct resource *resource)
 }
 
 
+/* Replay lines independently of the sampling bounds used by the converter.
+ * The origin for each direction must be outside the assembly. Allow
+ * direct replays of brep-audit records at their original model tolerance. */
+static int
+replay_partitions(const char *database, const char *region, const char *distance)
+{
+    prepared_model model;
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    tol.dist = 5.0e-6;  // Boolean corpus validation distance in mm
+    if (distance) {
+	char *end = NULL;
+	errno = 0;
+	tol.dist = strtod(distance, &end);
+	if (errno || end == distance || *end || !(tol.dist > 0.0) ||
+		!std::isfinite(tol.dist * tol.dist) || ZERO(tol.dist * tol.dist))
+	    bu_exit(1, "Invalid replay distance tolerance: %s\n", distance);
+    }
+    tol.dist_sq = tol.dist * tol.dist;
+    model.dbip = db_open(database, DB_OPEN_READONLY);
+    // The survey includes air regions as individual solids.
+    if (!model.dbip || db_dirbuild(model.dbip) < 0 ||
+	    !prep_region_model(model, region, &tol, true)) {
+	free_prepared_model(model);
+	bu_log("Cannot prepare %s in %s\n", region, database);
+	return 1;
+    }
+
+    bool valid = false;
+    std::cout.precision(std::numeric_limits<double>::max_digits10);
+    while (std::cin >> std::ws && !std::cin.eof()) {
+	sampled_ray ray;
+	valid = false;
+	if (!(std::cin >> ray.origin[X] >> ray.origin[Y] >> ray.origin[Z]
+		>> ray.direction[X] >> ray.direction[Y] >> ray.direction[Z]) ||
+		VINVALID(ray.origin) || VINVALID(ray.direction) ||
+		MAGNITUDE(ray.direction) <= VDIVIDE_TOL)
+	    break;
+	VUNITIZE(ray.direction);
+	const partition_result result = shoot_partitions(model, ray);
+	if (result.overflow)
+	    break;
+	std::cout << result.partitions;
+	for (size_t i = 0; i < result.partitions; ++i)
+	    std::cout << ' ' << result.intervals[i].in_dist << ' '
+		<< result.intervals[i].out_dist;
+	std::cout << '\n';
+	valid = std::cout.good();
+    }
+    free_prepared_model(model);
+    if (!valid || !std::cin.eof()) {
+	bu_log("Invalid ray or incomplete replay for %s\n", region);
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -23477,6 +23779,10 @@ main(int argc, char **argv)
 		    depth > BREP_MAX_FT_DEPTH)
 		bu_exit(1, "Invalid BREP SurfaceTree depth: %s\n", value);
 	    brep_test_surface_tree_depth = (int)depth;
+	} else if (!mode && BU_STR_EQUAL(argv[arg_index], "--replay") &&
+		(arg_index + 3 == argc || arg_index + 4 == argc)) {
+	    return replay_partitions(argv[arg_index + 1], argv[arg_index + 2],
+		    argv[arg_index + 3]);
 	} else if (!mode) {
 	    mode = argv[arg_index];
 	} else {
@@ -23507,8 +23813,10 @@ main(int argc, char **argv)
 	BU_STR_EQUAL(mode, "--local-root-only");
     const bool evaluation_cache_only = mode &&
 	BU_STR_EQUAL(mode, "--evaluation-cache-only");
-    const bool incomplete_recovery_only = mode &&
-	BU_STR_EQUAL(mode, "--incomplete-recovery-only");
+    const bool deferred_recovery = mode &&
+	BU_STR_EQUAL(mode, "--deferred-recovery-only");
+    const bool incomplete_recovery_only = deferred_recovery ||
+	(mode && BU_STR_EQUAL(mode, "--incomplete-recovery-only"));
     const bool cleanup_only = mode && BU_STR_EQUAL(mode, "--cleanup-only");
     const bool cleanup_reasons_only = mode &&
 	BU_STR_EQUAL(mode, "--cleanup-reasons-only");
@@ -23571,7 +23879,7 @@ main(int argc, char **argv)
 	    "--interval-only|"
 	    "--degree-only|--restriction-only|"
 	    "--local-root-only|--evaluation-cache-only|"
-	    "--incomplete-recovery-only|"
+	    "--incomplete-recovery-only|--deferred-recovery-only|"
 	    "--cleanup-only|--cleanup-reasons-only|"
 	    "--grazing-root-only|"
 	    "--trim-interval-only|"
@@ -23609,7 +23917,9 @@ main(int argc, char **argv)
     if (trim_interval_only)
 	return check_brep_trim_interval_solver() ? 1 : 0;
     if (trim_classifier_only)
-	return (check_brep_trim_classifier_endpoint() +
+	return (check_brep_trim_classifier_scale() +
+	    check_brep_trim_classifier_extrema() +
+	    check_brep_trim_classifier_endpoint() +
 	    check_brep_trim_classifier_parity() +
 	    check_brep_trim_classifier_exact_join()) ? 1 : 0;
     if (source_union_only)
@@ -23655,7 +23965,7 @@ main(int argc, char **argv)
 
     if (incomplete_recovery_only) {
 	const int recovery_failures = check_status2_revolution_line_profile(
-	    rtip, &resp);
+	    rtip, &resp, deferred_recovery);
 	rt_clean_resource_basic(rtip, &resp);
 	BU_PTBL_SET(&rtip->rti_resources, 0, NULL);
 	rt_i_destroy(rtip);
@@ -23803,8 +24113,7 @@ main(int argc, char **argv)
     if (!implicit_stp)
 	bu_exit(1, "implicit sphere prep failed\n");
 
-    ON_Brep *brep = ON_Brep::New();
-    OBJ[ID_ELL].ft_brep(&brep, &ell_intern, &rtip->rti_tol);
+    ON_Brep *brep = nurbs_ellipsoid_fixture(ell);
     if (!brep)
 	bu_exit(1, "sphere-to-BREP conversion failed\n");
     struct rt_brep_internal brep_internal = {};
@@ -23861,6 +24170,8 @@ main(int argc, char **argv)
 	failures += check_brep_cleanup_reason_reachability();
     }
     if (run_directed) {
+	failures += check_skew_tgc(rtip, &resp, false);
+	failures += check_skew_tgc(rtip, &resp, true);
 	for (size_t repeat = 0; repeat < 16; ++repeat) {
 	    for (size_t i = 0; i < sizeof(rays) / sizeof(rays[0]); ++i)
 		failures += check_ray(rays[i].label, implicit_stp, brep_stp,
@@ -23882,6 +24193,25 @@ main(int argc, char **argv)
 	    grazing_report(implicit_stp, brep_stp, rtip, &resp, radius);
     }
     if (pole_only) {
+	// Shared Crofton sphere line 8897 loses the crossing near the
+	// south pole at depth 2. Its mate is transverse, so a grazing
+	// test alone cannot identify this incomplete chord.
+	const point_t origin = {7.1571073584514711, -6.7708698193736545,
+	    -14.245389996370575};
+	const vect_t direction = {-0.67918671234495565, 0.62396438396118892,
+	    0.38648914256675371};
+	const double entry = 10.998244503952543;
+	const double exit_distance = 18.184720291326872;
+	failures += check_ray("near-pole chord", implicit_stp, brep_stp,
+	    rtip, &resp, origin, direction, entry, exit_distance);
+	point_t opposite;
+	vect_t reversed;
+	const double offset = entry + exit_distance;
+	VJOIN1(opposite, origin, offset, direction);
+	VREVERSE(reversed, direction);
+	failures += check_ray("near-pole reverse", implicit_stp, brep_stp,
+	    rtip, &resp, opposite, reversed, entry, exit_distance);
+
 	const size_t pole_ray[] = {0, 1, 4};
 	for (size_t pole_index = 0;
 		pole_index < sizeof(pole_ray) / sizeof(pole_ray[0]);

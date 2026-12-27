@@ -44,6 +44,7 @@
 #include "raytrace.h"
 
 #include "../../librt_private.h"
+#include "../bezier_scalar.h"
 
 static uint32_t
 extrude_get_uint32(const unsigned char *cp)
@@ -114,8 +115,6 @@ static struct bn_tol extr_tol = {
 #define MAX_HITS 64
 #define EXTRUDE_BEZIER_INLINE_DEGREE 8
 #define EXTRUDE_BEZIER_MAX_DEPTH 64
-#define EXTRUDE_BEZIER_ROOT_ITERATIONS 32
-#define EXTRUDE_BEZIER_ZERO_SCALE 32.0
 
 /* Applying the ray-line implicit L(P) = cross(P - ray_start, ray_direction)
  * to a polynomial Bezier produces scalar Bernstein controls L(P_i).  For a
@@ -138,93 +137,6 @@ struct extrude_bezier_node {
 #define CARC_SEG	4
 #define NURB_SEG	5
 #define BEZIER_SEG	6
-
-
-static int
-bezier_opposite_signs(fastf_t first, fastf_t second, fastf_t tolerance)
-{
-    return (first < -tolerance && second > tolerance) ||
-	(first > tolerance && second < -tolerance);
-}
-
-
-static int
-bezier_sign_changes(const fastf_t *values, int degree, fastf_t tolerance)
-{
-    int changes = 0;
-    int previous_sign = 0;
-    int control_index;
-
-    /* Zeros are ignored as in the Bernstein form of Descartes' rule.  A
-     * tolerance prevents roundoff-level controls from creating false roots. */
-    for (control_index = 0; control_index <= degree; control_index++) {
-	int sign = 0;
-
-	if (values[control_index] < -tolerance)
-	    sign = -1;
-	else if (values[control_index] > tolerance)
-	    sign = 1;
-	if (!sign)
-	    continue;
-	if (previous_sign && sign != previous_sign)
-	    changes++;
-	previous_sign = sign;
-    }
-
-    return changes;
-}
-
-
-static void
-bezier_split_scalar(const fastf_t *values, int degree, fastf_t *left,
-	fastf_t *right, fastf_t *work)
-{
-    int level;
-    int control_index;
-
-    /* The two outer edges of the de Casteljau triangle are the Bernstein
-     * controls for the parameter intervals [0, 1/2] and [1/2, 1]. */
-    for (control_index = 0; control_index <= degree; control_index++)
-	work[control_index] = values[control_index];
-    left[0] = work[0];
-    right[degree] = work[degree];
-    for (level = 1; level <= degree; level++) {
-	for (control_index = 0; control_index <= degree - level;
-		control_index++)
-	    work[control_index] = 0.5 *
-		(work[control_index] + work[control_index + 1]);
-	left[level] = work[0];
-	right[degree - level] = work[degree - level];
-    }
-}
-
-
-static fastf_t
-bezier_scalar_eval(const fastf_t *values, int degree, fastf_t parameter,
-	fastf_t *derivative, fastf_t *work)
-{
-    int level;
-    int control_index;
-
-    /* Stop de Casteljau one level early.  The final pair evaluates both the
-     * polynomial and n(P_1 - P_0), its derivative at the same parameter. */
-    for (control_index = 0; control_index <= degree; control_index++)
-	work[control_index] = values[control_index];
-    for (level = 1; level < degree; level++) {
-	for (control_index = 0; control_index <= degree - level;
-		control_index++)
-	    work[control_index] = (1.0 - parameter) * work[control_index] +
-		parameter * work[control_index + 1];
-    }
-    if (degree > 0) {
-	if (derivative)
-	    *derivative = degree * (work[1] - work[0]);
-	return (1.0 - parameter) * work[0] + parameter * work[1];
-    }
-    if (derivative)
-	*derivative = 0.0;
-    return work[0];
-}
 
 
 static int
@@ -285,53 +197,6 @@ bezier_point_tangent(const struct rt_sketch_bezier_span *bezier,
 }
 
 
-static fastf_t
-bezier_refine_root(const fastf_t *values, int degree, fastf_t begin,
-	fastf_t end, fastf_t begin_value, fastf_t end_value,
-	fastf_t zero_tolerance, fastf_t *work)
-{
-    /* Start with a secant estimate.  Every iteration preserves the sign
-     * bracket; a Newton step is accepted only when it remains inside that
-     * bracket, otherwise bisection supplies guaranteed progress. */
-    fastf_t parameter = begin - begin_value * (end - begin) /
-	(end_value - begin_value);
-    int iteration;
-
-    if (!isfinite(parameter) || parameter <= begin || parameter >= end)
-	parameter = 0.5 * (begin + end);
-    for (iteration = 0; iteration < EXTRUDE_BEZIER_ROOT_ITERATIONS;
-	    iteration++) {
-	fastf_t derivative;
-	fastf_t next_parameter;
-	fastf_t value = bezier_scalar_eval(values, degree, parameter,
-	    &derivative, work);
-
-	if (fabs(value) <= zero_tolerance)
-	    return parameter;
-	if (bezier_opposite_signs(begin_value, value, zero_tolerance)) {
-	    end = parameter;
-	    end_value = value;
-	} else {
-	    begin = parameter;
-	    begin_value = value;
-	}
-	if (end - begin <= DBL_EPSILON *
-		(1.0 + fabs(begin) + fabs(end)))
-	    break;
-	if (fabs(derivative) <= DBL_MIN)
-	    next_parameter = 0.5 * (begin + end);
-	else
-	    next_parameter = parameter - value / derivative;
-	if (!isfinite(next_parameter) || next_parameter <= begin ||
-		next_parameter >= end)
-	    next_parameter = 0.5 * (begin + end);
-	parameter = next_parameter;
-    }
-
-    return 0.5 * (begin + end);
-}
-
-
 static int
 bezier_store_root(const struct rt_sketch_bezier_span *bezier,
 	const fastf_t *scalar_controls, const point2d_t ray_start,
@@ -365,7 +230,7 @@ bezier_store_root(const struct rt_sketch_bezier_span *bezier,
     tangent_length = sqrt(MAG2SQ(tangent));
     derivative_cross = tangent[X] * ray_direction[Y] -
 	tangent[Y] * ray_direction[X];
-    derivative_tolerance = EXTRUDE_BEZIER_ZERO_SCALE * DBL_EPSILON *
+    derivative_tolerance = RT_BEZIER_ZERO_SCALE * DBL_EPSILON *
 	sqrt(direction_magnitude_sq) * FMAX(tangent_length, 1.0);
     /* Even-multiplicity tangencies do not cross the profile boundary and
      * must not toggle the Jordan count.  Preserve a higher-order odd root
@@ -479,7 +344,7 @@ isect_line_bezier(fastf_t *distances, point2d_t *normals,
 	scalar_controls[control_index] = value;
 	maximum_value = FMAX(maximum_value, fabs(value));
     }
-    zero_tolerance = EXTRUDE_BEZIER_ZERO_SCALE * DBL_EPSILON *
+    zero_tolerance = RT_BEZIER_ZERO_SCALE * DBL_EPSILON *
 	FMAX(maximum_value, 1.0) * ((fastf_t)bezier->degree + 1.0);
     nodes[0].begin = 0.0;
     nodes[0].end = 1.0;

@@ -2570,6 +2570,20 @@ single_conversion(
 	} else if (conversion_internal->idb_type == ID_ELL) {
 	    _rt_ell_brep_with_info(brep, conversion_internal, effective_tol,
 		&primitive_approximation);
+	} else if (conversion_internal->idb_type == ID_TGC) {
+	    // Preserve an orthogonal ellipse and its cap planes through
+	    // Boolean cuts. Projecting H can spoil a shared rim, even on
+	    // an almost perpendicular cylinder. Skew axes already need
+	    // the inverse shot transform. Limit its REC shortcut to half
+	    // the refined section tolerance per operand in model space.
+	    const auto *shape = static_cast<const rt_tgc_internal *>(conversion_internal->idb_ptr);
+	    const double axes = MAGNITUDE(shape->a) * MAGNITUDE(shape->b);
+	    const bool orthogonal = axes > SQRT_SMALL_FASTF &&
+		NEAR_ZERO(VDOT(shape->a, shape->b) / axes, ON_ZERO_TOLERANCE);
+	    const double scale = std::max(1.0, model_expansion);
+	    const double cylinder = orthogonal ? 0.0 : std::min(effective_tol->dist,
+		0.5 * BOOLEAN_REFINED_SSI_TOL / scale);
+	    _rt_tgc_brep(brep, conversion_internal, cylinder, effective_tol->dist / scale);
 	} else {
 	    conversion_internal->idb_meth->ft_brep(brep, conversion_internal,
 		effective_tol);

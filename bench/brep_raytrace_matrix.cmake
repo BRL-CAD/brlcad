@@ -10,7 +10,7 @@
 #
 # Reproducible CPU-count/view matrix around brep_raytrace.cmake.  Each leaf
 # run is an independently archived alternating benchmark and requires exact
-# routed/branch-legacy output.  Performance gates are recorded rather than
+# routed/branch-fast output.  Performance gates are recorded rather than
 # stopping the matrix, so a failed configuration remains available to inspect.
 
 cmake_minimum_required(VERSION 3.20)
@@ -171,7 +171,7 @@ file(WRITE "${matrix_runs}"
 )
 file(WRITE "${matrix_summary}"
   "BREP raytrace scaling/view matrix\n"
-  "Generated ${run_timestamp}; exact routed/legacy output is mandatory.\n\n"
+  "Generated ${run_timestamp}; exact routed/fast output is mandatory.\n\n"
 )
 
 set(extra_leaf_arguments)
@@ -209,9 +209,9 @@ foreach(processors IN LISTS resolved_processor_counts)
           "-DCASES=${case_name}"
           "-DTRIALS=${TRIALS}"
           "-DWARMUPS=${WARMUPS}"
-          "-DINCLUDE_LEGACY=ON"
+          "-DINCLUDE_FAST=ON"
           "-DINCLUDE_ROUTED=ON"
-          "-DREQUIRE_ROUTED_LEGACY_MATCH=ON"
+          "-DREQUIRE_ROUTED_FAST_MATCH=ON"
           "-DBRANCH_DIRECT_ROUTING=ON"
           "-DROUTED_PUBLICATION=ON"
           "-DROUTED_MISSING_ROOT_CERTIFICATE=ON"
@@ -269,12 +269,12 @@ foreach(processors IN LISTS resolved_processor_counts)
         set(wall_main_gate PASS)
       endif()
       string(FIND "${leaf_summary}"
-        "routed CPU near-legacy gate (>=95%): PASS" gate_position)
+        "routed CPU relative to fast gate (>=95%): PASS" gate_position)
       if(NOT gate_position EQUAL -1)
         set(cpu_legacy_gate PASS)
       endif()
       string(FIND "${leaf_summary}"
-        "routed wall near-legacy gate (>=95%): PASS" gate_position)
+        "routed wall relative to fast gate (>=95%): PASS" gate_position)
       if(NOT gate_position EQUAL -1)
         set(wall_legacy_gate PASS)
       endif()
@@ -310,7 +310,7 @@ file(APPEND "${matrix_summary}"
   "  configurations: ${configuration_count}\n"
   "  performance gates: ${all_gate_count}\n"
   "  performance gate failures: ${failed_gate_count}\n"
-  "  exact routed/legacy contract: PASS for every completed configuration\n"
+  "  exact routed/fast contract: PASS for every completed configuration\n"
 )
 
 if(failed_gate_count GREATER 0)

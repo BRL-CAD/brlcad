@@ -1,7 +1,7 @@
 BREP RAYTRACE IMPLEMENTATION CURRENT STATE
 ==========================================
 
-Last updated: 2026-10-08
+Last updated: 2026-12-27
 Repository: brlcad
 Implementation specification: brep_raytrace_plan.txt
 Active objective: Implement the complete specification, preserving this file
@@ -10,6 +10,1140 @@ as the authoritative continuation log until all acceptance gates pass.
 
 CURRENT PHASE
 -------------
+
+2026-12-27 ACTIVE SPAN EVALUATION
+
+Newton evaluates common tensor products directly from the active
+control points. Use Bernstein polynomials on linear through cubic
+Bezier spans and the OpenNURBS basis on quartics and other knot
+patterns. This avoids a separate prepared control net. Supported
+degree pairs include both orientations of polynomial cubic by linear,
+rational quadratic by linear and rational cubic by quartic, plus
+polynomial and rational bicubics.
+
+Use the original surface for unsupported cases, nonpositive weights,
+short knot intervals and poorly conditioned tangents. Recompute every
+candidate within root tolerance on the original surface before the
+normal and convergence tests. A Havoc pylon attachment with a knot
+interval about 1.45e-12 wide exposed cancellation in the first trial.
+The unit test now crosses into such a span with a reused hint.
+
+Sampled a 5 by 5 grid including boundaries on each nonempty span pair
+of imported NURBS faces. Compared positions with and without derivatives
+and scaled each partial error by max(1, length of reference partial).
+All specialized results were within 1e-7 in both measures.
+
+    database       evaluated    fallback    max position   max scaled partial
+    Mark VIII     11,518,175   3,118,325       9.20e-12            1.06e-10
+    M1917         24,770,048   3,640,827       7.04e-13            2.46e-13
+    FreeRunner       817,215       1,185       1.43e-13            2.54e-11
+    Havoc            188,121     120,754       9.15e-12            4.84e-10
+
+Same part render setup as the Newton and trim measurements below.
+Compare against that version. Run times varied widely, so use
+the median percentage reduction within three alternating pairs.
+SHOT covers shooting only. User instructions cover the whole process.
+
+    solver     part                             SHOT CPU   instructions
+    fast       E155_E141_AST_HolderSpring_Q38_21195.s 35.3%       12.0%
+    fast       Def_EngineLowerDrive_driver.s          30.4%       15.4%
+    fast       IB142Def_TripCompound.s                15.2%        9.6%
+    fast       Def_TransmissionPlanet_planet.s         2.5%       -0.1%
+    fast       Stock_SupportFlushBolt.s                2.9%       -0.4%
+    fast       SEPivotNut.s                            1.7%       -0.3%
+    fast       GTC01_A_MCF01_PRT_item.s                5.3%        3.6%
+    fast       rt_r.pyl1.brep                         24.5%       26.6%
+    selective  GTC01_A_MCF01_PRT_item.s                6.8%        1.4%
+    selective  rt_r.pyl1.brep                         19.6%       18.8%
+
+All 60 images matched the reference pixels. The planet gear, bolt and
+nut showed no convincing benefit. These timings cover individual parts.
+The 432 directed replay records kept their counts and classifications.
+Endpoint shifts were below 2.05e-9 mm. Both directions of the same
+three lines still disagree with CSG at depths 2 and 3. The 18 focused
+tests and directed, endpoint and seam corpora passed. No solver defaults
+changed.
+
+2026-12-27 NEWTON AND TRIM EVALUATION
+
+Newton retains a local knot span hint. A likely accepted NURBS step
+computes the point and derivatives together. After a backtrack, use
+position-only trials until a full step succeeds again, except at the
+last midpoint when the solver will need derivatives. A projected step
+that leaves both parameters exactly unchanged can stop outside root
+tolerance if damping did not affect it. Preserve the corner seeds,
+point fallback at poles and original convergence tolerances.
+
+Trim classification filters in the fixed coordinate before forming
+the local query. The proximity search reuses stored endpoints. During
+bracketed coordinate inversion a small secant step can continue if it
+halves the moving endpoint's residual. Otherwise retain the bisection
+safeguard. Test cubic crossings on a reversed proxy as well as the
+separate quadratic shortcut.
+
+Three alternating 256-square pairs per row, depth 2, one worker pinned
+to one CPU, cache off, azimuth 35 and elevation 25. Median SHOT CPU
+seconds and whole-process user instructions in billions. Compare only
+within each row because system load varied.
+
+    solver     part                      CPU seconds       instructions
+                                         before  after    before   after
+    fast       GTC01_A_MCF01_PRT_item.s   1.307  1.076    10.275   9.284
+    fast       rt_r.pyl1.brep             1.291  1.184     7.249   6.551
+    fast       Stock_SupportFlushBolt.s   0.288  0.276    12.060  11.954
+    fast       SEPivotNut.s               0.288  0.270     8.592   8.476
+    selective  GTC01_A_MCF01_PRT_item.s   1.862  1.661    25.093  24.102
+    selective  rt_r.pyl1.brep             1.360  1.281     9.968   9.270
+
+All images matched. The 432 directed replay records were unchanged
+at depths 2 and 3, including the three disputed lines in both directions.
+These measurements cover individual parts. Solver defaults are unchanged.
+
+2026-12-27 COST OF MISSES AND BOUNDARY RECOVERY
+
+After a direct solve fails to supply a hit on a revolved line, enclose
+the ray segment in the leaf box with model tolerance padding. Match
+axial heights to bound the profile parameter. At equal height the
+difference of squared radii is quadratic along the ray. Outward-rounded
+Bernstein coefficients can exclude zero even when the discriminant of
+the original floating-point solve was unreliable. Leave uncertain
+leaves to Newton. This exclusion grants no publication authority.
+
+Crack recovery uses boxes over blocks of 16 polyline or positive-weight
+NURBS spans. Rebuild the boxes on cache load and account for their
+permanent storage separately from evictable certificates. The trim
+index retains surface domains and closure. Span hints live only for
+one coordinate or distance search. Preserve half-open crossings and
+the displaced-join tests.
+
+Private edge event attempts stop before scanning a ledger that cannot
+fit. Edges without authorized tolerances must still pass the evaluation
+gate. A successful first sample suffices for these edges because neither
+an exact witness nor a closure can use them. Public diagnostics still
+measure all edges. The 64-edge capacity remains a coverage limit.
+
+Fast solver, depth 2, one worker pinned to one CPU, 256 square, azimuth
+35, elevation 25, cache off. Medians of three alternating pairs against
+the analytic solver below. SHOT excludes prep. User instructions from
+perf stat cover the entire process, including database import and prep.
+
+    part                         SHOT CPU seconds    billion instructions
+                                   before   after        before   after
+    GTC01_A_MCF01_PRT_item.s        1.789   1.412        12.193  10.275
+    rt_r.pyl1.brep                  1.711   1.343         9.300   7.249
+    Stock_SupportFlushBolt.s        0.920   0.279        15.311  12.060
+    SEPivotNut.s                    0.593   0.301        10.052   8.592
+
+With selective routing and publication enabled, the same paired test
+gave the following medians. CPU time varied with host load.
+
+    part                         SHOT CPU seconds    billion instructions
+                                   before   after        before   after
+    GTC01_A_MCF01_PRT_item.s        2.294   1.946        27.009  25.093
+    rt_r.pyl1.brep                  1.801   1.394        12.019   9.968
+    Stock_SupportFlushBolt.s        1.067   0.434        16.105  12.854
+    SEPivotNut.s                    0.684   0.406        10.522   9.062
+
+All paired pixels matched. In a separate 16-square robust diagnostic
+the pylon took 0.096 SHOT CPU seconds versus 1.944 before. All 88 edge
+attempts still declined. The four robust images were unchanged.
+At depths 2 and 3 all 216 directed replay records per depth were
+unchanged, including the six outstanding CSG differences. All three
+solvers agreed and there were no reversal mismatches.
+
+The cold 128-square selective FreeRunner render matched the prior image
+and repeated its four instance prep failures. One run used 147.49 CPU
+seconds for GETTREE and 0.29 for SHOT. Preparation still dominates.
+
+2026-12-27 ANALYTIC INTERSECTIONS
+
+The fast leaf solver tries a direct parameter solve for plane surfaces,
+nonrational two-by-two bilinear patches, revolved lines with nonzero
+axial rise, and nonrational translated control rows within one knot
+span. A plane can have skew parameter axes. A twisted bilinear patch
+can have two intersections. Matching squared radial lengths handles
+skew lines of revolution without fitting a cylinder. Recover the angle
+relative to the leaf center and honor the original angular domain.
+
+The quadratic equations use bn_poly_quadratic_roots. Extrusions project
+the profile onto the plane through the ray parallel to the ruling and
+reuse the sketch extrusion scalar Bezier subdivision and bracketed
+refinement. The reduction to one parameter is exact. Root refinement
+is numerical. Near a boundary, singularity or unresolved cluster, retry
+the entire leaf with Newton. Only an independent exclusion can suppress
+that search. Re-evaluate all candidates on the original surface, require
+distinct stored roots and retain the existing trim and material checks.
+This is fast solver evidence only. Selective certification remains opt-in.
+
+A monotone quadratic trim crossing solves for a zero of X - target*W
+or Y - target*W on the original proxy interval. Keep the bracketed
+search when span coverage, root selection or the residual is uncertain.
+For affine edges and affine lifted trims, maximum distance to the
+opposite segment occurs at an endpoint. A separate outward-rounded
+bound on aligned endpoint differences can establish a strict inside
+result after the topology and correspondence checks. Keep the full
+gap proof for other cases. Prep cache version 12 replaces version 11.
+
+The directed corpus and seam cases passed. At depths 2 and 3 the three
+solvers agreed on every one of 216 directed M35 and Havoc checks per
+depth. The same six directed CSG differences remain. Feature audits on
+Stock_SupportFlushBolt.s, TSD02087.s and TSD00919.s passed 456 directed
+checks across both depths. Eight of 108 optional solves completed.
+Fallback agreement alone cannot establish independent correctness.
+
+Fast, depth 2, one worker, 256 square, normal view at azimuth 35 and
+elevation 25, disk cache off. Whole-process user instructions in
+billions from perf stat, including database import and preparation.
+One comparison per part. All four pairs of images matched exactly.
+
+    part                           prior     analytic
+    GTC01_A_MCF01_PRT_item.s      12.211       12.193
+    rt_r.pyl1.brep                 9.484        9.300
+    Stock_SupportFlushBolt.s      15.719       15.311
+    SEPivotNut.s                  10.390       10.052
+
+Across six alternating pairs pinned to one CPU on the microphone and
+pylon, median paired shooting CPU ratios were 0.995 and 0.992. Variation
+under load was larger than those differences. Do not extrapolate a
+full-assembly speedup from these measurements.
+
+The cold FreeRunner 128-square selective render below repeated with
+141.68 GETTREE CPU seconds and 0.32 SHOT CPU seconds, compared with
+150.83 and 0.30 before these shortcuts. All pixels agreed. The same
+four instance preparation failures persisted. These are single runs
+under different loads.
+
+2026-12-26 BOOLEANWORK INTEGRATION
+
+The 30 commits now follow booleanwork 0017dfcc7e. The earlier numbers
+below refer to the October code and its input databases. Keep selective
+publication opt-in through requalification. Both LIBRT_BREP_ROUTE_DIRECT=1
+and LIBRT_BREP_ROUTE_PUBLISH=1 are required. With neither set the existing
+prepared solver tries the full ray first. LIBRT_BREP_SOLVER=robust
+explicitly selects that behavior even if both route flags are inherited.
+This mode can still fall back to the fast solver. LIBRT_BREP_SOLVER=fast runs the
+fast SurfaceTree solver alone. It skips certificate construction and the
+routing prep cache unless shadow profiling needs the data. The old value
+legacy remains an alias for fast. brep-audit accepts --fast-only and the
+earlier --legacy-only spelling. Existing machine-readable fields retain
+their original names for compatibility with saved reports.
+
+Production qualification
+
+Recommendation for this revision
+
+Keep projected bounds enabled. The paired box-only tests found no
+material loss attributable to projection, and the part benchmarks
+show fewer Newton calls. Retain the two selective routing switches.
+The centered phone view exceeded the historical shooting time
+envelope at two depths and cold certificate construction remains
+expensive. The agreement of two fast fallbacks gives no independent
+assurance against an omitted pair. Keep deferred preparation optional
+for large assemblies. This review does not change the default depth.
+
+Projected leaf bounds are enabled by default. Disable them with
+LIBRT_BREP_NORMAL_SLAB=0. An explicit missing-root probe uses the
+independent correction-cell hierarchy when projections are enabled.
+This keeps a pruned Newton seed from changing the cell evidence.
+The multi-cylinder injection test exposed the difference on both
+directions of one line. It now passes with either bound setting.
+
+The selector can request a complete prepared solve in four additional
+situations. No partial solver result has publication authority.
+
+* A lone clean transverse crossing can be the only evidence of a
+  missing interval. On sphere line 8897 of the 32000-line Crofton
+  test, the depth-2 fast solve lost a crossing near the south pole.
+  The remaining crossing did not trigger grazing recovery. The clean
+  incomplete rule now covers both a surviving singleton and a partial
+  partition. Keep several discarded same-side events separate. They
+  still participate in the existing grazing and cell checks. The
+  7.18647579 mm chord is recovered in both directions with either
+  bound setting. The pole regression checks distances and normals.
+* A fast partition with an unmatched event at a trim contact can end
+  prematurely at a concave edge. When the contact selector has already
+  requested verification, allow a certified nonempty replacement.
+* A root can satisfy the perpendicular residual test while failing the
+  along-ray error test near tangency. Preserve that observation if no
+  seed converges. It cannot be emitted as a root. A translated bowed
+  trim and six thin ellipsoid shots required this fallback. The private
+  all-root omission test clears this observation as well as the roots
+  to exercise independent cell evidence in isolation.
+* At a pole, multiple charts can exhaust the root or leaf workspace.
+  With supported metadata, observed roots and a singular span in the
+  solid, request independent reconstruction before inspecting either
+  prefix. A small sphere generated 96 observations at depth 2 and
+  traversed 4547 leaves at the normal depth. The transformed pole
+  controls pass in both directions at depths 2, 3 and 8.
+
+At depths 2, 3 and 8 the selective Crofton test matched all 128000
+paired lines per depth, including the nested transformed shell,
+sewn sphere and five other CSG combinations. The separate hard
+Crofton cases passed at all three depths.
+
+A second sweep changed the sphere count to 256000 and each of the
+five other primitive counts to 64000 in check_shared_primitive_corpus,
+keeping the original generator. Changing the counts reshuffles the
+sample pairs. Each of the four depth 2/3 and slab on/off runs covered
+576000 lines. The only count differences were four ARB8 contacts in
+the tangent band. No material chord was lost outside that band.
+
+The bowed seam matrix uses 416 directed rays per run. At depths 2
+and 3 selective retained all 16 repairs, with zero leak below the
+envelope and zero reversal inconsistency. Comparing the depth-2
+robust and selective reports gave identical partition counts and a
+maximum reported chord difference of 0.00000016 mm. In the comparison
+against the unmodified implicit sphere, all 56 differences outside the
+uncertainty band had one interval on each side. All occurred at positive
+clearances of 10 or 100 model tolerances. The 32 invalid comparisons
+inside the band occurred at zero clearance. Keep these cases separate
+from a missing material interval.
+
+Replaying the frozen M35 and Havoc BREP files at depths 2 and 3 gave no differences between
+the three solvers on the 668 directed survey comparisons. For those files the
+strict CSG differences per depth are 92 directed endpoints on M35 and
+106 directed endpoints plus both directions of one zero-length extra
+partition on Havoc. Both 88-shot r82 sets matched CSG. Two additional
+random seeds gave 49152 directed fast and selective comparisons with
+no CSG or reversal mismatches. The two directed pylon 44 endpoint
+failures in the separate six-row edge file remain as described below.
+
+Certificate construction and fresh Boolean conversions
+-------------------------------------------------------
+
+For an exact unit weight net, use polynomial derivatives when bounding
+the surface normal. This avoids elevating the degree of the derivative
+and normal nets. Keep interval rounding and require singleton weights
+of one. For edge diagnostics, project onto a chord only on affine line
+parameters. A linear UV trim also needs an affine surface map. Measure
+the lift against the edge even in this case. Reuse the sampled 3D
+point and the final distance for other curves. The global seam proof
+still controls production eligibility. Prep cache version 11 invalidates
+the previous evidence.
+
+FreeRunner GTA02 assembly, 128 square normal view, azimuth 35 and
+elevation 25, depth 2, four workers, eager selective prep, no disk
+cache or routing packs. Single runs under varying load. The four
+known instance prep failures persisted. All output pixels agreed.
+The same comparison on the microphone part and right pylon also
+gave identical pixels.
+
+  change                     GETTREE CPU s    elapsed s    SHOT CPU s
+  prior                           214.43        68.50          0.30
+  polynomial normals              158.56        57.37          0.31
+  plus curve changes              150.83        53.66          0.30
+
+The original CSG databases reproduced all 334 directed reference
+shots in bench/brep_m35_disputed.csv and bench/brep_havoc_disputed.csv,
+including the air region. Independent surface intersections supported
+the frozen BREP distances on the disputed lines. Rebuild those solids
+to test conversion changes. A re-prep cannot change their supports.
+
+The elliptical cylinder and cone converters invert the projection
+axes used by the CSG shot equations. During Boolean conversion keep
+the full shear for orthogonal axes so the cap planes stay fixed. For
+skew axes bound the cylinder shortcut on each operand by half the
+refined section tolerance. Keeping full shear everywhere reintroduced
+24 directed M35 and six directed Havoc endpoint discrepancies.
+
+For distinctly elliptical profiles, preserve shared rims when the
+axis displacement bounds permit it. Use the shot frame on nearly
+circular profiles. The correction on the left pylon attachment also
+required retrying the ownership of a shared wall when refining the
+two exposed rims lost the contact. The resulting 40-face solid passed
+the topology and 65536-ray material checks. Its maximum trim endpoint
+gap was 0.0000892 mm.
+
+Extending one plane over a nearly coplanar neighbor moves shallow
+crossings. On operands with curved boundaries retry separate face
+partitions when the merge spans distinct planes and trim error exceeds
+the refined section tolerance. Keep the existing projected cap when
+joining a polygonal operand to a curved wall. On r.rot238 the maximum
+trim endpoint gap went from 0.0000396 to 0.0000444 mm. On rt_r.ecov10
+it went from 0.0000495 to 0.0000207 mm.
+
+Reconverted 31 M35 and 12 Havoc regions at 0.0005 mm modeling tolerance.
+At each of depths 2 and 3 the 96 M35, 114 Havoc and six additional
+edge shots agreed between fast, robust and selective. Match coverage
+by component, ray and direction against the frozen survey. Of 99 lines
+with strict endpoint errors, 97 now match CSG in both directions.
+The separate edge 44 also matches. The remaining differences at the
+0.000005 mm survey tolerance are as follows.
+
+* On r.tail29 the maximum errors were 0.00001493 mm on line 1520
+  and 0.00054388 mm on line 61737. Both are shallow intersections
+  with elliptical cylinder walls. Applying the reciprocal frame
+  throughout these Boolean cuts instead led to a regularized
+  conversion and lost agreement on interval counts.
+* On rt_r.pyl1 line 34942 CSG drops an interval and BREP collapses it
+  to zero length. At 0.0000001 mm both recover the same 0.00000115 mm
+  interval. Keep the standard tolerance and record this difference.
+
+The focused replay is separate from the full conversion survey.
+The rt_r.ecov1 conversion failed in both the control and the revised
+frame experiment. Its archived BREP remains available for ray checks.
+
+On the 15-solid feature audit at depths 2 and 3, all 2740 directed
+shots passed the validity, publication and reversal checks. The
+selector requested 732 optional solves. Of 22 completions, 18 agreed
+with fast and four removed the boundary-only chord on pair 43 of
+Recovery214Stock03288.s. The remaining 710 attempts retained fast
+results. The robust reference itself completed 1472 prepared solves.
+Its fallbacks were 798 uncertified, 240 surface box limits, 210 event
+classification failures and 20 local workspace limits. Neither fast
+workspace overflowed. This audit concentrates on difficult features.
+Agreement where both solvers fall back cannot establish an independent
+geometric reference.
+
+The original assembly conversion and the standalone stacking part
+contain the same 392 STEP entities for solids 71172 and 45167 after
+renumbering. Before the seam fix, conversion of that solid alone
+produced an invalid BREP under default, exact and no-repair settings.
+The revolution closest-point search subtracted a tolerance in turns
+before checking the angle in radians. This excluded the near ruling
+on edge 45075 just before the seam. The antipode on a 0.35 mm cylinder
+gave a 0.7 mm error, beyond the 0.116163 mm safe repair limit. Wrap
+the angle first. The isolated solid now converts with zero invalid
+BREPs and passes both directions of reverse-oblique-2730. On the
+new assembly database all thirteen lines in brep_gta02_oracle.cmake
+pass, including the independent torus roots and three equivalence
+controls with the assembly transforms.
+
+The fresh FreeRunner conversion still reports six invalid BREPs.
+Rendering GTA02_MME01_ASM retained 306 solids and rejected four
+instances, down from 43. The rejected solids are ID_GTC_USB_COV_PRT,
+SPEAKER_16D_PSS_PRT (twice) and S_DSC20_214XX0_1_PRT. The assembly
+is useful for measurement but cannot serve as complete reference
+geometry.
+
+The 25 focused release checks and 12 additional primitive, mixed
+pole, span junction, Crofton and NURBS regressions passed. The
+additional set used both selective flags and requested depth 2.
+Some fixtures set their own depth. The NIST03 database was regenerated
+with step-g. Clang AddressSanitizer on the changed libbrep and librt
+translation units passed deferred recovery, pole, affine, seam and
+Crofton at depth 2. Leak detection was off for those runs. Valgrind
+reported no errors or lost blocks on the forced eviction test.
+
+Reproduce a survey using the matching frozen database and disputed-rays CSV.
+For example, from the source root with BUILD and SURVEY set, run
+
+  LIBRT_CACHE=0 LIBRT_BREP_ROUTING_PACK_CACHE_BYTES=0 \
+    python3 bench/brep_replay.py --compare-solvers --depth 3 \
+      "$BUILD/src/librt/tests/rt_brep_ray" "$SURVEY/m35.g" \
+      "$SURVEY/m35.disputed-rays.csv" > m35-replay.csv
+
+Repeat for havoc and at depth 2. The three processes share the cache
+settings. In comparison mode status and actual_mm describe selective
+publication. The fast_status and default_status fields compare each
+control with CSG. The vs_fast and vs_default fields compare selective
+with each control. A CSG difference on the selective path or a reversal
+in any mode returns 1. Omit --compare-solvers to use the caller's mode.
+--model-tolerance sets the distance used by the raytracer. --tolerance
+sets the comparison threshold. Both default to 0.000005 mm. The saved
+CSG columns refer to the original survey tolerance. Regenerate or verify
+them against the CSG database before interpreting a change in tolerance.
+The harness shifts the origin 20000 mm along the line in both directions
+and reports the ordered partitions relative to the original point. Set
+--offset large enough to start outside the model. A nonzero comparison
+exit in single mode means a CSG difference. The survey's comparison column is the
+original classification. The new status compares counts first, then
+along-ray distances at 0.000005 mm. A grazing ray can amplify normal
+displacement, so endpoint differences require separate geometric checks.
+
+Relationship to Martin et al. (2000) and Abert et al. (2006)
+
+Martin, Cohen, Fish and Shirley, Practical Ray Tracing of Trimmed NURBS
+Surfaces (2000), DOI 10.1080/10867651.2000.10487519, describe the UV
+midpoint seed and Newton iteration on two signed plane distances. They
+credit Kajiya for representing the ray by two planes. Their discussion
+of singular Jacobians explains why silhouette rays need special care.
+
+Abert, Geimer and Müller, Direct and Fast Ray Tracing of NURBS Surfaces
+(2006), DOI 10.1109/RT.2006.280227, cite Martin et al. in section 4.4.
+The fast solver shares the intersection method in sections 4.3 and 4.4.
+See 468daf9276 for the original intent and 6fdd803a51 for a working
+untrimmed implementation. A normal sampling heuristic helps choose box
+sizes. Abert et al. explicitly warn of missed roots with poor seeds.
+
+The early code used OpenNURBS Ev1Der. Its proposed Goldsmith and Salmon
+insertion was disabled and brep_calculate_cdbitems was empty until
+removed in 459ca2fc90. Abert et al.'s four-ray SIMD evaluator and its
+precomputed Cox-de Boor coefficients are separate performance ideas.
+The current fast solve processes individual rays, adds corner seeds at
+grazing incidence, constrains steps to a patch and retries shorter steps.
+See utah_F, utah_newton_solver and utah_newton_4corner_solver. The four
+corners in 96b3504937 are seeds for a single ray. The cleanup in
+dccd8c8809 retained that solver. See cfd1986b7d for the motivation
+from grazing CSG comparisons and overshooting Newton steps.
+
+For a closed solid, one converged root supplies no evidence that a
+second crossing was found. Even an apparently well-paired stream can
+omit an entire material interval. The prepared code can bound candidate
+roots, check trimmed events and classify contact before publishing a
+complete result. Budget exhaustion or unsupported geometry may still
+leave the fast result in use. Test reversal on the final ordered
+intervals as well as at the primitive level.
+
+Regression controls
+
+* rt_brep_ray --trim-classifier-only tests both sides of a circular trim
+  whose U extrema lie inside otherwise flat subdivisions. It also varies
+  the curve domain and the surface chart independently on a rectangle.
+  Prep version 9 invalidates trees with missing or misclassified trims
+  while retaining the BRP6 wire layout.
+* rt_brep_ray --surface-tree-depth=3 --seam-only tests bowed seams and
+  same-face edges. The NURBS event tests explicitly construct a NURBS
+  sphere because the primitive converter now preserves revolutions.
+* rt_brep_io checks disjoint shells separated by four model tolerances
+  before and after cache reload, damaged face counts and failure ownership
+  for a face with an empty loop.
+* brep_surfacetree_knots checks an elongated affine patch against a
+  twisted bilinear patch and verifies that depth zero respects all
+  interior knots. The affine shortcut retains the original UV mapping,
+  trim tests and surface bounds. A plane fit to samples is insufficient.
+
+Shared solver corrections and qualification
+
+The frozen survey and feature results in the next sections record the
+failures that motivated these changes. Repeating the 668 survey shots
+after the changes gave the same strict CSG classifications for selective
+and full solving. Fast now also agrees on all 668 at depths 2 and 3.
+In particular, the three previously corrected lines no longer exercise
+the selective fallback. Keep direct tests of incomplete streams.
+
+Depth zero retains structural knot and seam splits and skips adaptive
+refinement. Use it as a stress test. Before changing the selector, r104
+and rt_r.ecov5 recovered their partition counts. On r82 and both
+lgear14 objects, selective and fast still missed whole intervals up to
+67.73 mm long. Both directions agreed on the wrong result.
+
+The production-depth control is bench/brep_m35_r82.csv. Replay against
+the original CSG and then the survey BREP database at depths 2, 3 and 4.
+With Python random.Random(20261226), jitter the origin of r82 ray 4395
+by independent uniform offsets in each coordinate. For each half-width
+0.002, 0.2, 2 and 20 mm draw 1024 lines. After each origin, draw three
+independent gauss(0,1) direction components and normalize as in the
+replay script. The identifiers give batch size, half-width and index
+within that batch. Save only the 44 lines with count failures at depth
+2 or 3. These targeted samples do not estimate a general miss rate.
+
+On 1024_2_247 at depth 3, the fast solve found three clean crossings.
+It missed the second root on face 6, a surface of revolution. Cleanup
+removed the unmatched exit on face 3 and left a plausible pair. A
+separate dense-seed solve found all four roots inside the trims. The
+missing interval runs from -16.74799382 to -0.06336009 mm. At depth 2
+on 1024_0.002_41 the full solver also fell back as uncertified. The
+missed face 6 crossing there has absolute normal dot 0.383. A grazing
+threshold alone cannot identify these cases.
+
+When oriented solid cleanup drops an unmatched entry or exit and keeps
+another interval, flag the result as partial. If the observed roots are
+otherwise clean, request independent whole-solid reconstruction. Never
+splice a recovered endpoint into the retained result. A missing pair
+that causes no imbalance still requires independent surface checks.
+With this change selective recovered the three depth-zero losses above.
+The depth-zero endpoint differences on r104 remain.
+
+Before adding the arc seeds, fast missed material on 43 of the 4096
+r82 lines at depth 2. Selective recovered 26. The other 17 also failed
+in robust. At depth 3 the sole fast count loss was 1024_2_247 and
+selective recovered it. All three
+paths matched CSG in both directions on all 44 saved lines at depths
+4 and 8. These two depths were retested on the saved subset only.
+The routing audit still rejects the new correction class. In particular
+the two publications on 1024_2_247 agree with the prepared answer, but
+the audit accepts independent evidence only for boundary contacts and
+certified replay. Keep that gate intact while adding coverage.
+
+For surfaces of revolution with circular profiles, the fast solve
+now adds seeds when the profile turns at least 45 degrees across the
+leaf. Try the centers of the four quadrants and both profile ends at
+the sweep midpoint. Each seed uses the original solve and trim tests.
+Waiting for an interior seed to converge before trying the profile
+ends lost three intervals on a second set of torus lines. One pair
+straddled a leaf boundary. The coarse grazing test includes regression
+chords in both directions.
+
+Test with a centered Z-axis torus of radii 12 and 3. Python Random(2026)
+generated 3000 points with two randint(-15,15) coordinates followed by
+uniform(-3,3), each followed by three randint(-9,9) direction components.
+Skip zero directions, normalize and shoot from 40 units either side.
+Fast originally missed 37 of 2999 lines at depth 2. Five remained with
+only the quadrant seeds. Repeat with Random(43828) and 10000 trials.
+Using the profile ends as well recovered all material intervals on
+both sets at depths 2 and 3. On the second set the vertical tangent
+through (-9,12,0) produces a zero-length TOR interval and no BREP
+interval. This is a contact convention difference.
+
+Repeat the r82 test above with seeds 20261226 and 43828, including both
+Havoc lgear14 objects with 256 lines per offset range. Before changing
+the profile-end seeds to use the sweep midpoint, fast still missed one
+line from the first set and two from the second set at depth 3. The
+selective path recovered all three. With the midpoint all 49152 directed
+comparisons at depths 2 and 3 matched CSG in fast and selective modes.
+These seed patterns cannot prove that no pair of roots was missed.
+
+Applying whole-ray recovery to every partial result was expensive. On the 256
+square FreeRunner part below, 631 attempts exhausted the surface box
+budget. Shooting went from 2.51 to 71.56 CPU seconds with identical PIX
+output. Near-edge observations can leave unmatched events even without
+a missing root. Preserve the existing contact and near-edge criteria.
+The clean-only rule reduced this to 96 overflows and 14.73 CPU seconds.
+Production now stops when a 65th isolated box cannot fit. Classifying
+folds cannot fit additional boxes into the workspace. Full traces keep
+the original diagnostic counts. Shooting then took 2.44 CPU seconds
+with the same pixels. A second comparison without profiling took 14.20
+CPU seconds before and 3.56 after, also with identical pixels. Host
+load varied between runs. Replaying eight overflowing lines in both
+directions in robust mode gave identical partitions before and after
+early termination.
+
+* A trim can have a very short parameter domain while crossing the
+  entire chart. Preserve increasing intervals during prep. A tiny U
+  range alone does not make a trim vertical. Both errors occurred on
+  rt_r.pyl1.brep. The two fixes restore parity on faces 34 and 9.
+  Limit near misses in model coordinates by the shot tolerance and
+  the edge error. The UV search radius has no model units.
+* A leaf on face 44 had an absolute midpoint normal dot of 0.213,
+  just above the 0.2 corner-seed threshold. Newton found one root
+  with absolute normal dot 0.0155. Also try corners when that first
+  root is grazing. This found the other crossing in the same leaf.
+  A separate dense-seed Newton solve with sampled trim parity found
+  both roots inside the face at 916.60716561 and 927.29635922 mm.
+* Cancel opposing duplicate hits from reciprocally adjacent faces
+  before either can suppress evidence for a neighboring seam. For a
+  wholly grazing event, check for roots on opposite sides of a trim
+  on the same face before deleting either side. On the cotter the ray
+  runs along a ruling of face 22 between tangent faces 25 and 23.
+  The untrimmed halves formerly yielded a spurious interval.
+
+All seven previously failing primitive pair/depth reversals passed on
+replay. Both directions agreed at both model tolerances on the direct
+partition checks. On bench/brep_havoc_edges.csv, pairs 36 and 38 now
+match the strict reference. Pair 44 recovers all three partitions in
+both directions at survey tolerance. Its long interval measures
+10.68919 mm versus 10.67767 mm in CSG. The two endpoint discrepancies
+of about 0.006 mm remain failures. The recovered roots agree with the
+independent BREP evaluation. At ordinary model tolerance the two short
+partitions snap to zero length. Reversal alone cannot validate them.
+
+Frozen survey results at adaptive depth 3 before shared corrections
+
+Both the default and selectively routed paths match the partition counts
+for all 12 M35 and 15 Havoc rows classified as count discrepancies, in
+both directions. The explicit fast solver still misses the two mirrored
+ecov13 rays at index 54799. These leave one clean grazing crossing after
+crack repair. The routed path requests an independent complete transaction
+before changing a result. The ehy.r, r301 and depth2.r probes also recover
+the expected intervals in both directions on the default path.
+
+Of the rows classified as endpoint differences, 46 M35 and 53 Havoc
+lines still differ at the strict distance threshold. Havoc rt_r.pyl1
+34942 also has an extra zero-length partition after endpoint snapping.
+The largest endpoint differences among equal-count rows are 0.00183 mm
+or less for M35 and 0.00499 mm or less for Havoc. The forward and reverse
+comparisons agree. Keep the rollout opt-in.
+
+On Havoc r.tail29 ray 1520, a UV near miss on face 1 displaced an exit
+by 0.811 mm. An axis-aligned box remained too loose on an oblique edge
+even after eight splits. Bound each positive-weight Bezier span by the
+distance of its farthest control point from the endpoint chord as well.
+This excludes the false exit and retains the crossing at 744.588469 mm.
+The first interval still differs by about 0.000015 mm.
+
+Selective qualification at depths 2 and 3 before shared corrections
+
+The 85 M35 and 82 Havoc lines gave 668 directed comparisons over both
+depths. Selective agreed with default on all of them. Each solver was
+consistent under reversal. Each depth retained the strict CSG endpoint
+and zero-length differences above, including the extra rt_r.pyl1
+partition. This test does not establish complete CSG agreement.
+
+For independent route telemetry use brep-audit --ray-depth-compare
+--routing-truth --routing-publication --reference-depth=K
+--candidate-depth=K --ray-count=0 --ray=ox,oy,oz,dx,dy,dz on the
+corresponding .brep solid. Use the shifted forward origin from replay.
+The audit constructs its own reverse origin and uses 0.0005 mm model
+tolerance. Keep this separate from the 0.000005 mm partition replay.
+
+Of 668 shots, 606 retained the fast result. Of 62 prepared publications,
+56 gave equivalent intervals. Six changed the result, both directions
+of M35 r479/38698 at depth 2 and Havoc lt_r.ecov13 and rt_r.ecov13
+at 54799 at depth 3. All six recovered the saved CSG intervals with
+maximum endpoint error below 0.000000215 mm. The three corresponding
+pair audits still fail their independent evidence requirement. The
+single surviving grazing crossing falls outside the two accepted
+correction classes. Keep these failures visible.
+
+Depth 0 exposed five cases where selective missed intervals found by
+default. They were M35 r82/4395 and r104/27677, Havoc rt_r.ecov5/7145
+and t_r.lgear14 and r_r.lgear14 at 52328. The router classified both
+directions as clean_ordinary and skipped further work. Enabling
+LIBRT_BREP_ROUTE_MISSING_ROOT_CERTIFICATE did not change the frozen
+results at depths 0, 2 or 3. Retain depth 0 as a stress test.
+
+Reversals and missing intervals before shared corrections
+
+Use the same audit options with --ray-count=24 --feature-ray-count=24
+and no explicit ray. To isolate a pair add --ray-pair=N. For direct
+rt_brep_ray --replay DB OBJECT [distance_mm] tests use origin and
+reverse_origin from the audit record with direction and its negative.
+Give the model tolerance as the last argument to reproduce the audit.
+The default replay tolerance is the tighter Boolean survey value.
+
+Across 15 solids at depths 2 and 3, 2740 directed shots exercised
+selective publication. Of 726 optional attempts, 22 completed and
+four changed results. All four were boundary contacts on Mark VIII
+Recovery214Stock03288.s, pair 43. The fast solve reported 5 mm of
+material along the wall boundary. At depth 2 moving 0.002 mm in Y
+to either side produced a full interval inside and a miss outside.
+
+Seven pair/depth combinations failed the primitive reversal check.
+At 0.0005 mm, final partitions in all three modes disagreed under
+reversal for Mark VIII Def_TransmissionSmallSupport_bolt_cotter.s
+pair 47 and Havoc rt_r.pyl1.brep pairs 38 and 44 at both depths.
+Pair 36 at depth 3 disagreed at the primitive level only. On pair
+47 a grazing 0.686 mm interval survives in one direction. At
+0.000005 mm default and selective both miss in both directions,
+while fast remains asymmetric. No independent cotter oracle is known.
+
+Replay bench/brep_havoc_edges.csv in place of the disputed-rays CSV
+with the original CSG havoc.g and then the frozen BREP havoc.g. The
+fixture preserves exact chord endpoints. Distances start at the forward
+origin. Offsetting an edge graze by 20000 mm can perturb the CSG answer.
+At depth 3 and 0.000005 mm the original CSG reproduces all six rows.
+All three BREP modes agree under reversal but fail all six comparisons.
+
+* On 36 and 38 the second interval shrinks from 0.54950 and 0.56215 mm
+  to 0.000044 and 0.000066 mm. The audit finds the expected entry on
+  face 14. At audit tolerance both directions see seven roots, but four
+  and five survive near-miss cleanup. Inspect the adjacent-face handling
+  and subsequent entry/exit pairing. Moving either line by 0.002 mm
+  along X in either direction restores the long interval at survey
+  tolerance.
+* On 44 the 10.67767 mm CSG interval disappears. The audit sees an
+  exit on face 44 and no corresponding entry near 916.61271 mm. Check
+  that shell's actual trimmed geometry before attributing the missing
+  entry to conversion, root isolation or trim classification.
+
+Cold selective cost
+
+FreeRunner depth 2, normal view at azimuth 35 and elevation 25,
+LIBRT_CACHE=0. The 64-square assembly used four workers and the
+default 8 MiB pack budget. The 128-square GTC01_A_MCF01_PRT_item.s
+view used one worker and disabled packs. All modes produced identical
+PIX files within each view. The assembly had the same 43 rejected
+solids throughout. These single runs under concurrent load measure
+where time goes. Use repeated quiet runs for release comparisons.
+
+  view       mode        GETTREE + PREP CPU s    SHOT CPU s    total wall s
+  assembly   default                 392.32        14.6624          114.77
+             selective               393.98         0.1186          108.90
+             fast                     47.80         0.0510            9.66
+  part       default                   9.96       474.0240          572.31
+             selective                 9.87         0.6712            8.41
+             fast                      0.68         0.3315            0.62
+
+CPU traversal and on-demand preparation experiments
+
+Projected bounds now add one more interval test after a leaf box hit.
+Set LIBRT_BREP_NORMAL_SLAB=0 to run the box-only control. The normal
+comes from the existing midpoint frame. Project both
+ends of the ray's box interval onto it. Reject the leaf only if both
+are outside the same side of the expanded Bezier control hull. Use
+the original box alone when the span, frame or control weights cannot
+support a bound. The float half-width rounds outward and includes the
+edge tolerance projected from all three box axes. Prep cache version
+10 preserves the bound and keys the effective option as well as tree
+depth. Both fresh and deserialized leaves are tested with distant
+origins, boundary points, inside starts, oblique padding and translated
+rational and ruled surfaces. No mesh or GPU is required.
+
+Fast depth 2, one worker, 256 square, same normal view, profiling on.
+Three runs per setting, ordered off/on/on/off/off/on. All six PIX
+files for each part were identical. These are median SHOT CPU times
+under varying load. Leaf solve and root counts repeated exactly.
+
+  part                         calls off/on      roots    seconds off/on
+  GTC01_A_MCF01_PRT_item.s     88738 / 75683     55923      2.23 / 1.60
+  rt_r.pyl1.brep              244677 / 69527     53309      6.34 / 1.76
+
+Two further runs per setting used selective publication, no profiling
+and the same view. The part took 3.28 and 3.32 CPU seconds without the
+additional bounds and 2.57 and 2.65 with them. The pylon took 6.68 and
+6.82 seconds without and 1.86 and 1.82 with them. Both images still
+matched their fast controls. The depth-2 and depth-3 bowed seam tests
+each retained all 16 repairs with zero below-envelope leaks and zero
+reversal inconsistencies in 416 rays. These checks do not establish
+a conservative numerical bound for every imported surface.
+
+LIBRT_BREP_DEFER_PREP=1 with direct routing builds certificates on
+demand. The ordinary selector can skip an empty traversal and empty
+root streams without evidence of an unresolved grazing intersection.
+Tracing, profiling and explicit missing-root probes still request data
+before traversal. Deferred prep allocates during shooting and bypasses
+the prep cache, directional bitmap cache and optional packs.
+
+LIBRT_BREP_CERT_CACHE_BYTES controls retention per rt_i in deferred
+mode. The default is 512 MiB. Workers pin entries for an entire solve
+and share one construction. The least recently used idle entries are
+evicted first. Zero releases the tables after the last worker leaves
+each solid. This budget covers retained table capacities, excluding the
+permanent SurfaceTree, original geometry, allocator overhead, construction
+scratch and any excess needed by active workers. It cannot enforce an
+address-space limit. The forced-eviction test rebuilds the same solid
+between forward and reverse recovery attempts. A separate replay with
+zero retention matched all 850 directed survey, r82 and edge rows with
+retention enabled, including the recorded differences from CSG.
+
+A short M1917 sampling window during deferred construction attributed
+66 of 84 CPU samples to edge data, including 51 in nearest trim
+parameter search. Reuse the 33 fixed search samples on each edge
+and lifted trim during the correspondence screen. Local searches on
+shorter parameter intervals retain their own grids. The closest point
+iterations and all acceptance tests are unchanged. On two paired
+128-square GTC01_A_MCF01_PRT_item.s runs, edge prep wall seconds went
+from 4.30 and 4.81 to 1.78 and 1.59. All four images matched.
+
+A separate 32-square check of this part at depth 2 used one worker,
+normal shading and no packs or disk cache. All six PIX files matched.
+Under concurrent load with projection on, GETTREE and SHOT CPU seconds
+were 0.756 and 0.032 fast, 4.021 and 0.034 selective, 4.189 and 4.219
+robust. These single runs demonstrate the cost split. They do not
+establish full-scene throughput at production resolutions.
+
+Two 96-square runs per setting on the same part used the new
+FreeRunner conversion and the clean singleton recovery rule. The
+order reversed for the second trial. All ten images matched exactly.
+The values below are CPU seconds. The projected bound reduced SHOT
+time in both fast and selective trials. At this image size building
+certificates dominates selective runtime.
+
+  solver      projection     GETTREE             SHOT
+  fast        off            0.726 / 0.713       0.304 / 0.309
+  fast        on             0.725 / 0.719       0.249 / 0.230
+  selective   off            3.899 / 4.005       0.374 / 0.393
+  selective   on             3.824 / 4.098       0.271 / 0.308
+  robust      on             4.024 / 4.070      38.311 / 40.126
+
+At 256 square, four paired fast and selective trials per part used
+projection, one worker and the same view. Alternate the order each
+trial. Median SHOT CPU seconds and median paired selective/fast ratios
+were 1.745 / 2.254 and 1.289 on the phone part, 1.749 / 1.839 and
+1.054 on rt_r.pyl1.brep. All images on each part matched. Separate
+profile runs showed 49 optional attempts in 29626 primitive shots on
+the phone part and none in 25836 on the pylon. All 49 exceeded the
+surface box limit. Each had three to ten observed roots, no trim or
+contact hazard and one unmatched transition. The same incomplete
+stream can indicate a genuine missing interval on r82. Retain that
+check. The new near-pole singleton rule caused none of these attempts.
+The historical 1.10 target needs a new whole-scene paired benchmark.
+
+FreeRunner with the corrected conversion, four workers,
+azimuth 35, elevation 25 and normal view. Disk cache and packs were
+off. Preparation was eager. Times are CPU seconds under concurrent
+load. Auto framing spans 1461.29 mm, so only 3396 pixels in the
+1024-square fast image are nonblack. The centered 150 mm view uses
+the same orientation and eye point (559.048495, 391.673242, 278.259050).
+It contains 4971 nonblack pixels at 128 square. Each selective image
+matched its fast control. Four instances failed prep in every run.
+
+  view           depth   solver       GETTREE      SHOT
+  auto 1024        2     fast           56.04     15.57
+                         selective     215.21     16.46
+  centered 128     2     fast           56.34      8.38
+                         selective     214.58     10.45
+  centered 128     3     fast           66.08      9.82
+                         selective     271.81     12.66
+
+The centered images also matched across depths. Single-run SHOT
+ratios of 1.25 and 1.29 exceed the historical 1.20 envelope. The
+automatic view at depth 2 measured 1.06. Repeat on a quiet host
+with the same input, worker count, depth and view before comparing
+with a release baseline. Include the centered view in any decision.
+
+Treating all discarded clean crossings like a singleton increased
+selective SHOT to 31.78 and 32.83 CPU seconds respectively. On the
+centered view ID_GTC_REAR_PRE_PRT_item.s accounted for 1401 of 1642
+attempts. In 1399 cases cleanup had discarded two entries. Limiting
+the new rule to an actual singleton reduced total attempts to 80.
+Both variants completed the same one optional transaction on the
+speaker decoration. Of the remaining 79, 27 exceeded the box limit,
+34 lacked a certificate and 18 failed event classification. This
+optimization does not establish the correctness of the rear cover
+orientation. Preserve independent checks on discarded crossings.
+
+With bounded retention and before the clean singleton change, both
+tanks completed without rejected solids. Mark VIII at 64 square
+peaked at 6.72 GiB and M1917 at 128 square peaked at 9.56 GiB. The
+latter used a 15 GiB address-space limit. Each PIX matched the prior
+render at its own resolution.
+
+Final selective tank runs
+
+Full assemblies at 128 square, depth 2, four workers, azimuth 35,
+elevation 25, normal shading. Use both route switches with
+LIBRT_BREP_DEFER_PREP=1, default 512 MiB retention, LIBRT_CACHE=0,
+LIBRT_BREP_ROUTING_PACK_CACHE_BYTES=0 and MALLOC_ARENA_MAX=3.
+Projected bounds were on. Both renders had zero prep rejections.
+Both PIX files matched the corresponding fast controls byte for byte.
+This checks the rendered samples. It cannot detect all differences
+in interior material intervals.
+
+  assembly    solids    GETTREE     PREP     SHOT    total   RSS   virtual
+  Mark VIII    31784     420.28     6.08   226.18   768.67  6.20     9.19
+  M1917        11753     315.39     3.38   286.25   728.61  8.41    12.86
+
+Times are wall seconds including teardown in the total. Memory is
+peak GiB. Virtual peaks were sampled from the process high water
+mark once per second. The address-space limits were 12 and 15 GiB
+respectively. On the preceding selector, M1917 with a 12 GiB limit
+exhausted memory during shooting. At 15 GiB the same run peaked
+at 12.93 GiB virtual. Concurrent work caused substantial paging.
+Peak swap usage in the final runs was 5.37 and 7.61 GiB respectively.
+Do not size a machine from these RSS values or compare wall time
+across these runs as a measure of algorithm speed.
+
+Earlier assembly trials before bounded retention
+
+Cold 64-square assembly renders with both options and selective
+publication, depth 2, four workers, azimuth 35, elevation 25, normal
+view, packs and disk cache off. Times include the deferred work in
+SHOT. Mark VIII and FreeRunner used the initial prototype. System
+load and swapping affected wall time, particularly teardown.
+
+  assembly     GETTREE wall s   SHOT wall s   total wall s   peak RSS GiB
+  FreeRunner             9.67         53.49          63.44           0.58
+  Mark VIII            192.56        441.82         745.11           7.83
+
+FreeRunner matched the earlier PIX with the same 43 rejected solids.
+Mark VIII reported no rejected solids. M1917 reached SHOT with no
+reported prep failures, then exhausted both the 12 and 15 GiB virtual
+memory limits in separate runs. Shared machine load and swapping make
+peak RSS a poor measure of demand on these failed runs. The 15 GiB
+run used 317.32 s in GETTREE, 1.63 s in PREP and aborted after
+501.73 s overall.
+
+With the fast solver, projected bounds and a 12 GiB address-space
+limit, M1917 completed at 128 square with no rejected solids. The
+image matched the previous ruled-surface build byte for byte. An
+older build from before that change differed by one channel level
+on 192 pixels, with an identical hit mask. GETTREE took 383.86 s,
+PREP 1.39 s and SHOT 3.32 s wall time. Peak RSS was 9.15 GiB and
+elapsed time including teardown was 478.31 s. The previous ruled
+build took 208.74 s. Concurrent load and paging preclude a speedup
+claim. Assembly trials preceded the final profile-end seed change.
+
+A late 12-second perf sample on the remaining Mark VIII worker
+attributed 65 percent of cpu-clock samples to nextafter. A second
+stack sample attributed most of this work to subdivision for
+directional normal bounds. Use adjacent
+binary64 encodings for finite nonzero endpoints on supported systems.
+The adjacent-span test checks both directions against nextafter across
+all normal exponents, signed zero, subnormals and range limits.
+On the FreeRunner part at 128 square, the two control runs spent
+413 and 456 ms building normal bounds and the two modified runs spent
+186 and 220 ms. All four images matched. Measure the complete assembly
+again before extrapolating this local improvement.
+
+For each tank, sample 256 distinct stored solids without instance
+transforms from sorted render names with Python random.sample and
+seed 20261226. At depth 2 with packs off, retained geometry from
+_rt_brep_prep_stats grew from 107.04 to 230.53 MiB on Mark VIII and
+189.27 to 427.88 MiB on M1917 between fast and selective. Routing
+accounts for 77.58 and 113.02 MiB of the respective increases. This
+excludes scene storage and allocator overhead. The sample is too
+skewed by individual solids for a full-assembly memory prediction.
+The four directional cache slots alone allocate two 256 by 256 bitmaps
+each, or 64 KiB per eligible solid outside the optional pack budget.
+
+On the same part at 256 square, depth 2, one worker, no packs and
+LIBRT_BREP_PROFILE=1, the development build recorded 29626 primitive
+shots. Newton accounted for 41% of selective shot time, trim testing
+26% and packaging 16%. In 107 sampled Newton calls, point and first
+derivative evaluation accounted for 85% of Newton time. This includes
+all surface types, so the share attributable to NURBS basis evaluation
+alone must be smaller. The sample identifies targets for profiling.
+It does not measure the speedup from changing an evaluator.
+
+Prep measurements
+
+Cold 128-square normal renders used four workers, azimuth 35, elevation
+25 and LIBRT_CACHE=0. Set LIBRT_BREP_PREP_PROFILE=1 to log per-solid stage
+timings. In rt the tree build is charged to GETTREE. Summing per-solid
+wall times counts concurrent work more than once.
+
+Sampling user CPU at 97 Hz with perf and DWARF stacks captured 14921
+Mark VIII fast and 10495 M1917 routed samples during depth-3 prep.
+94% of the Mark VIII stacks included SurfaceTree subdivision and 56%
+included surface_GetBoundingBox. 39% of the M1917 stacks included edge
+data construction. nextafter accounted for 18% of M1917 self samples.
+Inclusive percentages overlap and these windows cover different workloads.
+The new tree builds parent boxes from children, reuses closure tests and
+avoids allocating a discarded parent at each knot-to-adaptive transition.
+Keep outward rounding in the interval solver.
+
+A separate 1669-sample window during Mark VIII discovery found
+brep_read_archive on 89% of stacks. Bare solids only need a path and
+transform in the first pass. The second pass still imports each BREP
+before calling the geometry consumer. Mark VIII has 31784 such paths
+to 8189 distinct BREPs. M1917 has 11753 paths to 4431 distinct BREPs.
+
+Of 107 Openmoko STEP inputs, 72 converted cleanly, 32 partially and
+three produced no database. At depth 3, fast FreeRunner GETTREE CPU
+fell from 81.26 to 60.74 seconds with the subdivision changes. Adding the
+affine shortcut reduced the leaf count from 524039 to 512471 and used
+59.15 CPU seconds. The three images were byte-identical with 43 rejected
+solids each. With deferred archive reads and corrected domain bounds the
+same view took 57.38 CPU seconds and retained the image. Concurrent work
+limits the precision of these measurements.
+
+Counting stored BREP faces once per database object before instancing,
+the affine test accepts 10002 of 14063 FreeRunner faces, 72323 of
+150333 Mark VIII faces and 52704 of 155062 M1917 faces. The accepted
+tank faces account for only 9.1% and 4.3% of all U by V span products,
+respectively. These are counts before trimming and subdivision, not
+estimates of CPU time saved. On M1917, 61315 nonrational NURBS faces
+with degree one in just one direction account for 772491 of 1237887
+spans. Such surfaces may twist even though each ruling is straight.
+
+Ruled surfaces and line revolutions
+
+There are two separate decisions during prep.
+
+* For a single nonrational NURBS span of degree one in either direction,
+  each ruling lies between two end curves. Restrict both curves to the
+  requested strip and convert them together as a six-dimensional Bezier
+  curve. The hull of the two sets of controls bounds the entire strip,
+  even for twisted rulings. Profiles above degree 14 and rational patches
+  retain the general bound.
+* For a revolved line, the two endpoints sweep circular arcs. Bound each
+  coordinate using its values at the ends and its interior extrema over
+  at most half a turn. The angular parameter need not be in radians.
+  This works for skew lines as well as cylinders and cones. Longer arcs,
+  proxies and curved profiles retain the general revolution bound.
+
+The independent subdivision test requires a constant translation between
+the two NURBS control rows or a line parallel to the rotation axis.
+Keep all structural splits. Subdivide adaptively across the rulings and
+reuse tangent frames along each ruling. Only the axes can be reused at
+different points. Each leaf still needs its own midpoint for the solver.
+No face or trim is replaced and no tolerance-based fit is used.
+
+brep_pullback_context samples restricted twisted strips at degrees 3
+and 14 and a skew revolution with a remapped angle, in both parameter
+orders. brep_surfacetree_knots checks the leaf domains and midpoint
+seeds for both orientations of an extrusion and a cylinder.
+
+The before and after runs below constructed a trimmed SurfaceTree at
+depth 2 for each matching face on every stored BREP, once per database
+object without instance transforms. Count nonrational NURBS with degree
+one in exactly one direction and ON_RevSurface with ON_LineCurve profiles.
+Thread CPU seconds cover the constructor only. The pairs ran concurrently
+and all trees built successfully. These are single comparisons.
+
+  model      surface            faces      leaves before / after       CPU before / after
+  Mark VIII  ruled NURBS         6590           842409 / 746241            15.30 / 12.00
+  Mark VIII  line revolution    51068           720931 / 703898            33.21 / 14.98
+  M1917      ruled NURBS        61315          3068195 / 1858178          124.08 / 95.07
+  M1917      line revolution    32026           416684 / 379641            57.10 / 46.03
+
+All 2004 directed replay rows across both depths and three solvers were
+byte-identical before and after these changes. This preserves existing
+differences as well as matches. The 128-square normal renders below
+retained every tank instance and the same hit masks. Mark VIII now has
+6618817 leaves and M1917 has 7505605. Peak RSS was 7.90 and 10.83 GiB.
+113 and 192 pixels respectively differed by at most one level per channel.
+The rounded camera bounds stayed fixed. Normal images do not check hidden
+partitions. Both Openmoko images matched byte for byte with unchanged
+rejection counts. Concurrent work and swapping affected elapsed times.
+
+Depth and seam checks
+
+The following are mismatched counts among the 27 lines originally flagged
+for a count change. They exclude the rows flagged for endpoint differences.
+These frozen cases are deliberately difficult. They do not estimate the
+error rate for a scene.
+
+  adaptive depth            0     1     2     3
+  explicit fast            16     8     1     2
+  opt-in selective          9     4     0     0
+
+The depth-2 fast exception is M35 r479/38698. At depth zero, both
+phones differ from their depth-3 normal images at (101,52) and (101,61)
+in the bottom-up PIX buffer. Both pixels still hit geometry. Use depth
+zero for memory experiments only. Increasing depth changes Newton seeds
+and does not guarantee convergence on every line. In the M1917 view
+below, changing from depth 2 to 0 changed 695 of 16384 normal pixels,
+including seven changes between a hit and a miss. This comparison has
+no independent reference for which image is correct.
+
+The depth-zero Mark VIII initially completed geometry loading but ran out
+of memory during scene partitioning. In a 1227-sample perf capture the
+hot addresses mapped to rt_ct_populate_box and rt_ct_optim. 29032 solid
+boxes had the same spurious lower X bound, 0.9945 mm. An out-of-domain
+trim control box can create an empty knot span. Padding the empty-box
+sentinel and merging it into a valid box makes distant solids overlap
+near the origin. Clip control bounds to open domains. Preserve seam
+images on closed directions and handle a wrapped interval that rounds to
+a single parameter as an isocurve. Never pad an invalid leaf box.
+
+To reproduce timing runs, set MODEL and TOP to the database and assembly
+name. Use a fresh output name for each run since rt can resume PIX files.
+
+  LIBRT_CACHE=0 LIBRT_BREP_SOLVER=fast LIBRT_BREP_SURFACE_TREE_DEPTH=2 \
+    LIBRT_BREP_PREP_PROFILE=1 LIBRT_BREP_ROUTING_PACK_CACHE_BYTES=0 \
+    MALLOC_ARENA_MAX=4 \
+    "$BUILD/bin/rt" -B -P 4 -s 128 -a 35 -e 25 -l 2 -o view.pix "$MODEL" "$TOP"
+
+Check the final image, the number of BREP prep bvh records and all prep
+failures. rt can return success after omitting failed solids. For example,
+strict rejection alone dropped 73 Mark VIII instances before the periodic
+interval fix. Monitor resident size separately from virtual address limits.
+
+Full assembly results with the settings above, under a 12 GiB virtual
+address cap. Both images completed with zero rejected instances. Times
+are observed seconds under concurrent load. Total includes startup and
+teardown. The working set includes the geometry and the scene partition.
+
+  assembly   instances    faces    leaves     GETTREE    PREP   SHOT   total   peak RSS
+  Mark VIII      31784   429941   6788311      250.47    0.56   0.60  264.47   8.11 GiB
+  M1917          11753   414046   8294123      154.08    0.22   4.32  167.25  11.00 GiB
+
+Repeating both runs after tightening the oblique edge bounds produced
+byte-identical images and the same instance counts with no rejections.
+Mark VIII took 262.63 seconds and peaked at 7.87 GiB. M1917 took 221.69
+seconds and peaked at 11.25 GiB. Other jobs were active during both
+runs, so the timing spread cannot be attributed to the edge change.
+
+The top objects are MarkVIIILiberty and M1917_2026-12-16_repaired.
+Neither scene retained the false 0.9945 mm lower bound. These renders
+establish feasibility for the fast path. They do not establish interval
+accuracy for the tanks or a memory budget for certified routing.
+The per-solid stage counters attribute 92.1% of Mark VIII and 92.0% of
+M1917 prep time to the bounding volume hierarchy, including the surface
+and trim trees. Those counters start after archive import and exclude
+scene partitioning. They do not measure the full GETTREE phase.
+
+The bowed seam matrix at depths 2 and 3 reports 416 rays, no leaks below
+the envelope, 16 of 16 fast repairs and zero reversal inconsistencies.
+The clearance breakdown above accounts for all 56 differences outside
+the band. The separate
+open-gap regression must continue to preserve both material intervals.
+
+The GTA02 oracle now requires the formerly missed crossings to survive
+the depth-3 fast path as well as selective publication. On ray 1717,
+independent trim parity checks at 256 and 4096 samples per trim placed
+the old plane crossing outside face 38. Its closest sampled boundary
+was 2.12 mm away despite a UV separation of 0.00445. Face 44 contains
+both crossings. The entry band now brackets 1.3155267 mm. STEP item
+71172 in the original conversion lacks trims on face 10, loop 12.
+Use the conversion with the revolution seam fix for the equivalent
+completion control.
+
+HISTORICAL BASELINE
+-------------------
 
 2026-10-08 REBASED REVIEW SERIES, LOW-DISTORTION PROFILING, AND QUALIFICATION
 

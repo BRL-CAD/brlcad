@@ -130,7 +130,8 @@ namespace brlcad {
 	void getLeavesRight(std::list<const BRNode *> &out_leaves, const ON_Interval &u, const ON_Interval &v) const;
 
 	bool getHVTangents(const ON_Curve *curve, const ON_Interval &t, std::list<fastf_t> &list) const;
-	bool isLinear(const ON_Curve *curve, double min, double max) const;
+	bool canUseLeaf(const ON_Curve *curve, double min, double max,
+		double &split) const;
 	bool deadlineExpired() const;
 	void prepareLoopLeaves();
 	void subdivideCurve(const ON_Curve *curve, int trim_index,
@@ -177,6 +178,8 @@ namespace brlcad {
 	    std::vector<BRNode> m_leaves;
 	    std::vector<Loop> m_loops;
 	    int m_maximum_depth;
+	    bool closed[2] = {};
+	    ON_Interval domain[2];
 	} * const m_stl;
     };
 

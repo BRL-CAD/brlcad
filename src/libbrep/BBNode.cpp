@@ -21,6 +21,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <new>
 
 #include "bu/log.h"
@@ -31,6 +32,9 @@ namespace brlcad {
 
 
 namespace {
+
+// Older node records used only the two trim bits.
+constexpr uint8_t bbnode_has_normal_extent = 1u << 2;
 
 struct BBNodeChildStorage {
     BBNodeArena *arena;
@@ -156,6 +160,11 @@ BBNode::BBNode(Deserializer &deserializer, const CurveTree &ctree,
 
     m_checkTrim = bool_flags & (1 << 0);
     m_trimmed = bool_flags & (1 << 1);
+    if (bool_flags & bbnode_has_normal_extent) {
+	const double extent = deserializer.read_double();
+	if (!num_children && extent > 0.0 && extent <= FLT_MAX)
+	    m_normal_extent = static_cast<float>(extent);
+    }
 
     for (std::size_t i = 0; i < num_children; ++i)
 	addChild(arena ? arena->make(deserializer, ctree) :
@@ -187,6 +196,7 @@ BBNode::adopt(BBNode &source)
     m_checkTrim = source.m_checkTrim;
     m_trimmed = source.m_trimmed;
     m_leaf_ordinal = source.m_leaf_ordinal;
+    m_normal_extent = source.m_normal_extent;
     m_estimate = source.m_estimate;
     m_normal = source.m_normal;
     m_children = source.m_children;
@@ -226,7 +236,9 @@ BBNode::deserializeTree(Deserializer &deserializer, const CurveTree &ctree)
 void
 BBNode::serialize(Serializer &serializer) const
 {
-    const uint8_t bool_flags = (m_checkTrim << 0) | (m_trimmed << 1);
+    uint8_t bool_flags = (m_checkTrim << 0) | (m_trimmed << 1);
+    if (isLeaf() && m_normal_extent > 0.0f)
+	bool_flags |= bbnode_has_normal_extent;
 
     serializer.write(m_node);
     serializer.write(m_u);
@@ -237,6 +249,8 @@ BBNode::serialize(Serializer &serializer) const
     serializer.write_uint8(bool_flags);
     serializer.write_uint32(0);
     serializer.write_uint32(m_child_count);
+    if (bool_flags & bbnode_has_normal_extent)
+	serializer.write_double(m_normal_extent);
 
     for (std::size_t i = 0; i < m_child_count; ++i)
 	m_children[i]->serialize(serializer);
@@ -536,6 +550,22 @@ BBNode::intersectedBy(const ON_Ray &ray, double *tnear_opt /* = NULL */, double 
 	*tfar_opt = tfar;
     }
     if (isLeaf()) {
+	if (untrimmedresult && m_normal_extent > 0.0f) {
+	    // Signed distance is affine in t. Reject only if the entire
+	    // box interval stays beyond the same side, allowing for
+	    // cancellation when the ray starts far from the patch.
+	    const double start = m_normal * (ray.m_origin - m_estimate);
+	    const double slope = m_normal * ray.m_dir;
+	    const double a = start + tnear * slope;
+	    const double b = start + tfar * slope;
+	    const double scale = ray.m_origin.MaximumCoordinate() +
+		m_estimate.MaximumCoordinate() +
+		std::max(fabs(tnear), fabs(tfar)) * ray.m_dir.MaximumCoordinate();
+	    constexpr double relative_margin = 128.0 * DBL_EPSILON;
+	    const double bound = m_normal_extent + relative_margin * scale;
+	    if ((a > bound && b > bound) || (a < -bound && b < -bound))
+		return false;
+	}
 	return !m_trimmed && untrimmedresult;
     } else {
 	return untrimmedresult;
@@ -747,19 +777,6 @@ struct TrimClassificationState {
 };
 
 
-static bool
-trim_candidate_on_coordinate(const BRNode *br, const ON_2dPoint &uv,
-	int coordinate, double within_distance_tol)
-{
-    point_t bmin, bmax;
-    br->GetBBox(bmin, bmax);
-    const double envelope = std::max(BREP_UV_DIST_FUZZ,
-	std::max(0.0, within_distance_tol));
-    return uv[coordinate] >= bmin[coordinate] - envelope &&
-	uv[coordinate] <= bmax[coordinate] + envelope;
-}
-
-
 static void
 classify_trim_candidate(TrimClassificationState &state, const BRNode *br,
 	const ON_2dPoint &uv, double within_distance_tol, bool horizontal_ray,
@@ -778,9 +795,9 @@ classify_trim_candidate(TrimClassificationState &state, const BRNode *br,
 	}
     }
 
-    const double proximity_limit = std::max(0.0, within_distance_tol);
-    if (br->curveBBoxDistance(uv) <= proximity_limit +
-	    BREP_UV_DIST_FUZZ) {
+    const double proximity_limit = std::min(state.proximity_distance,
+	std::max(0.0, within_distance_tol));
+    if (br->curveBBoxDistance(uv) <= proximity_limit + BREP_UV_DIST_FUZZ) {
 	const double proximity_distance = br->curveDistance(uv);
 	if (proximity_distance < state.proximity_distance) {
 	    state.proximity_distance = proximity_distance;
@@ -835,31 +852,27 @@ CurveTree::isTrimmed(const ON_2dPoint &uv, const BRNode **closest,
     if (candidate_count)
 	*candidate_count = 0;
 
-    const ON_Surface *surface = m_face ? m_face->SurfaceOf() : NULL;
-    const double period[2] = {
-	surface ? surface->Domain(0).Length() : 0.0,
-	surface ? surface->Domain(1).Length() : 0.0
-    };
+    // Closure and domains are invariant over the lifetime of the trim
+    // index. On NURBS faces IsClosed may inspect an entire row of CVs.
+    const double period[2] = {m_stl->domain[0].Length(), m_stl->domain[1].Length()};
     ON_2dPoint query(uv);
-    if (surface) {
-	for (int direction = 0; direction < 2; ++direction) {
-	    if (!surface->IsClosed(direction))
-		continue;
-	    const ON_Interval domain = surface->Domain(direction);
-	    const double direction_period = domain.Length();
-	    if (!(direction_period > 0.0))
-		continue;
-	    query[direction] -= floor(
-		(query[direction] - domain.Min()) / direction_period) *
-		direction_period;
-	    if (query[direction] >= domain.Max())
-		query[direction] = domain.Min();
-	}
+    for (int direction = 0; direction < 2; ++direction) {
+	if (!m_stl->closed[direction] || !(period[direction] > 0.0))
+	    continue;
+	const ON_Interval &domain = m_stl->domain[direction];
+	query[direction] -= floor((query[direction] - domain.Min()) /
+	    period[direction]) * period[direction];
+	if (query[direction] >= domain.Max())
+	    query[direction] = domain.Min();
     }
+    const double envelope = std::max(BREP_UV_DIST_FUZZ,
+	std::max(0.0, within_distance_tol));
     TrimClassificationState state(closest);
-    const bool horizontal_ray = surface && surface->IsClosed(1);
+    const bool horizontal_ray = m_stl->closed[1];
     const int ray_axis = horizontal_ray ? 0 : 1;
     const int fixed_coordinate = horizontal_ray ? 1 : 0;
+    const double fixed_query = query[fixed_coordinate];
+    const double fixed_period = period[fixed_coordinate];
     std::size_t candidates = 0;
     bool any_outer = false;
     bool inside_outer = false;
@@ -872,8 +885,8 @@ CurveTree::isTrimmed(const ON_2dPoint &uv, const BRNode **closest,
 	if (!loop->have_bbox || loop->sorted.empty())
 	    continue;
 	ON_2dPoint loop_query(query);
-	if (surface && surface->IsClosed(ray_axis)) {
-	    const double ray_period = surface->Domain(ray_axis).Length();
+	if (m_stl->closed[ray_axis]) {
+	    const double ray_period = period[ray_axis];
 	    if (ray_period > 0.0) {
 		const double center = 0.5 *
 		    (loop->minimum[ray_axis] + loop->maximum[ray_axis]);
@@ -885,21 +898,19 @@ CurveTree::isTrimmed(const ON_2dPoint &uv, const BRNode **closest,
 	for (std::vector<Stl::Loop::Leaf>::const_iterator leaf =
 		loop->sorted.begin(); leaf != loop->sorted.end(); ++leaf) {
 	    const BRNode *br = &m_stl->m_leaves[leaf->node_index];
-	    const ON_2dVector offset(
-		(double)leaf->image[0] * period[0],
-		(double)leaf->image[1] * period[1]);
-	    const ON_2dPoint local_query(loop_query.x - offset.x,
-		loop_query.y - offset.y);
+	    // Periodic images are generated only across the classification
+	    // ray. Filter in that coordinate before constructing a UV point.
+	    const double offset = leaf->image[fixed_coordinate] * fixed_period;
 	    point_t bmin, bmax;
 	    br->GetBBox(bmin, bmax);
-	    const double envelope = std::max(BREP_UV_DIST_FUZZ,
-		std::max(0.0, within_distance_tol));
-	    if (bmin[fixed_coordinate] + offset[fixed_coordinate] >
-		    loop_query[fixed_coordinate] + envelope)
+	    if (bmin[fixed_coordinate] + offset > fixed_query + envelope)
 		break;
-	    if (!trim_candidate_on_coordinate(br, local_query,
-		    fixed_coordinate, within_distance_tol))
+	    const double local = fixed_query - offset;
+	    if (local < bmin[fixed_coordinate] - envelope ||
+		    local > bmax[fixed_coordinate] + envelope)
 		continue;
+	    ON_2dPoint local_query(loop_query);
+	    local_query[fixed_coordinate] = local;
 	    ++candidates;
 	    classify_trim_candidate(loop_state, br, local_query,
 		within_distance_tol, horizontal_ray,
@@ -942,12 +953,8 @@ CurveTree::classifyCell(const ON_Interval &u, const ON_Interval &v,
 {
     const double envelope = std::max(BREP_UV_DIST_FUZZ,
 	std::max(0.0, within_distance_tol));
-    const ON_Surface *surface = m_face ? m_face->SurfaceOf() : NULL;
-    const double period[2] = {
-	surface ? surface->Domain(0).Length() : 0.0,
-	surface ? surface->Domain(1).Length() : 0.0
-    };
-    const bool horizontal_ray = surface && surface->IsClosed(1);
+    const double period[2] = {m_stl->domain[0].Length(), m_stl->domain[1].Length()};
+    const bool horizontal_ray = m_stl->closed[1];
     const int ray_axis = horizontal_ray ? 0 : 1;
     const int fixed_coordinate = horizontal_ray ? 1 : 0;
     const ON_Interval cell[2] = {u, v};

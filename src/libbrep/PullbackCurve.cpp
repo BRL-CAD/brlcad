@@ -611,6 +611,93 @@ nurbs_raw_span_at(const ON_NurbsSurface *surface, int direction,
 }
 
 
+/* The direct formulas and PointAt round intermediate values differently.
+ * Use the input scale, since a small patch can be far from its axis or
+ * the result of cancellation between much larger control coordinates. */
+static bool
+expand_patch_for_roundoff(ON_BoundingBox &box, double scale)
+{
+    // Allow for both ends of the strip and up to 14 interpolation stages.
+    constexpr double relative_margin = 128.0 * DBL_EPSILON;
+    const double margin = relative_margin * std::max(1.0, scale);
+    return box.Expand(ON_3dVector(margin, margin, margin)) && box.IsValid();
+}
+
+
+// With positive weights the entire patch lies in the convex hull of
+// its Euclidean Bezier controls. Project those same controls before the
+// bounding-box scratch storage goes away.
+bool
+brep_patch_projection::include(const ON_3dPoint &point)
+{
+    const double distance = fabs(frame.zaxis * (point - frame.origin));
+    if (!point.IsValid() || !ON_IsValid(distance)) {
+	extent = -1.0;
+	return false;
+    }
+    extent = std::max(extent, distance);
+    return true;
+}
+
+
+// Limit strip storage and projection roundoff estimates to degree 14.
+static constexpr int patch_max_order = 15;
+
+
+/* A ruling is a line segment even when the patch twists. Bound both end
+ * curves of the requested strip together as a single 6D Bezier curve.
+ * Convexity then bounds every intermediate point without constructing
+ * and trimming an ON_BezierSurface. */
+static bool
+ruled_span_bbox(const ON_NurbsSurface &surface, const int span[2],
+	const ON_Interval requested[2], const ON_Interval normalized[2],
+	ON_BoundingBox &box, brep_patch_projection *projection)
+{
+    if (surface.IsRational() || surface.Dimension() != 3 ||
+	    (surface.Order(0) != 2 && surface.Order(1) != 2))
+	return false;
+    const int ruling = surface.Order(0) == 2 ? 0 : 1;
+    const int profile = 1 - ruling;
+    const int order = surface.Order(profile);
+    if (order < 2 || order > patch_max_order)
+	return false;
+
+    const double *knots = surface.Knot(profile) + span[profile];
+    if (requested[profile].Min() < knots[order - 2] ||
+	    requested[profile].Max() > knots[order - 1])
+	return false;
+
+    constexpr int pair_dim = 6;
+    double controls[patch_max_order * pair_dim];
+    double scale = 0.0;
+    for (int i = 0; i < order; ++i) {
+	int index[2] = {span[0], span[1]};
+	index[profile] += i;
+	const ON_3dPoint a(surface.CV(index[0], index[1]));
+	++index[ruling];
+	const ON_3dPoint b(surface.CV(index[0], index[1]));
+	scale = std::max({scale, a.MaximumCoordinate(), b.MaximumCoordinate()});
+	for (int end = 0; end < 2; ++end) {
+	    const double t = normalized[ruling][end];
+	    double *cv = controls + pair_dim*i + 3*end;
+	    for (int k = 0; k < 3; ++k)
+		cv[k] = (1.0 - t)*a[k] + t*b[k];
+	}
+    }
+    ON_ConvertNurbSpanToBezier(pair_dim, order, pair_dim, controls, knots,
+	    requested[profile].Min(), requested[profile].Max());
+    if (!box.Set(3, false, 2*order, 3, controls, false) ||
+	    !expand_patch_for_roundoff(box, scale))
+	return false;
+    if (projection) {
+	for (int i = 0; i < 2*order; ++i)
+	    if (!projection->include(ON_3dPoint(controls + 3*i)))
+		break;
+    }
+    return true;
+}
+
+
 /* Bound a subdomain contained in one NURBS bispan without copying and
  * trimming the complete surface.  ConvertSpanToBezier reads only the local
  * order-by-order control net; trimming that small Bezier patch retains the
@@ -621,7 +708,7 @@ nurbs_raw_span_at(const ON_NurbsSurface *surface, int direction,
 static bool
 nurbs_single_span_bounding_box(const ON_NurbsSurface *surface,
     const ON_Interval &u_interval, const ON_Interval &v_interval,
-    ON_BoundingBox &bbox, bool grow)
+    ON_BoundingBox &bbox, bool grow, brep_patch_projection *projection)
 {
     if (!surface || !u_interval.IsIncreasing() ||
 	    !v_interval.IsIncreasing())
@@ -644,6 +731,11 @@ nurbs_single_span_bounding_box(const ON_NurbsSurface *surface,
 		requested[direction].Max() >
 		span_domain[direction].Max() + parameter_tolerance)
 	    return false;
+	// The box tolerates knot rounding. Do not use a narrower
+	// projection if clamping would omit any of the requested span.
+	if (requested[direction].Min() < span_domain[direction].Min() ||
+		requested[direction].Max() > span_domain[direction].Max())
+	    projection = nullptr;
 	const double length = span_domain[direction].Length();
 	if (!(length > 0.0)) return false;
 	const double minimum = std::max(0.0, std::min(1.0,
@@ -656,26 +748,150 @@ nurbs_single_span_bounding_box(const ON_NurbsSurface *surface,
 	if (!normalized[direction].IsIncreasing()) return false;
     }
 
-    ON_BezierSurface patch;
-    if (!surface->ConvertSpanToBezier(raw_span[0], raw_span[1], patch))
-	return false;
-    for (int direction = 0; direction < 2; ++direction) {
-	if (normalized[direction].Min() > 0.0 ||
-		normalized[direction].Max() < 1.0) {
-	    if (!patch.Trim(direction, normalized[direction]))
-		return false;
+    // Bound roundoff using the untrimmed control net. Avoid ill-conditioned
+    // projections on high orders and rational patches with extreme weights.
+    double scale = 1.0;
+    if (projection) {
+	if (surface->Dimension() != 3 || surface->Order(0) > patch_max_order ||
+		surface->Order(1) > patch_max_order)
+	    projection = nullptr;
+	double min_weight = DBL_MAX, max_weight = 0.0;
+	for (int u = 0; projection && u < surface->Order(0); ++u) {
+	    for (int v = 0; v < surface->Order(1); ++v) {
+		const int i = raw_span[0] + u, j = raw_span[1] + v;
+		const double weight = surface->Weight(i, j);
+		ON_3dPoint point;
+		if (!(weight > 0.0) || !ON_IsValid(weight) ||
+			!surface->GetCV(i, j, point) || !point.IsValid()) {
+		    projection = nullptr;
+		    break;
+		}
+		min_weight = std::min(min_weight, weight);
+		max_weight = std::max(max_weight, weight);
+		scale = std::max(scale, point.MaximumCoordinate());
+	    }
 	}
+	if (projection)
+	    scale *= max_weight / min_weight;
     }
 
     ON_BoundingBox local_box;
-    if (!patch.GetBoundingBox(local_box, false) || !local_box.IsValid())
-	return false;
+    if (!ruled_span_bbox(*surface, raw_span, requested, normalized, local_box, projection)) {
+	ON_BezierSurface patch;
+	if (!surface->ConvertSpanToBezier(raw_span[0], raw_span[1], patch))
+	    return false;
+	for (int direction = 0; direction < 2; ++direction) {
+	    if (normalized[direction].Min() > 0.0 ||
+		    normalized[direction].Max() < 1.0) {
+		if (!patch.Trim(direction, normalized[direction]))
+		    return false;
+	    }
+	}
+	if (!patch.GetBoundingBox(local_box, false) || !local_box.IsValid())
+	    return false;
+	if (projection) {
+	    for (int i = 0; projection && i < patch.Order(0); ++i) {
+		for (int j = 0; j < patch.Order(1); ++j) {
+		    ON_3dPoint point;
+		    if (!(patch.Weight(i, j) > 0.0) || !patch.GetCV(i, j, point) ||
+			    !projection->include(point)) {
+			projection->extent = -1.0;
+			projection = nullptr;
+			break;
+		    }
+		}
+	    }
+	}
+    }
+    if (projection && projection->extent >= 0.0) {
+	// Allow for Bezier extraction and trimming in both directions,
+	// plus the dot product. The geometric tolerance is added separately.
+	constexpr double relative_margin = 512.0 * DBL_EPSILON;
+	projection->extent += relative_margin *
+	    std::max(scale, projection->frame.origin.MaximumCoordinate());
+    }
     if (grow && bbox.IsValid())
 	bbox.Union(local_box);
     else
 	bbox = local_box;
     return true;
 }
+
+/* At each angle a revolved line is bounded by its two endpoints, even
+ * when skew to the axis. Each coordinate of either orbit has the form
+ * c + a cos(t) + b sin(t). On at most a half turn the derivative signs
+ * at the ends suffice to locate any interior maximum or minimum. */
+static bool
+line_revolution_bbox(const ON_RevSurface &rev, const ON_Interval &radians,
+	const ON_Interval &profile, ON_BoundingBox &box, bool grow)
+{
+    const auto *line = ON_LineCurve::Cast(rev.m_curve);
+    if (!line || !line->Domain().Includes(profile) || radians.Length() > ON_PI)
+	return false;
+    const ON_3dVector axis = rev.m_axis.Tangent();
+    if (!axis.IsUnitVector())
+	return false;
+    const double c0 = std::cos(radians.Min()), s0 = std::sin(radians.Min());
+    const double c1 = std::cos(radians.Max()), s1 = std::sin(radians.Max());
+    ON_BoundingBox local;
+    const double scale = std::max({rev.m_axis.from.MaximumCoordinate(),
+	    rev.m_axis.to.MaximumCoordinate(), line->m_line.from.MaximumCoordinate(),
+	    line->m_line.to.MaximumCoordinate()});
+    for (int end = 0; end < 2; ++end) {
+	const ON_3dPoint p = line->PointAt(profile[end]);
+	const ON_3dPoint center = rev.m_axis.ClosestPointTo(p);
+	const ON_3dVector a = p - center;
+	const ON_3dVector b = ON_CrossProduct(axis, a);
+	if (!local.Set(center + c0*a + s0*b, end != 0) ||
+		!local.Set(center + c1*a + s1*b, true))
+	    return false;
+	for (int k = 0; k < 3; ++k) {
+	    const double d0 = c0*b[k] - s0*a[k];
+	    const double d1 = c1*b[k] - s1*a[k];
+	    if (d0 > 0.0 && d1 < 0.0)
+		local.m_max[k] = std::max(local.m_max[k], center[k] + std::hypot(a[k], b[k]));
+	    else if (d0 < 0.0 && d1 > 0.0)
+		local.m_min[k] = std::min(local.m_min[k], center[k] - std::hypot(a[k], b[k]));
+	}
+    }
+    if (!expand_patch_for_roundoff(local, scale))
+	return false;
+    if (grow && box.IsValid())
+	box.Union(local);
+    else
+	box = local;
+    return true;
+}
+
+
+/* Trim in the original parameters. The NURBS form may reparameterize
+ * the angle, and a trimmed ON_CurveProxy bounds its entire source curve.
+ * DuplicateCurve materializes the profile with its proxy domain and
+ * orientation. Form one box after restricting both directions. */
+static bool
+revolution_patch_bbox(const ON_RevSurface &rev, const ON_Interval &u,
+	const ON_Interval &v, ON_BoundingBox &bbox, bool grow)
+{
+    const ON_Interval &angle = rev.m_bTransposed ? v : u;
+    const ON_Interval &profile = rev.m_bTransposed ? u : v;
+    if (!rev.m_curve || !rev.m_t.IsIncreasing() || !rev.m_t.Includes(angle))
+	return false;
+
+    const ON_Interval radians = rev.m_angle.ParameterAt(rev.m_t.NormalizedParameterAt(angle));
+    if (radians.Length() <= ON_ZERO_TOLERANCE)
+	return false;
+    if (line_revolution_bbox(rev, radians, profile, bbox, grow))
+	return true;
+    ON_RevSurface patch;
+    patch.m_axis = rev.m_axis;
+    patch.m_t = angle;
+    patch.m_angle = radians;
+    patch.m_curve = rev.m_curve->DuplicateCurve();
+    if (!patch.m_curve || !patch.m_curve->Trim(profile))
+	return false;
+    return patch.GetBoundingBox(bbox, grow);
+}
+
 
 bool
 surface_GetBoundingBox(
@@ -686,6 +902,15 @@ surface_GetBoundingBox(
     bool bGrowBox
     )
 {
+    return brep_surface_patch_bbox(surf, u_interval, v_interval, bbox, bGrowBox, nullptr);
+}
+
+
+bool
+brep_surface_patch_bbox(const ON_Surface *surf, const ON_Interval &u_interval,
+	const ON_Interval &v_interval, ON_BoundingBox &bbox, bool bGrowBox,
+	brep_patch_projection *projection)
+{
     if (surface_collapsed_interval_bounding_box(surf, u_interval,
 	    v_interval, bbox, bGrowBox))
 	return true;
@@ -693,7 +918,7 @@ surface_GetBoundingBox(
     const ON_NurbsSurface *nurbs =
 	dynamic_cast<const ON_NurbsSurface *>(surf);
     if (nurbs && nurbs_single_span_bounding_box(nurbs, u_interval,
-	    v_interval, bbox, bGrowBox))
+	    v_interval, bbox, bGrowBox, projection))
 	return true;
 
     PullbackSurfaceScratch &scratch = pullback_surface_scratch;
@@ -710,26 +935,34 @@ surface_GetBoundingBox(
 
 	for (int j=0; j<2; j++) {
 	    if (domSplits[1][j] != ON_Interval::EmptyInterval) {
+		// Adding a full period to a tiny seam overhang can round
+		// both ends to the same parameter. Bound its isocurve instead
+		// of asking Trim to construct a zero-width surface.
+		if (!domSplits[0][i].IsIncreasing() || !domSplits[1][j].IsIncreasing()) {
+		    if (!surface_collapsed_interval_bounding_box(surf, domSplits[0][i],
+			    domSplits[1][j], bbox, growcurrent))
+			return false;
+		    growcurrent = true;
+		    continue;
+		}
 		if (const auto *rev = dynamic_cast<const ON_RevSurface *>(surf)) {
-		    // NurbsSurface ignores its subdomain arguments, and its
-		    // angular parameter need not match the revolution.  Trim
-		    // in the original parameters before bounding either side
-		    // of a seam.  Very short arcs may be too small to trim.
-		    ON_RevSurface patch(*rev);
-		    if (!patch.Trim(0, domSplits[0][i]) ||
-			    !patch.Trim(1, domSplits[1][j]) ||
-			    !patch.GetBoundingBox(bbox, growcurrent)) {
+		    // Very short arcs may be too small to trim.
+		    if (!revolution_patch_bbox(*rev, domSplits[0][i],
+			    domSplits[1][j], bbox, growcurrent)) {
 			if (!rev->GetBoundingBox(bbox, growcurrent))
 			    return false;
 		    }
 		    growcurrent = true;
 		} else if (dynamic_cast<ON_NurbsSurface * >(const_cast<ON_Surface *>(surf)) != NULL) {
 		    *scratch.nurbs_surface = *dynamic_cast<ON_NurbsSurface * >(const_cast<ON_Surface *>(surf));
-		    if (scratch.nurbs_surface->Trim(0, domSplits[0][i]) && scratch.nurbs_surface->Trim(1, domSplits[1][j])) {
-			if (!scratch.nurbs_surface->GetBoundingBox(bbox, growcurrent)) {
-			    return false;
-			}
+		    if (!scratch.nurbs_surface->Trim(0, domSplits[0][i]) ||
+			    !scratch.nurbs_surface->Trim(1, domSplits[1][j])) {
+			// A very short nonzero interval may also be untrimmable.
+			// Retain a conservative bound rather than an empty box.
+			return surf->GetBoundingBox(bbox, growcurrent);
 		    }
+		    if (!scratch.nurbs_surface->GetBoundingBox(bbox, growcurrent))
+			return false;
 		    growcurrent = true;
 		} else if (dynamic_cast<ON_Extrusion * >(const_cast<ON_Surface *>(surf)) != NULL) {
 		    *scratch.extr_surface = *dynamic_cast<ON_Extrusion * >(const_cast<ON_Surface *>(surf));
@@ -2337,10 +2570,14 @@ analytic_revsurface_closest_point(
     double candidate_angles[4];
     int candidate_count = 0;
     const auto add_wrapped_angle = [&](double raw_angle) {
+	// Wrap before applying the endpoint tolerance in radians.
+	// Subtracting a tolerance in turns can discard the closest
+	// ruling just before the seam and leave only its antipode.
+	constexpr double angle_tolerance = 1.0e-12;
 	double a = raw_angle + std::floor((ang_min - raw_angle) / two_pi) * two_pi;
-	if (a < ang_min - 1e-12)
+	if (a < ang_min - angle_tolerance)
 	    a += two_pi;
-	if (a >= ang_min - 1e-12 && a <= ang_max + 1e-12) {
+	if (a >= ang_min - angle_tolerance && a <= ang_max + angle_tolerance) {
 	    a = std::min(std::max(a, ang_min), ang_max);
 	    candidate_angles[candidate_count++] = a;
 	}

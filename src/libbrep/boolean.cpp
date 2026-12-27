@@ -91,12 +91,6 @@ static const double BOOLEAN_COLLAPSED_LOOP_ROUNDOFF_MULTIPLIER = 64.0;
 /* A closed SSI completion may bridge a defect in the intersection curves,
  * but must remain below BRL-CAD's ordinary modeling-distance threshold. */
 static const double BOOLEAN_SSI_COMPLETION_TOLERANCE = 0.8 * BN_TOL_DIST;
-// Resolve an ambiguous trim one decimal place below the usual intersection
-// tolerance.  Reserve another place for distinguishing the sides of a cut
-// from the computed section itself.
-static const double BOOLEAN_TRIM_REFINEMENT = 0.1;
-static const double BOOLEAN_REFINED_SSI_TOL = BOOLEAN_TRIM_REFINEMENT * INTERSECTION_TOL;
-static const double BOOLEAN_REFINED_TRIM_TOL = BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_SSI_TOL;
 // A return cut can be shorter than the tolerance that resolved its rims.
 static const double BOOLEAN_REJOIN_TOL = BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_TRIM_TOL;
 // A tangent return must distinguish the end of the arc from the
@@ -30607,6 +30601,7 @@ struct BooleanCapContacts {
 
 
 struct BooleanCoplanarMerges {
+    std::set<int> distinct_planes;
     std::set<int> partitioned;
     std::map<int, std::vector<int>> components;
     std::set<int> exposed;
@@ -34405,7 +34400,11 @@ replace_partial_coplanar_union_faces(
 		[&](int index) { return trimmed_faces[index].Count() > 1; });
 	const bool merged = replace_partial_coplanar_union_component(trimmed_faces,
 	    original_faces, face_indices);
-	if (merged && merges && std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane)) {
+	if (merged && merges && !std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane)) {
+	    // Extending one nearly coplanar face over another changes the
+	    // distant rim. A shallow ray magnifies even a small displacement.
+	    merges->distinct_planes.insert(face_indices.begin(), face_indices.end());
+	} else if (merged && merges) {
 	    if (partitioned)
 		merges->partitioned.insert(face_indices.begin(), face_indices.end());
 	    // A replacement outline inherits the reference face. Recover all
@@ -57186,11 +57185,12 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    try {
 		status = reclip(rim_pair ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL);
 	    } catch (const GeometryGenerationError &) {
-		if (rim_pair && unmatched && retry_ownership &&
+		if (rim_pair && (unmatched || (open_section && two_open_edges)) && retry_ownership &&
 		    failure->reason == BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION &&
 		    boolean_union_has_common_support(*brep1, *brep2)) {
-		    // Reclassification lost the contact. Keep the original open
-		    // edges for the shared-surface ownership test below.
+		    // Reclassification lost the contact. Two exposed rims
+		    // can also be reported as a missing section mate during
+		    // edge repair. Keep the original ownership evidence.
 		    *failure = original;
 		    lost_contact = true;
 		} else if (rim_pair && unbalanced_arrangement(*failure)) {
@@ -57249,9 +57249,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// can lose the resolved section again. If the remaining cut
 	// lacks its other use on a shared support, try changing the
 	// owner while retaining the ordinary validation checks.
-	const bool wall_mate = retry_ownership && shared_wall && unresolved_union() &&
+	const bool wall_mate = retry_ownership && unresolved_union() &&
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
-	    boolean_union_has_common_support(*brep1, *brep2);
+	    (lost_contact || (shared_wall && boolean_union_has_common_support(*brep1, *brep2)));
 	if (unresolved_union() && !wall_mate && !lost_contact) {
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);
 	    // Resolving only the section still lets stitching attach
@@ -57480,8 +57480,13 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // geometry to replace them. A remaining pinch needs a new cut
 	    // even if it cannot improve a gap elsewhere in the solid.
 	    bool pinched = rejoin && boolean_pinched_planar_loop(*evaluated_brep);
-	    if (error > limit || projected || split || folded || lost_tip || rejoin) {
-		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
+	    // Keep a projected cap on a polygonal operand intact. Splitting
+	    // it off the adjoining wall can open the next cut on that rim.
+	    const bool distinct = !open_split && !evidence.merges.distinct_planes.empty() &&
+		error > BOOLEAN_REFINED_SSI_TOL && !boolean_polygonal_boundary(*brep1) &&
+		!boolean_polygonal_boundary(*brep2);
+	    if (error > limit || projected || distinct || split || folded || lost_tip || rejoin) {
+		enum class Trial { SECTION, ARCS, RIMS, PLANES, PARTITIONS, SPLIT };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
 		    brep_boolean_failure_info diagnostic;
@@ -57494,7 +57499,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation,
 			    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr,
 			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr,
-			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL);
+			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL,
+			    trial == Trial::PARTITIONS ? &evidence.merges.distinct_planes : nullptr);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
 			    if ((operation == BOOLEAN_UNION || trial == Trial::ARCS) &&
 				boolean_pinched_planar_loop(candidate))
@@ -57512,6 +57518,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    const bool tied = gap >= error && gap <= error + roundoff;
 			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
+			    // A split adds a joint between the original supports.
+			    // Allow one refined section tolerance there, but never
+			    // accept a gap outside the ordinary intersection band.
+			    const bool retained = trial == Trial::PARTITIONS &&
+				gap <= INTERSECTION_TOL && gap <= error + BOOLEAN_REFINED_SSI_TOL;
 			    // An inherited maximum can hide removal of a smaller
 			    // new gap. Diverging caps also need their shorter
 			    // displacements distinguished before choosing a result.
@@ -57525,7 +57536,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 				status == BREP_BOOLEAN_SUCCESS && gap <= BN_TOL_DIST &&
 				boolean_restores_strip(*evaluated_brep, candidate) &&
 				!boolean_restores_strip(candidate, *evaluated_brep);
-			    if (gap < error || prefer_planes || fewer_gaps || restored ||
+			    if (gap < error || prefer_planes || retained || fewer_gaps || restored ||
 				((folded || pinched) && gap <= limit)) {
 				// A smaller endpoint gap cannot justify introducing
 				// a fold in any operation.
@@ -57556,6 +57567,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// unrelated pair at its usual intersection tolerance.
 		if (projected)
 		    refine(INTERSECTION_TOL, Trial::PLANES);
+		if (distinct && error > BOOLEAN_REFINED_SSI_TOL)
+		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::PARTITIONS);
 		// Resolve the short return through assembly. Tightening just
 		// the section still lets the stitch merge its two endpoints.
 		if (rejoin && status == BREP_BOOLEAN_SUCCESS)
