@@ -9,6 +9,30 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 EDGE CORRESPONDENCE AND CAPACITY
+
+First, use edge 879 and edge 1826 to test a correspondence proof
+on the original positive-weight NURBS. Keep the existing exact
+span test as a control. Bound the span conversion error at joins
+and through the discrepancy and frame calculations. Require the
+same parameter orientation and locus coverage. A small numerical
+gap alone cannot authorize a join. Include a true discontinuity,
+a reversing projection, and a small positive weight as controls.
+
+Measure both correspondence and discrepancy budgets with the
+target edge first and last. Evaluate whether a bounded per-edge
+retry can remove traversal order dependence. Preserve explicit
+capacity failure when any required evidence is missing.
+
+For filtering, establish bounds on both incident trim lifts or
+retain the edge as a potential competitor. Compare every skipped
+candidate with the full scan before applying the 64-record cap.
+The observed 1 to 4 edge boxes per microphone ray do not by
+themselves solve the 2077 unproved-record problem. Keep the new
+ownership classifier diagnostic until curved sectors have their
+own proof and the actual physical transition has an independent
+reference.
+
 2026-12-28 SHARED-EDGE OWNERSHIP
 
 The box and L controls in check_shared_edge_ownership distinguish

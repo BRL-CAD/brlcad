@@ -224,10 +224,32 @@ def plane_coverage(shot, expected, tolerance, details, identity):
                 trace_overflow=overflow, unsupported_faces=unsupported)
 
 
+EDGE_FIELDS = (
+    "ownership", "edge", "owner_face", "fallback", "records", "unsupported",
+    "record_boxes", "span_boxes", "keep_unproved", "measured_near",
+    "evaluation_failures", "lost_near", "screened", "correspondence", "authorized",
+    "prep_cells", "prep_exhausted", "tested", "spans", "monotone_spans",
+    "unequal_joins", "max_join_gap_mm", "fresh_edge_cells", "source_increasing",
+    "edge_projected", "trim0_projected", "trim1_projected", "fresh_exhausted")
+
+
+def edge_shots(args, region, data, starts):
+    outputs = run_replay(args, region, data, None, "--edge-study")
+    if len(outputs) != len(starts):
+        raise ValueError(f"Incomplete edge study of {region}")
+    for index, (line, start) in enumerate(zip(outputs, starts)):
+        fields = line.split()
+        metrics = dict(zip(EDGE_FIELDS, fields))
+        actual = endpoints(fields[len(EDGE_FIELDS):], start, index, region)
+        yield actual, metrics
+
+
 def replay(args, region, rows, details=None):
     rays, starts = zip(*(ray for row in rows for ray in lines(row, args.offset)))
     data = "\n".join(rays) + "\n"
-    if args.experiment:
+    if args.edge_study:
+        actuals, metrics = zip(*edge_shots(args, region, data, starts))
+    elif args.experiment:
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
         actuals = [trial[args.primary] for trial in trials]
     else:
@@ -252,8 +274,9 @@ def replay(args, region, rows, details=None):
         result = dict(component=region, ray=row["ray"], comparison=row["comparison"],
                       direction=direction, status=status, expected_mm=reference,
                       actual_mm=" ".join(map(str, actual)))
-        if args.experiment:
+        if args.edge_study or args.experiment:
             result.update(metrics[index])
+        if args.experiment:
             base = trials[index]["base"]
             result.update(base_mm=" ".join(map(str, base)),
                           base_status=compare(expected, base, args.tolerance),
@@ -290,6 +313,9 @@ def main():
     parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
     trials = parser.add_mutually_exclusive_group()
+    trials.add_argument("--edge-study", action="store_true",
+                        help="audit shared edges, projection proofs and line-box filtering "
+                             "on one B-Rep per component without replacing intervals")
     trials.add_argument("--hybrid", action="store_const", dest="experiment", const="--hybrid",
                         help="compare ordinary, Eigen and midpoint prepared traces "
                              "on a single B-Rep per component")
@@ -314,6 +340,8 @@ def main():
                         help="override the raytracer's model tolerance in mm "
                              "without changing the comparison threshold")
     args = parser.parse_args()
+    if args.edge_study and (args.compare_solvers or args.moving_planes):
+        parser.error("--edge-study runs its own prepared trace")
     if args.warm_cycles < 0 or (args.warm_cycles and not args.experiment):
         parser.error("--warm-cycles requires a nonnegative count and a trial comparison")
     if args.experiment:
@@ -346,6 +374,8 @@ def main():
 def report(parser, args, groups, details):
     header = ("component", "ray", "comparison", "direction", "status",
               "expected_mm", "actual_mm")
+    if args.edge_study:
+        header += EDGE_FIELDS
     if args.experiment:
         references = ("base", *args.controls)
         header += tuple(f"{mode}_mm" for mode in references)
@@ -372,6 +402,8 @@ def report(parser, args, groups, details):
             for result in replay(args, region, rows, details):
                 writer.writerow(result)
                 differences[result["status"]] += 1
+                if args.edge_study and int(result["lost_near"]):
+                    differences["lost_near"] += 1
                 if args.experiment:
                     for key in checks:
                         if result[key] != "match":

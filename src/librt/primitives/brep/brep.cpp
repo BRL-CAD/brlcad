@@ -9420,6 +9420,41 @@ brep_certify_correspondence_cells(size_t span_count, CellTest cell_test,
 }
 
 
+static void
+brep_certify_projected_trims(const struct brep_specific *bs,
+    const ON_BrepEdge &edge, const ON_3dVector &axis,
+    const ON_3dPoint &reference, size_t &remaining_cells, size_t &visited,
+    size_t &depth, bool &exhausted, bool trim_certified[2])
+{
+    const ON_Brep &brep = *bs->brep;
+    for (int side = 0; side < 2; ++side) {
+	const int trim_index = edge.m_ti[side];
+	if (trim_index < 0 || trim_index >= brep.m_T.Count())
+	    break;
+	const ON_BrepTrim &trim = brep.m_T[trim_index];
+	std::vector<brep_trim_span> trim_spans;
+	if (!brep_prepare_trim_spans(trim, trim_spans))
+	    break;
+	const ON_3dPoint uv_start = trim.PointAtStart();
+	if (!uv_start.IsValid())
+	    break;
+	const ON_2dPoint uv_reference(uv_start.x, uv_start.y);
+	const int orientation = trim.m_bRev3d ? -1 : 1;
+	trim_certified[side] = brep_certify_isoparametric_trim(bs, trim,
+	    trim_spans, axis, orientation, remaining_cells, visited, exhausted);
+	if (!trim_certified[side] && !exhausted) {
+	    trim_certified[side] = brep_certify_correspondence_cells(
+		trim_spans.size(),
+		[&](const brep_correspondence_cell &cell) {
+		    return brep_projected_trim_cell(bs, trim_spans,
+			trim.FaceIndexOf(), orientation, axis, reference,
+			uv_reference, cell);
+		}, remaining_cells, visited, depth, exhausted);
+	}
+    }
+}
+
+
 /* A shared strictly monotone projection is a sufficient global injectivity
  * and orientation theorem.  Exact rational control signs cover edge curves
  * and isoparametric trim/surface boundaries, including zero endpoint
@@ -9458,31 +9493,9 @@ brep_certify_edge_correspondences(struct brep_specific *bs)
 	const bool edge_certified = brep_certify_projected_edge(bs, record,
 	    axis, remaining_cells, visited, exhausted);
 	bool trim_certified[2] = {false, false};
-	for (int side = 0; edge_certified && side < 2; ++side) {
-	    const int trim_index = edge.m_ti[side];
-	    if (trim_index < 0 || trim_index >= brep.m_T.Count())
-		break;
-	    const ON_BrepTrim &trim = brep.m_T[trim_index];
-	    std::vector<brep_trim_span> trim_spans;
-	    if (!brep_prepare_trim_spans(trim, trim_spans))
-		break;
-	    const ON_3dPoint uv_start = trim.PointAtStart();
-	    if (!uv_start.IsValid())
-		break;
-	    const ON_2dPoint uv_reference(uv_start.x, uv_start.y);
-	    const int orientation = trim.m_bRev3d ? -1 : 1;
-	    trim_certified[side] = brep_certify_isoparametric_trim(bs, trim,
-		trim_spans, axis, orientation, remaining_cells, visited, exhausted);
-	    if (!trim_certified[side] && !exhausted) {
-		trim_certified[side] = brep_certify_correspondence_cells(
-		    trim_spans.size(),
-		    [&](const brep_correspondence_cell &cell) {
-			return brep_projected_trim_cell(bs, trim_spans,
-			    trim.FaceIndexOf(), orientation, axis, reference,
-			    uv_reference, cell);
-		    }, remaining_cells, visited, depth, exhausted);
-	    }
-	}
+	if (edge_certified)
+	    brep_certify_projected_trims(bs, edge, axis, reference, remaining_cells,
+		visited, depth, exhausted, trim_certified);
 	record.correspondence_cells = visited;
 	record.correspondence_depth = depth;
 	record.correspondence_exhausted = exhausted;
@@ -9490,6 +9503,94 @@ brep_certify_edge_correspondences(struct brep_specific *bs)
 	    trim_certified[0] && trim_certified[1] && !exhausted;
 	record.frame_interval_supported = record.correspondence_supported;
     }
+}
+
+
+// Screen the original control chain before independent Bezier conversions
+// can round a common endpoint two ways. Require continuity at every knot
+// and strictly increasing rational projections, including at the ends.
+// A successful screen does not bind the converted spans to this curve.
+static bool
+brep_source_projection_increasing(const ON_BrepEdge &edge, const ON_3dVector &axis)
+{
+    ON_NurbsCurve curve;
+    if (edge.GetNurbForm(curve) != 1 || !curve.IsValid() || curve.Dimension() != 3)
+	return false;
+    const int degree = curve.Degree();
+    for (int i = degree; i < curve.KnotCount(); ++i) {
+	if (!(curve.Knot(i - degree) < curve.Knot(i)))
+	    return false;
+    }
+    // An order-two rational Bezier uses exactly the same expansion
+    // predicate as the projected span check, on one adjacent pair.
+    ON_BezierCurve pair(3, true, 2);
+    ON_4dPoint previous;
+    if (!curve.GetCV(0, previous))
+	return false;
+    for (int i = 1; i < curve.CVCount(); ++i) {
+	ON_4dPoint next;
+	if (!curve.GetCV(i, next) || !pair.SetCV(0, previous) ||
+		!pair.SetCV(1, next) || !brep_projected_curve_control_monotone(pair, axis))
+	    return false;
+	previous = next;
+    }
+    return true;
+}
+
+
+// A fresh budget distinguishes the solid-wide cutoff from a failed
+// projection. Test both lifts even if the edge itself failed. No copied
+// or live preparation record gets authority from this experiment.
+extern "C" int
+_rt_brep_edge_projection_test(const struct soltab *stp, int edge_index,
+    struct rt_brep_edge_projection_result *result)
+{
+    if (!stp || !stp->st_specific || !result)
+	return 0;
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    const auto *record = brep_vertex_edge_record(bs, edge_index);
+    if (!bs->brep || !record || !record->supported ||
+	    edge_index < 0 || edge_index >= bs->brep->m_E.Count())
+	return 0;
+    const ON_BrepEdge &edge = bs->brep->m_E[edge_index];
+    const ON_3dPoint reference = edge.PointAtStart();
+    ON_3dVector axis = edge.PointAtEnd() - reference;
+    if (edge.m_ti.Count() != 2 || !reference.IsValid() || !axis.Unitize())
+	return 0;
+
+    *result = {};
+    size_t remaining = BREP_SEAM_CORRESPONDENCE_CELL_BUDGET;
+    bool exhausted = false;
+    result->source_increasing = brep_source_projection_increasing(edge, axis);
+    result->edge_projected = brep_certify_projected_edge(bs, *record,
+	axis, remaining, result->edge_cells, exhausted);
+    result->spans = record->span_count;
+    for (size_t i = 0; i < record->span_count; ++i) {
+	const size_t index = record->span_begin + i;
+	const ON_BezierCurve &curve = bs->edge_spans[index].curve;
+	if (brep_projected_curve_control_monotone(curve, axis))
+	    result->monotone_spans++;
+	if (!i)
+	    continue;
+	// Euclidean endpoint gaps describe conversion roundoff. The
+	// actual proof above compares exact rational projections.
+	const ON_3dPoint end = bs->edge_spans[index - 1].curve.PointAt(1.0);
+	const double gap = end.DistanceTo(curve.PointAt(0.0));
+	if (!std::isfinite(gap))
+	    return 0;
+	if (gap > 0.0)
+	    result->unequal_joins++;
+	result->maximum_join_gap = std::max(result->maximum_join_gap, gap);
+    }
+    bool trims[2] = {};
+    size_t visited = 0;
+    size_t depth = 0;
+    brep_certify_projected_trims(bs, edge, axis, reference, remaining,
+	visited, depth, exhausted, trims);
+    result->trim_projected[0] = trims[0];
+    result->trim_projected[1] = trims[1];
+    result->exhausted = exhausted;
+    return 1;
 }
 
 
@@ -19290,6 +19391,96 @@ brep_observe_edges(struct rt_brep_shot_trace *trace,
 	    brep_classify_edge_sector(observation, bs, record, ray);
 	}
     }
+}
+
+
+// Audit the infinite line in both directions. Positive weights bound
+// the prepared curve by its control box. Round out the Euclidean control
+// conversion, tolerance padding and slab operations separately. An
+// unavailable bound or quotient cannot exclude an edge.
+static bool
+brep_edge_box_candidate(const ON_Ray &ray, const ON_BoundingBox &box,
+    double tolerance)
+{
+    if (!box.IsValid() || !ON_IsValid(tolerance) || tolerance < 0.0)
+	return true;
+    brep_interval line = {-DBL_MAX, DBL_MAX};
+    for (int axis = 0; axis < 3; ++axis) {
+	const double origin = ray.m_origin[axis];
+	const double direction = ray.m_dir[axis];
+	const auto slab = brep_interval_add(
+	    brep_interval_expanded(box.m_min[axis], box.m_max[axis]),
+	    {-tolerance, tolerance});
+	if (std::fpclassify(direction) == FP_ZERO) {
+	    if (origin < slab.minimum || origin > slab.maximum)
+		return false;
+	    continue;
+	}
+	brep_interval t;
+	if (!brep_interval_divide_nonzero(brep_interval_add(slab, {-origin, -origin}),
+		{direction, direction}, t))
+	    return true;
+	line.minimum = std::max(line.minimum, t.minimum);
+	line.maximum = std::min(line.maximum, t.maximum);
+	if (line.minimum > line.maximum)
+	    return false;
+    }
+    return true;
+}
+
+
+extern "C" int
+_rt_brep_edge_filter_test(const struct soltab *stp, const fastf_t origin[3],
+    const fastf_t direction[3], struct rt_brep_edge_filter_result *result)
+{
+    if (!stp || !stp->st_specific || !origin || !direction || !result ||
+	    VINVALID(origin) || VINVALID(direction) || !(MAGSQ(direction) > DBL_MIN))
+	return 0;
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
+    *result = {};
+    for (const auto &record : bs->edge_records) {
+	result->records++;
+	if (!record.supported) {
+	    result->unsupported++;
+	    result->record_boxes++;
+	    result->span_boxes++;
+	    result->keep_unproved++;
+	    continue;
+	}
+	// Include the observer's near-edge roundoff even on exact seams.
+	const double tolerance = brep_interval_step(record.tolerance +
+	    std::max(ON_ZERO_TOLERANCE, 128.0 * DBL_EPSILON *
+		std::max(1.0, record.tolerance)), true);
+	const bool candidate = brep_edge_box_candidate(ray, record.bbox, tolerance);
+	bool retained = false;
+	bool near_edge = false;
+	bool lost = false;
+	bool evaluated = false;
+	for (size_t i = 0; i < record.span_count; ++i) {
+	    const auto &span = bs->edge_spans[record.span_begin + i];
+	    const bool keep = candidate && brep_edge_box_candidate(ray, span.bbox, tolerance);
+	    retained = retained || keep;
+	    // Always run the existing distance search, even for excluded
+	    // spans. This comparison measures losses, never certifies misses.
+	    double parameter, distance, ray_dist;
+	    if (!brep_line_curve_distance(span.curve, ray, parameter, distance, ray_dist))
+		continue;
+	    evaluated = true;
+	    if (distance <= tolerance) {
+		near_edge = true;
+		lost = lost || !keep;
+	    }
+	}
+	result->record_boxes += candidate;
+	result->span_boxes += retained;
+	result->keep_unproved += retained || !record.discrepancy_authorized ||
+	    !record.correspondence_supported || !evaluated;
+	result->evaluation_failures += !evaluated;
+	result->measured_near += near_edge;
+	result->lost_near += lost;
+    }
+    return 1;
 }
 
 

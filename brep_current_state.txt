@@ -11,6 +11,70 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 DIAGNOSTIC EDGE CLASSIFICATION AND FILTERING
+
+Run bench/brep_replay.py with rt_brep_ray, the converted GTA02
+database and bench/brep_gta02_microphone.csv. Add --edge-study
+and --depth 2 or --depth 3. Use LIBRT_CACHE=0 and
+LIBRT_BREP_SOLVER=robust. This mode needs one eagerly prepared
+solid per component. The reported intervals are the original
+trace results. The study never replaces them.
+
+The classifier sorts untrimmed local roots by distance, then
+looks for a single pair of consecutive entries or exits. Match
+the two faces through a unique manifold edge. Require planar
+faces, a straight edge, correspondence and discrepancy proofs,
+an interior edge observation with an unambiguous material sector,
+complete regular events and no competing root in the interval.
+An exit belongs to the earlier crossing if the closest offset is
+outside and the later crossing if inside. Reverse this choice for
+entries. This is a diagnostic for the planar fixtures only.
+
+The directed box and L tests recover the analytic owner on all
+eight overlap shots, including the four shortened L fallbacks.
+The controls yield no owner. Removing correspondence, making the
+offset ambiguous or extending the remote root interval into the
+pair defeats classification. Keep the ordinary fallback discrepancy
+counter until production handles the reentrant case.
+
+At each depth the 98 directed microphone shots matched the recorded
+intervals. The 96 adjacent pairs lacked edge authority. The two
+directions of microphone-15 had no common edge. All study fields
+agreed across directions and depths. For each ray, compare the
+unfiltered edge distance search with outward-rounded line slabs
+around the positive-weight control boxes padded by edge tolerance.
+
+    records retained per shot             min    median    max
+    original edge population             2080     2080    2080
+    whole edge boxes                         1        7      15
+    individual span boxes                    1        2       4
+    also keep every unproved edge         2077     2077    2077
+
+The span filter retained 206 records across 98 rays and lost
+none of the 106 measured near-edge observations. There were no
+unsupported edges or failed evaluations. Positive weights bound
+the prepared edge curve. Those boxes alone do not enclose an
+unverified trim lift. The keep_unproved column counts this
+distinction. The production capacity remains 64.
+
+For the 70 shots involving edge 879 the preparation screen passed.
+The solid-wide 4096-cell projection budget was already exhausted.
+With a fresh budget the edge projection failed after three spans.
+All 58 individual cubic spans passed the control monotonicity
+predicate. At the first failed join, between zero-based spans 1
+and 2, the Euclidean endpoints differed by 4.44e-16 mm and their
+projected difference was about 4.09e-19 mm. The exact join test
+requires zero. 40 of 57 joins had distinct Euclidean endpoints,
+with a maximum gap of 7.12e-15 mm.
+
+The two lifted trim projection tests both passed independently of
+the failed edge. The original NURBS also passed the strict adjacent
+control projection and knot continuity screen. These observations
+identify a conversion issue and a separate budget limit. They do
+not establish discrepancy bounds or authorize a curved seam. In
+the CSV, tested indicates a fresh projection trial was available.
+Check fresh_exhausted before interpreting a failed projection.
+
 2026-12-28 SHARED-EDGE OWNERSHIP
 
 Run rt_brep_ray --surface-tree-depth=2 --directed-only with the

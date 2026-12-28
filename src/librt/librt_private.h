@@ -2143,6 +2143,37 @@ RT_EXPORT extern size_t _rt_brep_cleanup_reason_test(
     fastf_t *retained_distances, size_t retained_capacity,
     size_t *action_counts, size_t action_capacity);
 
+/* Diagnostic comparisons only. Neither result authorizes a hit. */
+struct rt_brep_edge_filter_result {
+    size_t records;
+    size_t unsupported;
+    size_t record_boxes;
+    size_t span_boxes;
+    size_t keep_unproved;
+    size_t measured_near;
+    size_t evaluation_failures;
+    size_t lost_near;
+};
+
+struct rt_brep_edge_projection_result {
+    size_t spans;
+    size_t monotone_spans;
+    size_t unequal_joins;
+    fastf_t maximum_join_gap;
+    size_t edge_cells;
+    int source_increasing;
+    int edge_projected;
+    int trim_projected[2];
+    int exhausted;
+};
+
+RT_EXPORT extern int _rt_brep_edge_filter_test(
+    const struct soltab *stp, const fastf_t origin[3], const fastf_t direction[3],
+    struct rt_brep_edge_filter_result *result);
+RT_EXPORT extern int _rt_brep_edge_projection_test(
+    const struct soltab *stp, int edge_index,
+    struct rt_brep_edge_projection_result *result);
+
 RT_EXPORT extern int _rt_brep_shot_trace(
     struct soltab *stp, struct xray *rp, struct application *ap,
     struct seg *seghead, struct rt_brep_shot_trace *trace);

@@ -43,6 +43,7 @@
 #include "../librt_private.h"
 #include "brep_nurbs_fixture.h"
 #include "brep_planes.h"
+#include "../primitives/brep/brep_local.h"
 
 
 struct ray_result {
@@ -19921,6 +19922,151 @@ set_corner_reach(ON_Brep &brep, const ON_3dPoint &corner, double reach)
 }
 
 
+struct edge_ownership_study {
+    const brep_edge_record *edge = nullptr;
+    const rt_brep_trace_local_root *owner = nullptr;
+};
+
+
+// Find the unique repeated crossing in ray order, without consulting
+// fast cleanup, its adjacent-face hints, or the expected partition.
+static const char *
+study_edge_ownership(const brep_specific &bs, const rt_brep_shot_trace &trace,
+    double tol, edge_ownership_study &study)
+{
+    study = {};
+    std::vector<const rt_brep_trace_local_root *> roots;
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	if (root.trim_status == 1)
+	    continue;
+	if (!std::isfinite(root.dist) || !std::isfinite(root.normal_dot) ||
+		ZERO(root.normal_dot))
+	    return "invalid-root";
+	roots.push_back(&root);
+    }
+    std::sort(roots.begin(), roots.end(), [](const auto *a, const auto *b) {
+	return a->dist < b->dist;
+    });
+    size_t pair = 0;
+    for (size_t i = 1; i < roots.size(); ++i) {
+	if (roots[i]->direction != roots[i - 1]->direction)
+	    continue;
+	if (pair)
+	    return "multiple-pairs";
+	pair = i;
+    }
+    if (!pair)
+	return "no-pair";
+    const auto &first = *roots[pair - 1];
+    const auto &last = *roots[pair];
+    if (first.face_index == last.face_index)
+	return "same-face";
+    for (const auto &edge : bs.edge_records) {
+	if (!((edge.face_index[0] == first.face_index && edge.face_index[1] == last.face_index) ||
+		(edge.face_index[1] == first.face_index && edge.face_index[0] == last.face_index)))
+	    continue;
+	if (study.edge) {
+	    study.edge = nullptr;
+	    return "multiple-edges";
+	}
+	study.edge = &edge;
+    }
+    if (!study.edge)
+	return "nonadjacent";
+    const auto &edge = *study.edge;
+    if (!edge.supported || !edge.correspondence_supported ||
+	    !edge.discrepancy_authorized || !edge.frame_interval_supported)
+	return "unproved-edge";
+    if (trace.edge_overflow || trace.edge_evaluation_failures ||
+	    trace.stored_edges != bs.edge_records.size())
+	return "edge-workspace";
+    const auto *obs = brep_trace_edge(trace, edge.edge_index);
+    const ON_Brep &brep = *bs.brep;
+    const ON_BrepEdge &common = brep.m_E[edge.edge_index];
+    if (!obs || !obs->within_edge_tolerance || trace.edges_within_tolerance != 1 ||
+	    !obs->correspondence_supported || !obs->discrepancy_authorized ||
+	    !common.Domain().Includes(obs->edge_parameter, true) ||
+	    !obs->sector_valid || !obs->line_state_valid || !obs->frame_interval_supported ||
+	    obs->line_transition_direction != first.direction || !obs->closest_state ||
+	    obs->ray_dist <= first.dist || obs->ray_dist >= last.dist ||
+	    last.dist - first.dist <= tol)
+	return "ambiguous-sector";
+    if (!common.IsLinear(ON_ZERO_TOLERANCE) ||
+	    !brep.m_F[first.face_index].IsPlanar(nullptr, ON_ZERO_TOLERANCE) ||
+	    !brep.m_F[last.face_index].IsPlanar(nullptr, ON_ZERO_TOLERANCE))
+	return "curved";
+    if (trace.surface_workspace_exhausted || trace.surface_box_overflow ||
+	    trace.local_root_overflow || trace.local_trim_failures ||
+	    trace.physical_event_overflow || trace.unsupported_surface_faces ||
+	    trace.surface_isolated_boxes != trace.surface_krawczyk_boxes ||
+	    trace.stored_physical_events != roots.size() || roots.size() % 2 != 1 ||
+	    roots.front()->normal_dot >= 0.0 || roots.back()->normal_dot <= 0.0)
+	return "incomplete";
+    for (const auto *root : roots) {
+	// A matching count can still hide a missing root and a duplicate.
+	const size_t index = static_cast<size_t>(root - trace.local_roots);
+	const auto *events = trace.physical_events;
+	if (std::count_if(events, events + trace.stored_physical_events,
+		[index](const rt_brep_trace_physical_event &event) {
+		    return event.source_kind == RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT &&
+			event.source_root == index && event.source_box_count == 1 &&
+			event.certificate == RT_BREP_TRACE_EVENT_REGULAR_INTERIOR;
+		}) != 1)
+	    return "incomplete";
+	if (root == &first || root == &last)
+	    continue;
+	if (root->face_index == first.face_index || root->face_index == last.face_index ||
+		!(root->t_max < first.dist - tol || root->t_min > last.dist + tol))
+	    return "competing-root";
+    }
+    // For a planar wedge the offset between the two support crossings
+    // lies inside the reentrant sector and outside the convex one.
+    // Reversal interchanges the first and last observed crossing.
+    const bool leaving = first.normal_dot > 0.0;
+    const bool use_first = (obs->closest_state < 0) == leaving;
+    study.owner = use_first ? &first : &last;
+    return "planar";
+}
+
+
+// Remove one prerequisite at a time from an otherwise successful trace.
+static bool
+check_edge_study_rejections(const brep_specific &bs, const rt_brep_shot_trace &trace,
+    const brep_edge_record &edge, double tol)
+{
+    auto copy = std::make_unique<rt_brep_shot_trace>(trace);
+    const auto rejects = [&]() {
+	edge_ownership_study study;
+	study_edge_ownership(bs, *copy, tol, study);
+	return !study.owner;
+    };
+    const auto *obs = brep_trace_edge(trace, edge.edge_index);
+    if (!obs)
+	return false;
+    auto &altered = copy->edges[obs - trace.edges];
+    altered.correspondence_supported = 0;
+    if (!rejects())
+	return false;
+    altered = *obs;
+    altered.closest_state = 0;
+    if (!rejects())
+	return false;
+    altered = *obs;
+    for (size_t i = 0; i < copy->stored_local_roots; ++i) {
+	auto &root = copy->local_roots[i];
+	if (root.trim_status == 1 || root.face_index == edge.face_index[0] ||
+		root.face_index == edge.face_index[1])
+	    continue;
+	// The remote crossing's uncertainty now reaches into the pair.
+	root.t_min = std::min(root.t_min, obs->ray_dist);
+	root.t_max = std::max(root.t_max, obs->ray_dist);
+	return rejects();
+    }
+    return false;
+}
+
+
 // Both sectors are inside before the edge and outside after it.
 // Only the closest point of the offset ray is on different sides.
 // Verify both incident faces independently of fast hit cleanup.
@@ -19974,6 +20120,14 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 		std::printf("FAIL: shared edge construction concave=%d bow=%g\n", concave, bow);
 		return 1;
 	    }
+	    rt_brep_edge_projection_result projection = {};
+	    if (!_rt_brep_edge_projection_test(stp, edge, &projection) ||
+		    !projection.source_increasing || !projection.edge_projected ||
+		    !projection.trim_projected[0] || !projection.trim_projected[1] ||
+		    projection.exhausted) {
+		std::printf("FAIL: corner projection concave=%d bow=%g\n", concave, bow);
+		++failures;
+	    }
 	    // Measure intervals in y relative to the corner. Both shapes
 	    // start at y=-2. On x=offset+slope*y the planes cross at
 	    // y=-offset/slope and y=0. Reversing the shot swaps endpoints.
@@ -20001,6 +20155,21 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 		    if (crossing && !ZERO(bow))
 			valid = valid && corner_crossing_observed(*trace, edge,
 			    concave, bow > 0.0, sign);
+		    const auto &bs = *static_cast<const brep_specific *>(stp->st_specific);
+		    rt_brep_edge_filter_result filter = {};
+		    valid = valid && _rt_brep_edge_filter_test(stp, ray.origin, ray.direction, &filter) &&
+			!filter.lost_near && !filter.evaluation_failures &&
+			filter.span_boxes <= filter.record_boxes && filter.record_boxes < filter.records;
+		    edge_ownership_study study;
+		    const char *classification = study_edge_ownership(bs, *trace, tol, study);
+		    if (crossing && bow > 0.0) {
+			valid = valid && study.owner && study.edge->edge_index == edge &&
+			    NEAR_EQUAL(sign * (study.owner->dist - start),
+				scale * expected.front().second, tol) &&
+			    check_edge_study_rejections(bs, *trace, *study.edge, tol);
+		    } else {
+			valid = valid && !study.owner;
+		    }
 		    for (size_t i = 0; valid && i < expected.size(); ++i) {
 			valid = NEAR_EQUAL(actual[i].first, scale * expected[i].first, tol);
 			if (NEAR_EQUAL(actual[i].second, scale * expected[i].second, tol))
@@ -20019,9 +20188,9 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 		    }
 		    if (!valid) {
 			std::printf("FAIL: shared edge concave=%d bow=%g offset=%g slope=%g "
-			    "sign=%d intervals=%zu/%zu fallback=%d\n", concave, bow,
+			    "sign=%d intervals=%zu/%zu fallback=%d study=%s\n", concave, bow,
 			    dx, x_slope, sign, actual.size(), expected.size(),
-			    trace->prepared_production_fallback);
+			    trace->prepared_production_fallback, classification);
 			++failures;
 		    }
 		}
@@ -24360,6 +24529,16 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 }
 
 
+static void
+report_shot_intervals(const shot_intervals &intervals)
+{
+    std::cout << ' ' << intervals.size();
+    for (const auto &interval : intervals)
+	std::cout << ' ' << interval.first << ' ' << interval.second;
+    std::cout << '\n';
+}
+
+
 static bool
 replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ray,
     rt_brep_shot_trace &trace, moving_plane_audit &audit, size_t shot, bool study)
@@ -24409,11 +24588,49 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
 	    << ' ' << trace.prepared_production_fallback;
 	if (study)
 	    std::cout << ' ' << trace.guided_contractions;
-	std::cout << ' ' << intervals.size();
-	for (const auto &interval : intervals)
-	    std::cout << ' ' << interval.first << ' ' << interval.second;
-	std::cout << '\n';
+	report_shot_intervals(intervals);
     }
+    return std::cout.good();
+}
+
+
+static bool
+replay_edge_study(struct soltab *solid, prepared_model &model,
+    const sampled_ray &ray, rt_brep_shot_trace &trace)
+{
+    const auto *bs = static_cast<const brep_specific *>(solid->st_specific);
+    rt_brep_edge_filter_result filter = {};
+    if (!bs || !bs->brep || bs->edge_records.empty() ||
+	    !_rt_brep_edge_filter_test(solid, ray.origin, ray.direction, &filter))
+	return false;
+    shot_intervals intervals;
+    if (shoot_brep_trace(solid, model.rtip, &model.resp, ray, trace, nullptr, &intervals) < 0)
+	return false;
+    edge_ownership_study study;
+    const char *status = study_edge_ownership(*bs, trace, model.rtip->rti_tol.dist, study);
+    const auto *edge = study.edge;
+    rt_brep_edge_projection_result projection = {};
+    const bool tested = edge && edge->supported &&
+	_rt_brep_edge_projection_test(solid, edge->edge_index, &projection);
+    std::cout << status << ' ' << (edge ? edge->edge_index : -1)
+	<< ' ' << (study.owner ? study.owner->face_index : -1)
+	<< ' ' << trace.prepared_production_fallback
+	<< ' ' << filter.records << ' ' << filter.unsupported
+	<< ' ' << filter.record_boxes << ' ' << filter.span_boxes
+	<< ' ' << filter.keep_unproved << ' ' << filter.measured_near
+	<< ' ' << filter.evaluation_failures << ' ' << filter.lost_near
+	<< ' ' << (edge && edge->correspondence_screened)
+	<< ' ' << (edge && edge->correspondence_supported)
+	<< ' ' << (edge && edge->discrepancy_authorized)
+	<< ' ' << (edge ? edge->correspondence_cells : 0)
+	<< ' ' << (edge && edge->correspondence_exhausted) << ' ' << tested
+	<< ' ' << projection.spans << ' ' << projection.monotone_spans
+	<< ' ' << projection.unequal_joins << ' ' << projection.maximum_join_gap
+	<< ' ' << projection.edge_cells << ' ' << projection.source_increasing
+	<< ' ' << projection.edge_projected
+	<< ' ' << projection.trim_projected[0] << ' ' << projection.trim_projected[1]
+	<< ' ' << projection.exhausted;
+    report_shot_intervals(intervals);
     return std::cout.good();
 }
 
@@ -24428,6 +24645,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     const bool study = BU_STR_EQUAL(mode, "--midpoint-study");
     const bool hybrid = study || BU_STR_EQUAL(mode, "--hybrid");
     const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
+    const bool edge_study = BU_STR_EQUAL(mode, "--edge-study");
     size_t shot = 0;
     prepared_model model;
     struct bn_tol tol = BN_TOL_INIT_TOL;
@@ -24453,11 +24671,11 @@ replay_partitions(const char *database, const char *region, const char *distance
     moving_plane_audit audit;
     struct soltab *solid = nullptr;
     std::unique_ptr<rt_brep_shot_trace> trace;
-    if (audit_planes || hybrid) {
+    if (audit_planes || hybrid || edge_study) {
 	const auto solids = prepared_model_brep_solids(model);
 	if (solids.size() != 1 || model.rtip->stats.nsolids != 1) {
 	    free_prepared_model(model);
-	    bu_log("Moving-plane replay requires one B-Rep solid\n");
+	    bu_log("Diagnostic replay requires one B-Rep solid\n");
 	    return 1;
 	}
 	solid = solids.front();
@@ -24477,6 +24695,12 @@ replay_partitions(const char *database, const char *region, const char *distance
 	VUNITIZE(ray.direction);
 	if (hybrid) {
 	    valid = replay_hybrid(solid, model, ray, *trace, audit, shot++, study);
+	    if (!valid)
+		break;
+	    continue;
+	}
+	if (edge_study) {
+	    valid = replay_edge_study(solid, model, ray, *trace);
 	    if (!valid)
 		break;
 	    continue;
@@ -24525,6 +24749,7 @@ main(int argc, char **argv)
 	    brep_test_surface_tree_depth = (int)depth;
 	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--hybrid") ||
+		    BU_STR_EQUAL(argv[arg_index], "--edge-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--midpoint-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
 		(arg_index + 3 == argc || arg_index + 4 == argc)) {
