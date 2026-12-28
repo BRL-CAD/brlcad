@@ -120,7 +120,12 @@ main(int UNUSED(argc), char *argv[])
 	    {"a0 \\ a1", {"a0", " a1", NULL}},
 	    {"a0 a1\\", {"a0", "a1", NULL}},
 	    {"a0 caf\xc3\xa9", {"a0", "caf\xc3\xa9", NULL}},
-	    {"a0 \"\\\"a1\\\"\"", {"a0", "\"a1\"", NULL}}
+	    {"a0 \"\\\"a1\\\"\"", {"a0", "\"a1\"", NULL}},
+	    /* a closing quote ends the word without consuming what follows */
+	    {"\"a0\"a1 a2", {"a0", "a1", "a2", NULL}},
+	    {"a0 \"a 1\"/a2", {"a0", "a 1", "/a2", NULL}},
+	    {"\"a0\"\"a1\" a2", {"a0", "a1", "a2", NULL}},
+	    {"\"a0\"\\ a1", {"a0", " a1", NULL}}
 	};
 	for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 	    size_t expected = 0;
