@@ -5760,8 +5760,7 @@ extend_tangent_prism(ON_Brep &extended, const ON_Brep &prism,
 	    continue;
 	// Double the span about its midpoint to separate the caps
 	// without introducing a distance tied to model units.
-	ON_Xform stretch;
-	stretch.Identity();
+	ON_Xform stretch = ON_Xform::IdentityTransformation;
 	stretch[axis][axis] = 2.0;
 	stretch[axis][3] = -bounds.Center()[axis];
 	extended = prism;

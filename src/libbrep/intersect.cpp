@@ -13578,8 +13578,8 @@ struct MeridianWall {
 	}
 	end = rails[0].center.DistanceTo(center) <= tol ? 0 : 1;
 	rim = rails[end];
-	const Rail &far = rails[1 - end];
-	axis = far.center - rim.center;
+	const Rail &opposite_rail = rails[1 - end];
+	axis = opposite_rail.center - rim.center;
 	const auto loss = [tol](const ON_3dVector &a, const ON_3dVector &b, double &value) {
 	    if (std::min(a.Length(), b.Length()) <= tol || a * b <= 0.0)
 		return false;
@@ -13587,7 +13587,7 @@ struct MeridianWall {
 	    return ((1.0 - value) * a - b).Length() <= tol;
 	};
 	return rim.center.DistanceTo(center) <= tol &&
-	    loss(rim.a, far.a, loss_a) && loss(rim.b, far.b, loss_b);
+	    loss(rim.a, opposite_rail.a, loss_a) && loss(rim.b, opposite_rail.b, loss_b);
     }
 
     // Both rational quadrants must use the same parameter. Verify
@@ -15659,12 +15659,12 @@ taper_torus(const ON_Surface &a, const ON_Surface &b,
     }) : 0.0;
     const SectionFit fit(a, b, tolerance);
     ON_ClassArray<ON_SSX_EVENT> pending;
-    for (bool far : {false, true}) {
-	if (!far && !partial && left < 0.0)
+    for (bool upper_bracket : {false, true}) {
+	if (!upper_bracket && !partial && left < 0.0)
 	    continue;
-	const ON_Interval bracket = far ? ON_Interval(split, limit) : ON_Interval(0.0, split);
-	const double lo = !far && partial && left < 0.0 ? angle : 0.0;
-	const double hi = !far && partial && left > 0.0 ? angle : ON_PI;
+	const ON_Interval bracket = upper_bracket ? ON_Interval(split, limit) : ON_Interval(0.0, split);
+	const double lo = !upper_bracket && partial && left < 0.0 ? angle : 0.0;
+	const double hi = !upper_bracket && partial && left > 0.0 ? angle : ON_PI;
 	// Opposite seams split the section at pi. If both surfaces
 	// start together, keep a continuous arc across that meridian.
 	const bool joined = p.a > 0.0 && EQUAL(hi, ON_PI);
@@ -15674,7 +15674,7 @@ taper_torus(const ON_Surface &a, const ON_Surface &b,
 	    const auto sample = [&](double t) -> Sample {
 		const double c = std::cos(t), s = std::sin(t);
 		const double f = section_transition(bracket, [&](double v) {
-		    return far ? residual(c, s, v) < 0.0 : residual(c, s, v) > 0.0;
+		    return upper_bracket ? residual(c, s, v) < 0.0 : residual(c, s, v) > 0.0;
 		});
 		const ON_3dPoint base = start.position(t);
 		const ON_3dPoint point = base + f * (end.position(t) - base);

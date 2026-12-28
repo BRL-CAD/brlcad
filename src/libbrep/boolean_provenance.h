@@ -20,6 +20,12 @@
 // an address table would silently lose the association on Duplicate().
 // OpenNURBS copies this data but never archives it.  Strip it before
 // handing a curve to the output B-Rep.
+#ifdef _MSC_VER
+// This internal class shares transient boundary data with libbrep tests.
+// The shared_ptr specialization has no DLL export of its own.
+#  pragma warning(push)
+#  pragma warning(disable: 4251)
+#endif
 class BREP_EXPORT BooleanSectionData : public ON_UserData {
     ON_OBJECT_DECLARE(BooleanSectionData);
 public:
@@ -118,6 +124,9 @@ public:
 	}
     }
 };
+#ifdef _MSC_VER
+#  pragma warning(pop)
+#endif
 
 
 #endif

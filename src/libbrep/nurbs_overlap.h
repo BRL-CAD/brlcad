@@ -468,9 +468,9 @@ reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	    // point beyond it satisfies 2 w1 excess >= s w2 span,
 	    // where s = t/(1-t). Bound the signed distance numerator
 	    // for every such s and every interpolation of the rails.
-	    const int far = 2 - end;
+	    const int opposite_end = 2 - end;
 	    const double w0 = wall.Weight(end, 0), w1 = wall.Weight(1, 0);
-	    const double w2 = wall.Weight(far, 0);
+	    const double w2 = wall.Weight(opposite_end, 0);
 	    const double limit = 2.0 * w1 * excess / (w2 * span);
 	    if (!std::isfinite(limit))
 		return false;
@@ -481,7 +481,7 @@ reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 		};
 		const double lower = w0 * clearance(end) +
 		    2.0 * w1 * limit * std::min(0.0, clearance(1)) +
-		    w2 * limit * limit * std::min(0.0, clearance(far));
+		    w2 * limit * limit * std::min(0.0, clearance(opposite_end));
 		if (!(lower > 0.0))
 		    return false;
 	    }

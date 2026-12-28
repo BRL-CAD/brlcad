@@ -2505,8 +2505,8 @@ struct brep_correspondence_samples {
     bool closest(const ON_3dPoint &point, const ON_Interval &domain,
 	double &best, double &t) const
     {
-	constexpr double guard = 1.0 + 32.0 * DBL_EPSILON;
 	const auto bound = [](double distance) {
+	    constexpr double guard = 1.0 + 32.0 * DBL_EPSILON;
 	    return distance < std::sqrt(DBL_MAX / guard) ? distance * distance * guard : DBL_MAX;
 	};
 	double limit = bound(best);

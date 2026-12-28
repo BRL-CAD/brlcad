@@ -8044,13 +8044,13 @@ get_subcurves_inside_faces(
 	    if (merged_common_intervals.size() < 2)
 		return false;
 	    const double radius = boolean_model_repair_tolerance(subcurve_3d->BoundingBox());
-	    const auto near = [&](double a, double b) {
+	    const auto adjacent_limits = [&](double a, double b) {
 		return event->m_curve3d->PointAt(a).DistanceTo(event->m_curve3d->PointAt(b)) <= radius;
 	    };
 	    return (interval_index > 0 &&
-		near(merged_common_intervals[interval_index - 1].Max(), common_interval.Min())) ||
+		adjacent_limits(merged_common_intervals[interval_index - 1].Max(), common_interval.Min())) ||
 		(interval_index + 1 < merged_common_intervals.size() &&
-		near(common_interval.Max(), merged_common_intervals[interval_index + 1].Min()));
+		adjacent_limits(common_interval.Max(), merged_common_intervals[interval_index + 1].Min()));
 	};
 	// Snapping a clipped section to a second nearby trim can erase the
 	// strip at the end of a ruled surface.  On refinement keep the paired
@@ -8541,14 +8541,14 @@ boolean_clipped_rim_hits(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &
 	arm.m_boundary_parameter = u;
 	arm.m_curve_parameter = t;
 	arm.m_point = side->PointAt(u);
-	const auto near = [&](const ON_3dPoint &uv) {
+	const auto near_cut = [&](const ON_3dPoint &uv) {
 	    const auto end = boolean_surface_point_at(&surface, uv);
 	    return end.IsValid() && point.DistanceTo(end) <= BOOLEAN_REFINED_TRIM_TOL;
 	};
 	if (!boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff))
 	    return 0;
-	const bool at_start = near(cut.PointAtStart());
-	const bool at_end = near(cut.PointAtEnd());
+	const bool at_start = near_cut(cut.PointAtStart());
+	const bool at_end = near_cut(cut.PointAtEnd());
 	if (at_start == at_end || (count && at_start == first_at_start))
 	    return 0;
 	first_at_start = at_start;
@@ -53352,12 +53352,12 @@ struct BooleanStripEnd {
 
     int Orientation(const BooleanStripEnd &other) const
     {
-	const auto near = [](const ON_3dPoint &p, const ON_3dPoint &q) {
+	const auto near_point = [](const ON_3dPoint &p, const ON_3dPoint &q) {
 	    return p.DistanceTo(q) <= BOOLEAN_REFINED_TRIM_TOL;
 	};
-	if (near(a, other.a) && near(b, other.b))
+	if (near_point(a, other.a) && near_point(b, other.b))
 	    return 1;
-	if (near(a, other.b) && near(b, other.a))
+	if (near_point(a, other.b) && near_point(b, other.a))
 	    return -1;
 	return 0;
     }
@@ -56562,9 +56562,8 @@ static int
 evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
     const ON_Brep &second, op_type operation, double scale = BOOLEAN_PROJECTION_REFINEMENT)
 {
-    ON_Xform enlarge, restore;
-    enlarge.Scale(ON_3dPoint::Origin, scale);
-    restore.Scale(ON_3dPoint::Origin, 1.0 / scale);
+    const auto enlarge = ON_Xform::ScaleTransformation(ON_3dPoint::Origin, scale);
+    const auto restore = ON_Xform::ScaleTransformation(ON_3dPoint::Origin, 1.0 / scale);
     ON_Brep left(first), right(second);
     if (!left.Transform(enlarge) || !right.Transform(enlarge) ||
 	    !left.IsValid() || !right.IsValid())
@@ -57486,7 +57485,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		error > BOOLEAN_REFINED_SSI_TOL && !boolean_polygonal_boundary(*brep1) &&
 		!boolean_polygonal_boundary(*brep2);
 	    if (error > limit || projected || distinct || split || folded || lost_tip || rejoin) {
-		enum class Trial { SECTION, ARCS, RIMS, PLANES, PARTITIONS, SPLIT };
+		enum class Trial { SECTION, ARCS, RIMS, PROJECTED_PLANES, PARTITIONS, SPLIT };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
 		    brep_boolean_failure_info diagnostic;
@@ -57498,7 +57497,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    try {
 			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation,
 			    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr,
-			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr,
+			    trial == Trial::PROJECTED_PLANES ? &evidence.projected_planes : nullptr,
 			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL,
 			    trial == Trial::PARTITIONS ? &evidence.merges.distinct_planes : nullptr);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
@@ -57517,7 +57516,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 				return BREP_BOOLEAN_FAILURE_REASON_NONE;
 			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    const bool tied = gap >= error && gap <= error + roundoff;
-			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
+			    const bool prefer_planes = tied && trial == Trial::PROJECTED_PLANES && gap <= limit;
 			    // A split adds a joint between the original supports.
 			    // Allow one refined section tolerance there, but never
 			    // accept a gap outside the ordinary intersection band.
@@ -57566,7 +57565,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// Prefer the actual crossing at equal accuracy. Keep every
 		// unrelated pair at its usual intersection tolerance.
 		if (projected)
-		    refine(INTERSECTION_TOL, Trial::PLANES);
+		    refine(INTERSECTION_TOL, Trial::PROJECTED_PLANES);
 		if (distinct && error > BOOLEAN_REFINED_SSI_TOL)
 		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::PARTITIONS);
 		// Resolve the short return through assembly. Tightening just

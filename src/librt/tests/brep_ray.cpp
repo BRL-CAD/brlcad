@@ -16355,7 +16355,7 @@ cobb_curve_edge_trim(ON_Brep *brep, int edge_index, int face_index,
 	return false;
     }
     if (inward * (face_center - midpoint) < 0.0)
-	inward.Reverse();
+	inward = -inward;
 
     ON_3dPoint surface_point;
     ON_3dVector surface_u;

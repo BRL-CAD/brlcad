@@ -952,8 +952,8 @@ public:
 
 	bool outside(const ON_Interval &u, const ON_Interval &v, size_t &remaining) const
 	{
-	    bool inside;
-	    return classify_rectangle(u, v, remaining, inside) && !inside;
+	    bool rectangle_inside;
+	    return classify_rectangle(u, v, remaining, rectangle_inside) && !rectangle_inside;
 	}
     };
 
