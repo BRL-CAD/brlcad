@@ -1183,6 +1183,7 @@ struct rt_brep_shot_trace {
     size_t guided_attempts;
     size_t guided_inclusions;
     size_t guided_contractions;
+    size_t guided_range_skips;
     size_t intersected_leaves;
     size_t fixed_leaf_count;
     size_t fixed_leaf_stored;

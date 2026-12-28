@@ -15707,10 +15707,12 @@ brep_trace_record_uncertified_reason(struct rt_brep_shot_trace *trace,
 }
 
 
+enum class brep_guided_range { unavailable, wide, contracted };
+
 // Strict inclusion proves uniqueness on the entire box. Its interval
 // image encloses that root, so a sufficiently narrow image needs no
 // additional split. Map both parameters with outward rounding.
-static bool
+static brep_guided_range
 brep_guided_enclosure(const brep_surface_coefficients &coefficients,
     const brep_interval image[2], double target_t_width,
     brep_subdivision_box &box, double &minimum_t, double &maximum_t)
@@ -15723,15 +15725,19 @@ brep_guided_enclosure(const brep_surface_coefficients &coefficients,
 	    brep_interval_multiply(brep_interval_expanded(width, width), image[axis]));
 	if (!(mapped.minimum > lower && mapped.maximum < box.maximum[axis] &&
 		mapped.minimum < mapped.maximum))
-	    return false;
+	    return brep_guided_range::unavailable;
 	enclosed.minimum[axis] = mapped.minimum;
 	enclosed.maximum[axis] = mapped.maximum;
     }
-    if (!brep_surface_box_t_range(coefficients, enclosed, minimum_t, maximum_t) ||
-	    maximum_t - minimum_t > target_t_width)
-	return false;
+    double lower_t, upper_t;
+    if (!brep_surface_box_t_range(coefficients, enclosed, lower_t, upper_t))
+	return brep_guided_range::unavailable;
+    if (upper_t - lower_t > target_t_width)
+	return brep_guided_range::wide;
     box = enclosed;
-    return true;
+    minimum_t = lower_t;
+    maximum_t = upper_t;
+    return brep_guided_range::contracted;
 }
 
 
@@ -15918,6 +15924,7 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	// exact_depth advances only on refinement splits. It is a work
 	// predictor, never evidence that either child contains a root.
 	brep_interval image[2];
+	brep_guided_range guided_range = brep_guided_range::unavailable;
 	if (guide && !reuse_corrected &&
 		(guide->strategy == policy::all_boxes || box.exact_depth > 0)) {
 	    double uv[2];
@@ -15931,8 +15938,9 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 			coefficients.order[1], restricted_error, local,
 			&determinant_sign, image)) {
 		    trace->guided_inclusions++;
-		    have_t_range = brep_guided_enclosure(coefficients, image,
+		    guided_range = brep_guided_enclosure(coefficients, image,
 			target_t_width, box, minimum_t, maximum_t);
+		    have_t_range = guided_range == brep_guided_range::contracted;
 		    if (have_t_range)
 			trace->guided_contractions++;
 		    krawczyk_terminated = have_t_range || use_corrector;
@@ -15962,9 +15970,6 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 		    reuse_corrected ? image : nullptr);
 	    }
 	}
-	if (krawczyk_terminated && !have_t_range)
-	    have_t_range = brep_surface_box_t_range(coefficients, box,
-		minimum_t, maximum_t);
 	// Only the ordinary inclusion test above populated the image.
 	// A later exact-expansion certificate cannot use it.
 	const bool have_corrected_image = reuse_corrected && krawczyk_terminated;
@@ -16035,8 +16040,6 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 			    result.certified) {
 			krawczyk_terminated = true;
 			trace->surface_terminal_expansion_krawczyk++;
-			have_t_range = brep_surface_box_t_range(coefficients,
-			    box, minimum_t, maximum_t);
 		    }
 		    trace->surface_terminal_expansion_high_water = std::max(
 			trace->surface_terminal_expansion_high_water,
@@ -16061,15 +16064,27 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	/* A uniqueness proof may succeed well before the ordinary depth limit.
 	 * Keep locally refining a status-2 box whose certified ray interval is
 	 * still too wide to separate model-tolerance-scale neighboring roots. */
-	if (krawczyk_terminated && adaptive && exact_refinement &&
-	    target_t_width > 0.0 && have_t_range &&
-	    maximum_t - minimum_t > target_t_width &&
+	const bool can_refine_width = krawczyk_terminated && adaptive &&
+	    exact_refinement && target_t_width > 0.0 &&
 	    box.exact_depth < BREP_DIRECT_EXACT_REFINEMENT_LEVELS &&
-	    (splittable[0] || splittable[1])) {
-	    if (trace->surface_terminal_expansion_refinements <
-		BREP_DIRECT_EXACT_REFINEMENT_BUDGET) {
+	    (splittable[0] || splittable[1]);
+	const bool have_budget = trace->surface_terminal_expansion_refinements <
+	    BREP_DIRECT_EXACT_REFINEMENT_BUDGET;
+	// A wide image suffices to request subdivision of the original box.
+	// Its bounds cannot stand in for the parent's if we must retain it.
+	const bool split_wide_image = can_refine_width && have_budget &&
+	    guided_range == brep_guided_range::wide;
+	if (split_wide_image)
+	    trace->guided_range_skips++;
+	else if (krawczyk_terminated && !have_t_range)
+	    have_t_range = brep_surface_box_t_range(coefficients, box,
+		minimum_t, maximum_t);
+	if (can_refine_width && (split_wide_image ||
+		(have_t_range && maximum_t - minimum_t > target_t_width))) {
+	    if (have_budget) {
 		if (have_corrected_image && brep_guided_enclosure(coefficients,
-			image, target_t_width, box, minimum_t, maximum_t)) {
+			image, target_t_width, box, minimum_t, maximum_t) ==
+			brep_guided_range::contracted) {
 		    trace->guided_contractions++;
 		} else {
 		    trace->surface_terminal_expansion_refinements++;
@@ -42550,6 +42565,7 @@ struct brep_shot_profile_totals {
     std::atomic<uint64_t> midpoint_probes = {0};
     std::atomic<uint64_t> midpoint_inclusions = {0};
     std::atomic<uint64_t> midpoint_contractions = {0};
+    std::atomic<uint64_t> midpoint_range_skips = {0};
     std::atomic<uint64_t> surface_correctors = {0};
     std::atomic<uint64_t> prepared_fold_nanoseconds = {0};
     std::atomic<uint64_t> prepared_root_nanoseconds = {0};
@@ -42725,6 +42741,7 @@ brep_shot_profile_observe_prepared_result(
 	totals.midpoint_probes.fetch_add(trace->guided_attempts, std::memory_order_relaxed);
 	totals.midpoint_inclusions.fetch_add(trace->guided_inclusions, std::memory_order_relaxed);
 	totals.midpoint_contractions.fetch_add(trace->guided_contractions, std::memory_order_relaxed);
+	totals.midpoint_range_skips.fetch_add(trace->guided_range_skips, std::memory_order_relaxed);
     }
     totals.prepared_result_count[fallback].fetch_add(1,
 	std::memory_order_relaxed);
@@ -45354,11 +45371,12 @@ brep_shot_profile_report()
 	emit_ns / 1000000.0, emit_ns * scale,
 	unassigned_ns / 1000000.0, unassigned_ns * scale);
     bu_log("BREP refinement midpoint: probes=%llu inclusions=%llu "
-	"contractions=%llu surface-correctors=%llu\n",
+	"contractions=%llu surface-correctors=%llu range-skips=%llu\n",
 	(unsigned long long)totals.midpoint_probes.load(),
 	(unsigned long long)totals.midpoint_inclusions.load(),
 	(unsigned long long)totals.midpoint_contractions.load(),
-	(unsigned long long)totals.surface_correctors.load());
+	(unsigned long long)totals.surface_correctors.load(),
+	(unsigned long long)totals.midpoint_range_skips.load());
     const uint64_t preflight_ns =
 	totals.prepared_preflight_nanoseconds.load();
     const uint64_t span_ns = totals.prepared_span_nanoseconds.load();

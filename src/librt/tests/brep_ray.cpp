@@ -24118,6 +24118,7 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
     size_t rejected = 0;
     size_t all_probes = 0;
     size_t refinement_probes = 0;
+    size_t range_skips = 0;
     size_t reused = 0;
     for (double y : {0.3 * radius, 0.8 * radius}) {
 	for (double sign : {-1.0, 1.0}) {
@@ -24146,8 +24147,10 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 		    inclusions += trace->guided_inclusions;
 		if (guide == &midpoint)
 		    all_probes += trace->guided_attempts;
-		if (guide == &refine)
+		if (guide == &refine) {
 		    refinement_probes += trace->guided_attempts;
+		    range_skips += trace->guided_range_skips;
+		}
 		if (guide == &reuse) {
 		    if (trace->guided_attempts) {
 			bu_log("Corrected image reuse attempted a midpoint probe\n");
@@ -24170,9 +24173,11 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
     }
     if (refinement_probes >= all_probes ||
 	    (refinement_probes > 0) != expect_refinement ||
+	    (range_skips > 0) != expect_refinement ||
 	    (reused > 0) != expect_refinement) {
-	bu_log("Unexpected sphere probe counts: all %zu refinement %zu reused %zu\n",
-	    all_probes, refinement_probes, reused);
+	bu_log("Unexpected sphere probe counts: all %zu refinement %zu "
+	    "range skips %zu reused %zu\n",
+	    all_probes, refinement_probes, range_skips, reused);
 	return 1;
     }
     return 0;

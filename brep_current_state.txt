@@ -11,6 +11,49 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 WIDE MIDPOINT IMAGES
+
+When a strict inclusion gives a valid but wide ray interval, use
+that result to request a split of the original UV box if eligible
+and within budget. This is a conservative refinement decision.
+Independently rounded parent and image bounds need not be nested.
+Never assign the image range to the parent. Retaining the parent
+still requires its own bounds, including at the depth and budget
+limits. Only an accepted contraction replaces the box and range.
+
+Repeat the standalone Windows microphone view below against the
+prior midpoint build, the revised build and the revised build with
+probing off. Run all six orders twice, one process at a time with
+four workers on the same four logical CPUs and profiling disabled.
+Medians in seconds for twelve runs per configuration
+
+    robust solver       SHOT elapsed    SHOT CPU    total elapsed
+    prior midpoint           1.249         4.766          2.914
+    revised midpoint         1.162         4.461          2.774
+    probing off              1.280         4.891          2.953
+
+The revised midpoint had lower SHOT elapsed time in nine of twelve
+rounds against each control. Median paired elapsed ratios were
+0.936 against prior midpoint and 0.954 against off. Paired CPU
+ratios were 0.947 and 0.959. Individual elapsed ratios against
+prior midpoint ranged from 0.75 to 1.11. This is evidence of a
+local saving on a variable host. Keep probing opt-in.
+
+All 36 timed images and three separate profile images were byte
+identical. The profile counted 127523 skipped parent ranges in
+4221 shots. Both midpoint builds had the same probe, inclusion,
+contraction, Newton and fallback counts reported below.
+
+Both production settings reproduced the previous depth-2 intervals
+on all 158 directed references and the six extra bearing-cage shots.
+Only the enabled setting matched the two-interval bearing-cage
+expectations. Those six still lack an independent reference.
+Across the 158 shots at depths 2 and 3, all midpoint study trials
+reproduced the saved endpoints and work counts. At each depth the
+refinement-only trial still fell back on 94 microphone shots for
+event classification and four for uncertified boxes, with five
+failed corrector boxes and 176 refinement budget denials in total.
+
 2026-12-28 OPT-IN PRODUCTION MIDPOINT REFINEMENT
 
 Set LIBRT_BREP_REFINEMENT_MIDPOINT=1 before starting rt. Unset or

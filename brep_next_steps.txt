@@ -1,13 +1,48 @@
 BREP RAYTRACE NEXT IMPLEMENTATION STEPS
 =======================================
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 Repository: brlcad
 Status source: brep_current_state.txt
 
 
 CURRENT BASELINE
 ----------------
+
+2026-12-28 PRODUCTION QUALIFICATION
+
+Keep the prepared-first default, selective publication and midpoint
+controls distinct in every report. Both prepared-first and selective
+can return the fast partition. Count completed proofs and fallbacks
+by reason alongside ordered intervals. The microphone timing gain
+in brep_current_state.txt applies to prepared-first shots with
+midpoint enabled. It says little about selective assembly cost.
+
+1. Start with the edge 879 analytic fixture described below. Test
+   overlap, exact contact and gap in both directions, including a
+   real thin chord. Keep the nonadjacent faces on microphone-15
+   separate. For face 164 on microphone-25 and microphone-35,
+   require a proof inside the failed box or a proof of exclusion.
+   The Eigen candidates elsewhere on the same spans do not qualify.
+2. Close the independent partition comparisons. Adjudicate the six
+   shifted bearing-cage shots and the Havoc rim and thin-interval
+   differences below. Repeat the shared-line CSG and Crofton surveys
+   after reconversion. Record rejected solids and invalid conversions
+   separately, including the partial phone assembly. Include probes
+   for omitted pairs even when the fast stream looks consistent.
+3. Repeat fixed-camera, multi-view phone, tank and independent STEP
+   and FRAME runs on release builds. Measure fast, prepared-first
+   and selective against the same inputs, cold and warm. Report
+   first frame, SHOT CPU and elapsed, peak memory, workspace limits
+   and fallback counts. Check the historical selective/fast 1.20
+   shooting ceiling and 1.10 optimization goal separately from the
+   ordinary-ray and prep requirements in section 11 of the plan.
+4. Repeat the focused and corpus gates on Linux and Windows. Include
+   address, undefined behavior, leak and race checks on supported
+   builds. Exercise parallel prep and shooting, cache corruption,
+   depth changes, eviction and shared readers. Verify deterministic
+   partitions and allocation-free shot certification. Rerun with the
+   proposed release defaults before promoting any optional feature.
 
 2026-12-27 DEFERRED EDGE SAMPLING
 
