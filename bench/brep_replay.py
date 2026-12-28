@@ -10,6 +10,7 @@
 
 import argparse
 import collections
+import contextlib
 import csv
 import math
 import os
@@ -56,14 +57,18 @@ def compare(expected, actual, tolerance):
     return "match"
 
 
-def shoot(args, region, data, starts, env):
+def run_replay(args, region, data, env, mode):
     command = [args.executable, f"--surface-tree-depth={args.depth}",
-               "--replay", args.database, region]
+               mode, args.database, region]
     if args.model_tolerance is not None:
         command.append(str(args.model_tolerance))
     result = subprocess.run(command, input=data, stdout=subprocess.PIPE,
                             text=True, check=True, env=env)
-    outputs = result.stdout.splitlines()
+    return result.stdout.splitlines()
+
+
+def shoot(args, region, data, starts, env):
+    outputs = run_replay(args, region, data, env, "--replay")
     if len(outputs) != len(starts):
         raise ValueError(f"Incomplete replay of {region}")
     for index, output in enumerate(outputs):
@@ -92,13 +97,94 @@ def solver_environments():
     }
 
 
-def replay(args, region, rows):
+PlaneObservation = collections.namedtuple(
+    "PlaneObservation",
+    "face span p q effective_p effective_q nullity corrector_boxes solved "
+    "candidates t_mm u v residual_mm trimmed certified in_corrector_boxes "
+    "corrector_t_gap_mm")
+
+
+def plane_shots(args, region, data, starts):
+    """Keep observations separate from the renderer's partition stream."""
+    shots, spans = [], []
+    for line in run_replay(args, region, data, solver_environments()["default"],
+                           "--moving-planes"):
+        fields = line.split()
+        if not fields or len(shots) >= len(starts):
+            raise ValueError("malformed moving-plane output")
+        if fields[0] == "end":
+            _, overflow, unsupported = fields
+            shots.append((spans, int(overflow), int(unsupported)))
+            spans = []
+            continue
+        if fields[-1] == "-":
+            root_fields = len(PlaneObservation._fields) - PlaneObservation._fields.index("t_mm")
+            fields[-1:] = [""] * root_fields
+        if len(fields) != len(PlaneObservation._fields):
+            raise ValueError("invalid moving-plane observation")
+        record = PlaneObservation(*fields)
+        if record.t_mm:
+            if not all(math.isfinite(float(x)) for x in
+                       (record.t_mm, record.u, record.v, record.residual_mm)):
+                raise ValueError("nonfinite moving-plane root")
+            index = len(shots)
+            t = starts[index] + (-1 if index % 2 else 1) * float(record.t_mm)
+            gap = record.corrector_t_gap_mm if int(record.corrector_boxes) else ""
+            record = record._replace(t_mm=t, corrector_t_gap_mm=gap)
+        spans.append(record)
+    if spans or len(shots) != len(starts):
+        raise ValueError("incomplete moving-plane output")
+    return shots
+
+
+def plane_coverage(shot, expected, tolerance, details, identity):
+    """Count distinct untrimmed candidates covering reference endpoints.
+
+    Extra support roots can belong to overlapping faces. They cannot
+    authorize a solid crossing, even when the local proof succeeds.
+    """
+    spans, overflow, unsupported = shot
+    roots, certified = [], []
+    failed, unresolved = set(), set()
+    for record in spans:
+        details.writerow((*identity, *record))
+        if int(record.corrector_boxes):
+            failed.add(record.span)
+        if not int(record.solved):
+            unresolved.add(record.span)
+        if record.trimmed == "0":
+            roots.append(record.t_mm)
+            if record.certified == "1":
+                certified.append(record.t_mm)
+
+    def covered(values):
+        # One candidate can cover at most one endpoint.
+        remaining = iter(sorted(values))
+        value = next(remaining, math.inf)
+        count = 0
+        for endpoint in expected:
+            while value < endpoint - tolerance:
+                value = next(remaining, math.inf)
+            if value <= endpoint + tolerance:
+                count += 1
+                value = next(remaining, math.inf)
+        return count
+
+    return dict(endpoints=len(expected), plane_matches=covered(roots),
+                plane_certified=covered(certified), plane_unsolved=len(unresolved),
+                corrector_spans=" ".join(sorted(failed, key=int)),
+                trace_overflow=overflow, unsupported_faces=unsupported)
+
+
+def replay(args, region, rows, details=None):
     rays, starts = zip(*(ray for row in rows for ray in lines(row, args.offset)))
     data = "\n".join(rays) + "\n"
     modes = solver_environments() if args.compare_solvers else {"current": None}
     shots = {mode: list(shoot(args, region, data, starts, env))
              for mode, env in modes.items()}
     primary = "selective" if args.compare_solvers else "current"
+    if details:
+        planes = plane_shots(args, region, data, starts)
     for index, actual in enumerate(shots[primary]):
         row = rows[index // 2]
         # Boolean surveys use csg_mm. A depth comparison of native BREP
@@ -128,6 +214,9 @@ def replay(args, region, rows):
                 reversal_mismatches=" ".join(reversals),
                 fast_mm=" ".join(map(str, fast)),
                 default_mm=" ".join(map(str, default)))
+        if details:
+            result.update(plane_coverage(planes[index], expected, args.tolerance,
+                                         details, (region, row["ray"], direction)))
         yield result
 
 
@@ -137,6 +226,9 @@ def main():
     parser.add_argument("database")
     parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
+    parser.add_argument("--moving-planes", metavar="CSV",
+                        help="audit one B-Rep solid per component, writing span "
+                             "and root observations to a new CSV file")
     parser.add_argument("--compare-solvers", action="store_true",
                         help="replay fast, default and selective in isolation, "
                              "report selective in status and actual_mm")
@@ -158,8 +250,22 @@ def main():
             groups[row["component"]].append(row)
     if not groups:
         parser.error("empty survey")
+    try:
+        output = (open(args.moving_planes, "x", newline="", encoding="utf-8")
+                  if args.moving_planes else contextlib.nullcontext())
+    except OSError as error:
+        parser.error(str(error))
+    with output as stream:
+        return report(parser, args, groups, csv.writer(stream) if stream else None)
+
+
+def report(parser, args, groups, details):
     header = ("component", "ray", "comparison", "direction", "status",
               "expected_mm", "actual_mm")
+    if details:
+        header += ("endpoints", "plane_matches", "plane_certified", "plane_unsolved",
+                   "corrector_spans", "trace_overflow", "unsupported_faces")
+        details.writerow(("component", "ray", "direction", *PlaneObservation._fields))
     if args.compare_solvers:
         header += ("fast_status", "default_status", "vs_fast", "vs_default",
                    "reversal_mismatches", "fast_mm", "default_mm")
@@ -169,7 +275,7 @@ def main():
     reversals = collections.Counter()
     for region, rows in groups.items():
         try:
-            for result in replay(args, region, rows):
+            for result in replay(args, region, rows, details):
                 writer.writerow(result)
                 differences[result["status"]] += 1
                 if args.compare_solvers and result["direction"] == "forward":

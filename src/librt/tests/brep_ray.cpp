@@ -41,6 +41,7 @@
 #include "wdb.h"
 #include "../librt_private.h"
 #include "brep_nurbs_fixture.h"
+#include "brep_planes.h"
 
 
 struct ray_result {
@@ -24095,7 +24096,8 @@ replay_hit(struct application *ap, struct partition *head, struct seg *UNUSED(se
  * The origin for each direction must be outside the assembly. Allow
  * direct replays of brep-audit records at their original model tolerance. */
 static int
-replay_partitions(const char *database, const char *region, const char *distance)
+replay_partitions(const char *database, const char *region, const char *distance,
+    bool audit_planes)
 {
     prepared_model model;
     struct bn_tol tol = BN_TOL_INIT_TOL;
@@ -24118,6 +24120,19 @@ replay_partitions(const char *database, const char *region, const char *distance
 	return 1;
     }
 
+    moving_plane_audit audit;
+    struct soltab *solid = nullptr;
+    std::unique_ptr<rt_brep_shot_trace> trace;
+    if (audit_planes) {
+	const auto solids = prepared_model_brep_solids(model);
+	if (solids.size() != 1 || model.rtip->stats.nsolids != 1) {
+	    free_prepared_model(model);
+	    bu_log("Moving-plane replay requires one B-Rep solid\n");
+	    return 1;
+	}
+	solid = solids.front();
+	trace = std::make_unique<rt_brep_shot_trace>();
+    }
     bool valid = false;
     std::vector<double> distances;
     std::cout.precision(std::numeric_limits<double>::max_digits10);
@@ -24130,6 +24145,13 @@ replay_partitions(const char *database, const char *region, const char *distance
 		MAGNITUDE(ray.direction) <= VDIVIDE_TOL)
 	    break;
 	VUNITIZE(ray.direction);
+	if (audit_planes) {
+	    shoot_brep_trace(solid, model.rtip, &model.resp, ray, *trace);
+	    valid = audit.report(solid, ray.origin, ray.direction, *trace);
+	    if (!valid)
+		break;
+	    continue;
+	}
 	distances.clear();
 	shoot_partition_ray(model, ray, replay_hit, &distances);
 	std::cout << distances.size() / 2;
@@ -24165,10 +24187,13 @@ main(int argc, char **argv)
 		    depth > BREP_MAX_FT_DEPTH)
 		bu_exit(1, "Invalid BREP SurfaceTree depth: %s\n", value);
 	    brep_test_surface_tree_depth = (int)depth;
-	} else if (!mode && BU_STR_EQUAL(argv[arg_index], "--replay") &&
+	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
+		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
 		(arg_index + 3 == argc || arg_index + 4 == argc)) {
 	    return replay_partitions(argv[arg_index + 1], argv[arg_index + 2],
-		    argv[arg_index + 3]);
+		    argv[arg_index + 3], BU_STR_EQUAL(argv[arg_index], "--moving-planes"));
+	} else if (!mode && argc == 2 && BU_STR_EQUAL(argv[arg_index], "--moving-planes-test")) {
+	    return moving_plane_test();
 	} else if (!mode) {
 	    mode = argv[arg_index];
 	} else {
@@ -24277,9 +24302,11 @@ main(int argc, char **argv)
 	    "--regular-stream-only|"
 	    "--seam-only|--seam-authority-only|--endpoint-only|"
 	    "--nonisoparametric-only|--contact-trim-only|--defect-only|"
-	    "--throughput-only|--throughput-contact-only] "
-	    "[--surface-tree-depth=0..%d]\n",
-	    argv[0], BREP_MAX_FT_DEPTH);
+	    "--throughput-only|--throughput-contact-only|--moving-planes-test] "
+	    "[--surface-tree-depth=0..%d]\n"
+	    "       %s [--surface-tree-depth=N] --replay|--moving-planes "
+	    "database object [tolerance]\n",
+	    argv[0], BREP_MAX_FT_DEPTH, argv[0]);
     if (interval_only) {
 	const int interval_failures = check_brep_interval_enclosures() +
 	    check_brep_root_degree_certificate() +

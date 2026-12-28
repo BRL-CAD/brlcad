@@ -272,7 +272,14 @@ brlcad_addexec(rt_brep_analytic brep_analytic.cpp "librt;libbrep;libbn;libbu;${M
 brlcad_add_test(NAME rt_brep_analytic COMMAND rt_brep_analytic)
 
 # Directed analytic primitive vs converted-BRep ray intersections
-brlcad_addexec(rt_brep_ray brep_ray.cpp "librt;libbrep;libwdb;libbu;${M_LIBRARY}" TEST)
+find_package_eigen(REQUIRED)
+brlcad_addexec(rt_brep_ray "brep_ray.cpp;brep_planes.cpp" "librt;libbrep;libwdb;libbu;${M_LIBRARY}" TEST)
+if(TARGET rt_brep_ray)
+  target_include_directories(rt_brep_ray SYSTEM PRIVATE "${EIGEN3_INCLUDE_DIR}")
+  # Keep Eigen template instantiations out of the main ray test translation unit.
+  set_target_properties(rt_brep_ray PROPERTIES UNITY_BUILD OFF)
+endif()
+brlcad_add_test(NAME rt_brep_ray_moving_planes COMMAND rt_brep_ray --moving-planes-test)
 brlcad_add_test(NAME rt_brep_ray COMMAND rt_brep_ray --directed-only)
 brlcad_add_test(
   NAME rt_brep_ray_incomplete_transaction_recovery
@@ -491,6 +498,8 @@ set(
   brep_mixed_pole.cpp
   brep_analytic.cpp
   brep_nurbs_fixture.h
+  brep_planes.cpp
+  brep_planes.h
   brep_ray.cpp
   canonicalize.c
   crofton.c

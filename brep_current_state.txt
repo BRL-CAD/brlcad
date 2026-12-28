@@ -1,7 +1,7 @@
 BREP RAYTRACE IMPLEMENTATION CURRENT STATE
 ==========================================
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 Repository: brlcad
 Implementation specification: brep_raytrace_plan.txt
 Active objective: Implement the complete specification, preserving this file
@@ -10,6 +10,78 @@ as the authoritative continuation log until all acceptance gates pass.
 
 CURRENT PHASE
 -------------
+
+2026-12-28 MOVING-PLANE DIAGNOSTIC
+
+The rt_brep_ray test executable can now audit one prepared B-Rep
+solid at a time. Eigen is confined to the test executable. The
+diagnostic reads the same lines as --replay and never supplies
+hits to the renderer. The implementation follows arXiv:1902.01814
+and the rational Bernstein construction in arXiv:1810.07982.
+
+Run bench/brep_replay.py with the usual executable, database and
+survey arguments. Add --moving-planes observations.csv with a new
+output name for each run. Use --depth 2 --compare-solvers for
+all three surveys. For brep_markviii.csv and brep_m1917.csv add
+--offset 100 --model-tolerance 0.0005. For brep_gta02_microphone.csv
+use the original assembly and the recorded forward and reverse
+origins. The STEP conversion of the assembly reported partial
+output, but the microphone reproduced all 98 directed partitions
+and the expected face and span numbers.
+
+Each span uses a normalized homogeneous control net and a cached
+moving-plane basis. Treat rounded affine control rows as linear
+for discovery only. Skip effective degree products above 64.
+For rectangular pencils, project onto the row space evaluated
+outside the patch and recover UV from the full matrix. An earlier
+attempt to eliminate all extra constraints by numerical rank
+missed many microphone endpoints. Always re-evaluate candidates
+on the original surface. The detail CSV retains repeated roots,
+trimmed support roots and rows for tested spans with no accepted
+candidate. solved means the numerical procedure finished. It
+does not establish that the span has no more roots.
+
+The summary compares untrimmed candidates with recorded endpoints
+within 0.000005 mm, using each candidate at most once. The
+plane_certified column also requires the existing local root
+certificate on the original span. Extra roots do not count
+against endpoint coverage. The script exit status still checks
+the ordinary partition replay. Neither the certificate nor the
+reference list establishes a complete physical event stream.
+
+Release MSVC results in both directions, counting locally
+certified endpoint matches against the stored B-Rep intervals
+
+    survey                    directed shots    endpoint matches
+    Mark VIII short chords           38               76/76
+    M1917 short chords                8               24/24
+    Mark VIII depth probes            6               18/24
+    M1917 depth probes                8               40/40
+    GTA02 microphone                 98              224/224
+
+All 23 short-chord lines had fast partition count differences
+in both directions. Some also include longer intervals. The
+largest absolute difference from a recorded endpoint on these
+lines was below 0.00000000514 mm. On the separate M1917 depth
+probe 61-edge-4, TSD03032.s had an additional untrimmed candidate
+near zero on face 75 in both directions and on face 66 in
+reverse only.
+
+The three DAR_Spool_D29656.s depth probes each lacked the positive
+endpoint near 0.68 mm in both directions. Inspect the degree
+(6,9) spans on face 11 before considering production use.
+
+On microphone-25, face 164 spans 2596 and 2598 returned trimmed
+support roots at 80.113616 and 22.911977 mm on the forward axis.
+On microphone-35, span 2598 returned one at 28.750121 mm. All
+passed local certification. None lay in the failed UV and t
+boxes. Span 2596 overlapped in t only. The forward span 2598
+roots were outside the failed t ranges by 0.000344 and 0.000122
+mm respectively. A root elsewhere on the span cannot resolve
+the failed box. Retain the original fallback. Each of the 98
+directed microphone shots had exactly one locally certified,
+untrimmed candidate beyond the reference endpoint list. For
+microphone-25 it was on face 212 and for microphone-35 on face 160.
 
 2026-12-27 DEFERRED EDGE SAMPLING
 
