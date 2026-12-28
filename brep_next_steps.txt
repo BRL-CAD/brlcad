@@ -9,6 +9,30 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 SHARED-EDGE OWNERSHIP
+
+The box and L controls in check_shared_edge_ownership distinguish
+the two possible owners. See brep_current_state.txt for the four
+known fallback errors. Keep both orders, reversals, thin material,
+thin void, contacts and open gaps in the directed test.
+
+Next, build a diagnostic for a pair of adjacent planar faces.
+Require a unique two-trim edge, a certified local frame, coverage
+of the complete pair and no intervening root. Test that an offset
+ray outside the convex sector leaves at the first crossing and
+one inside the reentrant sector leaves at the last. Include both
+signs of the offset, the corresponding entries under reversal and
+a second unrelated crossing on the same line. Reject missing
+roots, ambiguous sectors and unsupported correspondence. Do not
+generalize that planar result to a curved seam by point sampling.
+
+For edge 879, inspect why the correspondence proof fails after
+the sampling screen. Independently measure conservative culling
+before the 64-record event limit. A face-pair lookup alone cannot
+exclude competing edges. Preserve whole-shot fallback on overflow
+or incomplete coverage. Check against the original model before
+using a different microphone exit as reference.
+
 2026-12-28 PRODUCTION QUALIFICATION
 
 Keep the prepared-first default, selective publication and midpoint
@@ -18,9 +42,8 @@ by reason alongside ordered intervals. The microphone timing gain
 in brep_current_state.txt applies to prepared-first shots with
 midpoint enabled. It says little about selective assembly cost.
 
-1. Start with the edge 879 analytic fixture described below. Test
-   overlap, exact contact and gap in both directions, including a
-   real thin chord. Keep the nonadjacent faces on microphone-15
+1. Continue the edge 879 investigation above.
+   Keep the nonadjacent faces on microphone-15
    separate. For face 164 on microphone-25 and microphone-35,
    require a proof inside the failed box or a proof of exclusion.
    The Eigen candidates elsewhere on the same spans do not qualify.

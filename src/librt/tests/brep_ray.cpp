@@ -16457,7 +16457,9 @@ cobb_curve_edge_trim(ON_Brep *brep, int edge_index, int face_index,
     const ON_3dPoint installed_start = trim.PointAt(domain.Min());
     const ON_3dPoint installed_end = trim.PointAt(domain.Max());
     delete original_curve;
-    return installed_start.IsValid() && installed_end.IsValid() &&
+    // An outward bow can exceed the original loop bounds.
+    return brep->SetTrimBoundingBoxes(brep->m_L[trim.m_li], false) &&
+	installed_start.IsValid() && installed_end.IsValid() &&
 	installed_start.DistanceTo(start) <= uv_roundoff &&
 	installed_end.DistanceTo(end) <= uv_roundoff &&
 	trim.m_iso != ON_Surface::W_iso &&
@@ -19876,6 +19878,180 @@ prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
     if (!stp)
 	delete geometry.brep;
     return stp;
+}
+
+
+// Both fixtures have a vertical edge at x=y=corner. Extend only the
+// support planes, then bow both trims without moving their vertices or
+// the common 3D edge. Positive reach extends each face into the overlap.
+static int
+set_corner_reach(ON_Brep &brep, const ON_3dPoint &corner, double reach)
+{
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	ON_BrepEdge &edge = brep.m_E[i];
+	if (edge.PointAt(edge.Domain().Mid()).DistanceTo(corner) > ON_ZERO_TOLERANCE)
+	    continue;
+	if (edge.m_ti.Count() != 2)
+	    return -1;
+	// Like microphone edge 879, allow more than the measured lift gap.
+	// Both the real thin chord and the false pair fit inside this tube.
+	edge.m_tolerance = 3.0 * fabs(reach);
+	for (int ti : {edge.m_ti[0], edge.m_ti[1]}) {
+	    const int face = brep.m_T[ti].FaceIndexOf();
+	    ON_Surface *surface = brep.m_S[brep.m_F[face].m_si];
+	    if (!surface)
+		return -1;
+	    for (int axis = 0; axis < 2; ++axis) {
+		const ON_Interval d = surface->Domain(axis);
+		if (!surface->Extend(axis, ON_Interval(d.Min() - d.Length(),
+			d.Max() + d.Length())))
+		    return -1;
+	    }
+	    brep.SetTrimIsoFlags(brep.m_F[face]);
+	    double shift, du, dv;
+	    if (!ZERO(reach) && !cobb_curve_edge_trim(&brep, i, face,
+		    -reach, shift, du, dv))
+		return -1;
+	}
+	// Orthogonal supports make the mid-edge lift separation exact.
+	return NEAR_EQUAL(cobb_seam_discrepancy(&brep, i),
+	    sqrt(2.0) * fabs(reach), ON_ZERO_TOLERANCE) ? i : -1;
+    }
+    return -1;
+}
+
+
+// Both sectors are inside before the edge and outside after it.
+// Only the closest point of the offset ray is on different sides.
+// Verify both incident faces independently of fast hit cleanup.
+static bool
+corner_crossing_observed(const rt_brep_shot_trace &trace, int edge,
+    bool concave, bool overlap, int sign)
+{
+    const auto *obs = brep_trace_edge(trace, edge);
+    if (!obs || !obs->within_edge_tolerance || !obs->sector_valid ||
+	    !obs->line_state_valid || obs->line_before_state != sign ||
+	    obs->line_after_state != -sign || obs->closest_state != (concave ? 1 : -1))
+	return false;
+    for (int face : obs->face_index) {
+	size_t incident = 0;
+	for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	    const auto &root = trace.local_roots[i];
+	    if (root.trim_status == 1 || root.face_index != face)
+		continue;
+	    if (!(sign * root.normal_dot > 0.0))
+		return false;
+	    ++incident;
+	}
+	if (incident != (overlap ? 1u : 0u))
+	    return false;
+    }
+    return overlap || !trace.prepared_production_selected;
+}
+
+
+// The same pair of outward crossings bounds an intersection of half
+// spaces on the box and their union at the reentrant corner of the L.
+// Check both orders without letting fallback agreement define the oracle.
+static int
+check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
+{
+    constexpr double reach = 0.1;
+    constexpr double offset = reach / 5.0;
+    constexpr double slope = 0.5;
+    constexpr double start = 4.0; // Outside both solids along every test line.
+    const double tol = rtip->rti_tol.dist;
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    int failures = 0;
+    size_t fallback_differences = 0;
+    for (bool concave : {false, true}) {
+	const ON_3dPoint corner = concave ? ON_3dPoint(-1, -1, 2) : ON_3dPoint(1, 1, 0);
+	for (double bow : {-reach, 0.0, reach}) {
+	    std::unique_ptr<ON_Brep> brep(concave ? concave_extrusion() : brep_test_unit_box());
+	    const int edge = brep ? set_corner_reach(*brep, corner, bow) : -1;
+	    struct soltab *stp = edge < 0 ? nullptr : prep_brep_test_solid(rtip, brep.release());
+	    if (!stp) {
+		std::printf("FAIL: shared edge construction concave=%d bow=%g\n", concave, bow);
+		return 1;
+	    }
+	    // Measure intervals in y relative to the corner. Both shapes
+	    // start at y=-2. On x=offset+slope*y the planes cross at
+	    // y=-offset/slope and y=0. Reversing the shot swaps endpoints.
+	    const auto check = [&](double dx, double x_slope, const shot_intervals &expected) {
+		const double scale = sqrt(1.0 + x_slope * x_slope);
+		const point_t center = {corner.x + dx, corner.y, corner.z};
+		const bool crossing = x_slope > 0.0 && !ZERO(dx);
+		for (int sign : {1, -1}) {
+		    sampled_ray ray;
+		    VSET(ray.direction, sign * x_slope / scale, sign / scale, 0.0);
+		    VJOIN1(ray.origin, center, -start, ray.direction);
+		    shot_intervals actual;
+		    const int hits = shoot_brep_trace(stp, rtip, resource, ray,
+			*trace, nullptr, &actual);
+		    if (sign < 0)
+			std::reverse(actual.begin(), actual.end());
+		    for (auto &span : actual) {
+			if (sign < 0)
+			    std::swap(span.first, span.second);
+			span.first = sign * (span.first - start);
+			span.second = sign * (span.second - start);
+		    }
+		    bool valid = hits >= 0 && actual.size() == expected.size() &&
+			!trace->local_root_overflow && !trace->surface_box_overflow;
+		    if (crossing && !ZERO(bow))
+			valid = valid && corner_crossing_observed(*trace, edge,
+			    concave, bow > 0.0, sign);
+		    for (size_t i = 0; valid && i < expected.size(); ++i) {
+			valid = NEAR_EQUAL(actual[i].first, scale * expected[i].first, tol);
+			if (NEAR_EQUAL(actual[i].second, scale * expected[i].second, tol))
+			    continue;
+			// The fast fallback can discard the later exit of the L.
+			// Report that known error separately. Never accept it
+			// from a prepared solve or allow a different endpoint.
+			if (valid && concave && crossing && bow > 0.0 &&
+				!trace->prepared_production_selected &&
+				trace->prepared_production_fallback ==
+				    RT_BREP_PREPARED_FALLBACK_EVENT_CLASS &&
+				NEAR_EQUAL(actual[i].second, scale * std::min(0.0, -dx / x_slope), tol))
+			    ++fallback_differences;
+			else
+			    valid = false;
+		    }
+		    if (!valid) {
+			std::printf("FAIL: shared edge concave=%d bow=%g offset=%g slope=%g "
+			    "sign=%d intervals=%zu/%zu fallback=%d\n", concave, bow,
+			    dx, x_slope, sign, actual.size(), expected.size(),
+			    trace->prepared_production_fallback);
+			++failures;
+		    }
+		}
+	    };
+	    for (double dx : {-offset, offset}) {
+		const double exit_y = concave ? std::max(0.0, -dx / slope) :
+		    std::min(0.0, -dx / slope);
+		if (bow < 0.0)
+		    check(dx, slope, {});
+		else
+		    check(dx, slope, {{-2.0, exit_y}});
+	    }
+	    if (bow >= 0.0) {
+		check(0.0, slope, {{-2.0, 0.0}});
+		// x=dx-y clips a thin solid chord or a thin void. At
+		// dx=0 it just touches the edge without a state change.
+		if (concave) {
+		    check(offset, -1.0, {{-2.0, 0.0}, {offset, 2.0 + offset}});
+		    check(0.0, -1.0, {{-2.0, 2.0}});
+		} else {
+		    check(-offset, -1.0, {{-offset, 0.0}});
+		    check(0.0, -1.0, {});
+		}
+	    }
+	    free_solid(stp);
+	}
+    }
+    std::printf("Shared edge ownership: reentrant fallback endpoint differences=%zu\n",
+	fallback_differences);
+    return failures;
 }
 
 
@@ -24765,6 +24941,7 @@ main(int argc, char **argv)
     if (run_directed) {
 	failures += check_brep_trimmed_face_bounds(rtip, &resp);
 	failures += check_brep_edge_screen_budget(rtip, &resp);
+	failures += check_shared_edge_ownership(rtip, &resp);
 	failures += check_skew_tgc(rtip, &resp, false);
 	failures += check_skew_tgc(rtip, &resp, true);
 	for (size_t repeat = 0; repeat < 16; ++repeat) {

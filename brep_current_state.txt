@@ -11,6 +11,67 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 SHARED-EDGE OWNERSHIP
+
+Run rt_brep_ray --surface-tree-depth=2 --directed-only with the
+prepared-first solver. check_shared_edge_ownership uses a box and
+an extruded L with identical incident support planes in local
+coordinates. Both have a vertical edge at x=y=0 in that frame.
+Keep the vertices, edge curve and planes fixed. Extend the surface
+domains, then bow both trims at mid-height by 0.1 mm outward for
+overlap, zero for the control or 0.1 mm inward for an open gap.
+The nonzero cases have 0.3 mm declared edge tolerance.
+
+On x=d+y/2 with d=+/-0.02 mm, increasing y, both materials start
+at y=-2. The nominal box ends at min(0,-2d) and the nominal L at
+max(0,-2d). The clean controls check these formulas. An overlap
+produces two exits in either solid. The before/after angular states
+are identical. At closest approach the ray is outside the convex
+sector and inside the reentrant one. Both offsets and both shot
+directions matter. Compare the ordered intervals on the same axis.
+
+With overlap, the prepared solver rejected three events. Fast
+fallback chose the earlier exit on both solids, shortening the L
+by sqrt(5)*0.02 mm in all four directed cases. The test reports
+these known fallback differences separately. A prepared answer
+must match the analytic solid. The open gap has no incident roots
+on the offset rays. Require rejection of the unpaired entry. On
+x=d-y the control and overlap preserve a 0.028284 mm solid chord
+on the box and a void of the same length on the L. At d=0 that
+line touches the edge without changing the material state.
+
+The gap is a deliberately inconsistent representation. In a
+separate diagnostic, retracting both trims also removed both roots
+of the thin chord and void. The remaining event streams passed
+the prepared checks as empty and continuous, respectively. An
+alternating stream alone cannot detect a completely omitted pair.
+
+Microphone comparison
+
+Instrumented prepared-first replays of brep_gta02_microphone.csv
+at depths 2 and 3, both directions, 0.000005 mm model tolerance.
+Identify faces 160 and 172 by their common topological edge 879.
+Neither root named the other as its adjacent face. On all 35
+lines the untrimmed local roots had equal crossing direction and
+overlapping source t intervals, with root distances separated by
+0.000882 to 0.176795 mm. Fast kept the earlier forward exit in
+both orientations, face 160 on 14 lines and face 172 on 21.
+34 lines fell back for event class and microphone-35 failed
+certification first. Microphone-15 has no such shared edge.
+
+At the measured closest ray/edge parameter, evaluate both lifted
+trim frames in the plane perpendicular to the edge tangent. Each
+outward normal dotted with the opposite interior conormal was
+positive (0.388 to 0.438), consistent with a reentrant sector.
+The ray distances to the edge were 0.00357 to 0.28073 mm and the
+lift separations 0.38855 to 0.43613 mm. These are point samples.
+They do not prove a common boundary or a material transition.
+The correspondence screen passed, but correspondence and bounded
+discrepancy were unproved despite a 1.26301 mm edge tolerance.
+The part also exceeds the 64-record event workspace with 2080
+edge observations. The event path rejects that population before
+individual edge tests. No production authority changed.
+
 2026-12-28 WIDE MIDPOINT IMAGES
 
 When a strict inclusion gives a valid but wide ray interval, use
