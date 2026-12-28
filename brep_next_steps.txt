@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 CURVED MATERIAL SECTORS
+
+Keep the incident frame checks diagnostic. The next question on
+edge 879 is whether the material sector and the ray's position
+relative to it can be bounded throughout the local encounter.
+Use the retained surface pieces and source tangent bounds, with
+the edge parameter intervals shared by both sides. Check the
+turn of the two interior conormals and the offset of the line
+from the edge in its normal plane. Require agreement across all
+possible closest points and both shot directions. Reject
+ambiguous, tangent, near-vertex and competing events.
+
+Test against the analytic convex and reentrant fixtures before
+using the microphone. Preserve an independent transition oracle
+as a separate requirement for publication. The discrepancy on
+1826 and conservative filtering of unproved competitors remain
+open. The frame study does not change the 64-record event cap.
+
 2026-12-28 INCIDENT FRAME COVERAGE
 
 On edge 879, determine whether the 62 missing incident frames

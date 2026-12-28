@@ -11,6 +11,58 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 INCIDENT FRAMES AT SURFACE KNOTS
+
+Use the same --edge-study replay and solver settings as below.
+Keep regular_frames as the single-span control. The new diagnostic
+checks complete, ordered coverage of a status-1 surface grid. It
+intersects each incident UV box with every touched knot rectangle,
+including both one-sided limits. Require at least C1 continuity
+at touched interior knots, bounded derivatives, and a consistent
+nonzero orientation for all pieces. If a combined trim derivative
+hull loses the sign, retry each covered trim segment separately.
+Missing coverage, a possible crease or an unresolved sign leaves
+that span unpaired. Exhausting the 4096-piece limit discards the
+entire set of pairs. None of these results can publish an event.
+
+On microphone edge 879 all 62 failures of single-span containment
+were real U-knot crossings. Endpoint UV values bracketed 20 simple
+knots in 19 cells on trim 1122 and 43 in 43 cells on trim 1242.
+Both surfaces are bicubic. V enclosures extended up to 2.23e-15
+below the support. Both trims are 65-point polylines with 63
+vertices exactly on the lower V boundary and two inside. Use
+that independent convex hull before intersecting with the domain.
+There is no epsilon allowance for an out-of-domain trim.
+
+Surface subdivision alone gave 115 of 116 regular side cells.
+The last ambiguous box on trim 1242 covered parameters near
+[-19.462215, -17.999785]. A short piece beyond -18, a complete
+segment and part of the preceding segment had very different
+local derivative scales. The combined orientation interval
+included zero. This affected microphone lines 30 through 33 in
+both directions.
+
+Checking the three segments separately resolves the final sign.
+All 116 side cells are regular and all 58 source spans have
+opposite orientations on their incident sides. For the ray-local
+counts, keep whole edge spans whose control boxes intersect the
+infinite line after outward rounding and padding by edge tolerance
+and the source conversion bound. Require both frames over each
+entire retained span. A zero local count proves no transition.
+The paired counts do not classify the material sector, bound the
+turn between normals or establish which crossing should survive.
+
+The final replay matched all 98 intervals at each depth and
+preserved every existing CSV field. Both directions agreed at
+both depths. The per-edge cache spent 183 of 4096 pieces on 879,
+including four for the segment retry. Each of the 70 affected
+shots retained 2 to 8 candidate spans. All 292 span observations
+per depth had complete two-sided frame coverage.
+
+The directed box changes the knot multiplicity without moving the
+support. A simple quadratic knot passes. A double knot, a one-ULP
+hole in the prepared grid and a budget one piece short do not.
+
 2026-12-28 SOURCE NURBS AND PER-EDGE RETRIES
 
 Use the --edge-study replay below. The original exact join and

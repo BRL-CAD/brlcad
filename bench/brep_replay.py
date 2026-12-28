@@ -235,7 +235,10 @@ EDGE_FIELDS = (
     "retry_cells", "retry_correspondence", "retry_exhausted", "endpoints",
     "gap_cells", "gap_class", "gap_upper_mm", "gap_exhausted", "frame_cells",
     "regular_frames", "tangent_bounds", "face_bounds", "retry_depth",
-    "gap_lower_mm", "tolerance_mm", "solid_projection_cells", "solid_gap_cells")
+    "gap_lower_mm", "tolerance_mm", "solid_projection_cells", "solid_gap_cells",
+    "crossed_cells", "surface_pieces", "regular_cells", "unsupported_cells",
+    "ambiguous_cells", "frame_exhausted", "paired_spans", "local_spans",
+    "local_paired_spans")
 
 
 def edge_shots(args, region, data, starts):

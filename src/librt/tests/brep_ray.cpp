@@ -20130,41 +20130,124 @@ check_source_projection()
 }
 
 
+static std::unique_ptr<ON_Brep>
+frame_test_box(int &index, bool split)
+{
+    std::unique_ptr<ON_Brep> box(brep_test_unit_box());
+    index = box ? set_corner_reach(*box, ON_3dPoint(1, 1, 0), 0.1) : -1;
+    if (index < 0)
+	return nullptr;
+    auto &edge = box->m_E[index];
+    auto curve = std::make_unique<ON_NurbsCurve>();
+    if (edge.GetNurbForm(*curve) != 1)
+	return nullptr;
+    if (split && (!curve->IncreaseDegree(3) ||
+	    !curve->InsertKnot(curve->Domain().ParameterAt(1.0 / 3.0), 1)))
+	return nullptr;
+    const int ci = box->AddEdgeCurve(curve.get());
+    if (ci < 0)
+	return nullptr;
+    curve.release();
+    if (!box->SetEdgeCurve(edge, ci))
+	return nullptr;
+    return box;
+}
+
+
+// Keep the box geometry fixed while one incident support gains a
+// quadratic knot. A simple knot guarantees C1. A double knot supplies
+// no such guarantee, even on this particular flat example.
+static int
+check_frame_knot_coverage(struct rt_i *rtip, int multiplicity)
+{
+    int index;
+    auto box = frame_test_box(index, false);
+    if (!box)
+	return 1;
+    const auto &trim = box->m_T[box->m_E[index].m_ti[0]];
+    const auto &face = box->m_F[trim.FaceIndexOf()];
+    auto *surface = ON_NurbsSurface::Cast(box->m_S[face.m_si]);
+    const ON_3dVector delta = trim.PointAtEnd() - trim.PointAtStart();
+    const int axis = fabs(delta.x) > fabs(delta.y) ? 0 : 1;
+    const double knot = trim.PointAt(trim.Domain().Mid())[axis];
+    if (!surface || !surface->IncreaseDegree(axis, 2) ||
+	    !surface->InsertKnot(axis, knot, multiplicity))
+	return 1;
+    const int face_index = face.m_face_index;
+    box->DestroyRuntimeCache(true);
+    struct soltab *stp = prep_brep_test_solid(rtip, box.release());
+    if (!stp)
+	return 1;
+    brep_frame_study frames;
+    rt_brep_edge_projection_result proof = {};
+    const auto run = [&]() {
+	return _rt_brep_edge_projection_test(stp, index, &proof, SIZE_MAX, SIZE_MAX,
+	    &frames, SIZE_MAX) && proof.frame_cells && !frames.exhausted &&
+	    frames.paired.size() == proof.spans;
+    };
+    const auto rejected = [&]() {
+	return frames.unsupported_cells &&
+	    std::none_of(frames.paired.begin(), frames.paired.end(), [](bool paired) { return paired; });
+    };
+    bool ok = run() && proof.regular_frames < proof.frame_cells;
+    if (multiplicity == 1) {
+	ok = ok && frames.crossed_cells && frames.regular_cells == proof.frame_cells &&
+	    std::all_of(frames.paired.begin(), frames.paired.end(), [](bool paired) { return paired; });
+	// Remove a single representable strip from the prepared grid.
+	// The remaining pieces still have valid normals on their own.
+	auto *bs = static_cast<brep_specific *>(stp->st_specific);
+	const auto &record = bs->face_records[face_index];
+	if (ok && record.span_count == 2) {
+	    auto &d = bs->surface_spans[record.span_begin].surface_domain[axis];
+	    const ON_Interval saved = d;
+	    d.Set(saved.Min(), std::nextafter(saved.Max(), saved.Min()));
+	    ok = run() && rejected();
+	    d = saved;
+	} else {
+	    ok = false;
+	}
+    } else {
+	ok = ok && rejected();
+    }
+    free_solid(stp);
+    if (!ok)
+	std::printf("FAIL: frame knot multiplicity=%d cells=%zu/%zu crossing=%zu unsupported=%zu\n",
+	    multiplicity, frames.regular_cells, proof.frame_cells,
+	    frames.crossed_cells, frames.unsupported_cells);
+    return ok ? 0 : 1;
+}
+
+
 // Replace one box edge by the same line in a multi-span NURBS basis.
 // Run to completion, then starve each stage by exactly one cell.
 static int
 check_edge_retry_budget(struct rt_i *rtip)
 {
-    std::unique_ptr<ON_Brep> box(brep_test_unit_box());
-    const int index = box ? set_corner_reach(*box, ON_3dPoint(1, 1, 0), 0.1) : -1;
-    if (index < 0)
-	return 1;
-    auto &edge = box->m_E[index];
-    auto curve = std::make_unique<ON_NurbsCurve>();
-    if (edge.GetNurbForm(*curve) != 1 || !curve->IncreaseDegree(3) ||
-	    !curve->InsertKnot(curve->Domain().ParameterAt(1.0 / 3.0), 1))
-	return 1;
-    const int ci = box->AddEdgeCurve(curve.get());
-    if (ci < 0)
-	return 1;
-    curve.release();
-    if (!box->SetEdgeCurve(edge, ci))
+    int index;
+    auto box = frame_test_box(index, true);
+    if (!box)
 	return 1;
     box->DestroyRuntimeCache(true);
     struct soltab *stp = prep_brep_test_solid(rtip, box.release());
     if (!stp)
 	return 1;
+    brep_frame_study frames;
     rt_brep_edge_projection_result full = {}, limited = {}, repeat = {};
-    bool ok = _rt_brep_edge_projection_test(stp, index, &full, SIZE_MAX, SIZE_MAX) &&
+    bool ok = _rt_brep_edge_projection_test(stp, index, &full, SIZE_MAX, SIZE_MAX, &frames, SIZE_MAX) &&
 	full.source_bound && full.retry_correspondence && full.endpoints &&
 	full.gap_class == RT_BREP_SEAM_GAP_INSIDE && full.gap_cells &&
 	full.frame_cells && full.regular_frames == full.frame_cells &&
-	_rt_brep_edge_projection_test(stp, index, &limited, full.retry_cells - 1, SIZE_MAX) &&
+	frames.regular_cells == full.frame_cells && frames.surface_pieces &&
+	frames.paired.size() == full.spans && std::all_of(frames.paired.begin(), frames.paired.end(),
+	    [](bool paired) { return paired; }) &&
+	_rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, SIZE_MAX, &frames,
+	    frames.surface_pieces - 1) && frames.exhausted && frames.paired.empty() &&
+	_rt_brep_edge_projection_test(stp, index, &limited, full.retry_cells - 1, SIZE_MAX, nullptr, 0) &&
 	limited.retry_exhausted && !limited.retry_correspondence && !limited.gap_cells &&
-	_rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, full.gap_cells - 1) &&
+	_rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, full.gap_cells - 1, nullptr, 0) &&
 	limited.retry_correspondence && limited.gap_exhausted && !limited.frame_cells &&
 	limited.gap_class == RT_BREP_SEAM_GAP_UNAVAILABLE &&
-	_rt_brep_edge_projection_test(stp, index, &repeat, full.retry_cells, full.gap_cells) &&
+	_rt_brep_edge_projection_test(stp, index, &repeat, full.retry_cells, full.gap_cells, &frames, SIZE_MAX) &&
 	repeat.retry_correspondence && repeat.gap_class == full.gap_class &&
 	repeat.regular_frames == full.regular_frames && EQUAL(repeat.gap_upper, full.gap_upper);
     // Leave the exact converted curve unchanged, but remove one ULP
@@ -20176,7 +20259,7 @@ check_edge_retry_budget(struct rt_i *rtip)
 	    continue;
 	const auto saved = span.edge_domain;
 	span.edge_domain.Set(saved.Min(), std::nextafter(saved.Max(), saved.Min()));
-	rejected = _rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, SIZE_MAX) &&
+	rejected = _rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, SIZE_MAX, nullptr, 0) &&
 	    !limited.source_bound && !limited.retry_correspondence && !limited.gap_cells;
 	span.edge_domain = saved;
 	break;
@@ -20204,6 +20287,8 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
     const double tol = rtip->rti_tol.dist;
     auto trace = std::make_unique<rt_brep_shot_trace>();
     int failures = check_source_projection() + check_edge_retry_budget(rtip);
+    for (int multiplicity : {1, 2})
+	failures += check_frame_knot_coverage(rtip, multiplicity);
     size_t fallback_differences = 0;
     for (bool concave : {false, true}) {
 	const ON_3dPoint corner = concave ? ON_3dPoint(-1, -1, 2) : ON_3dPoint(1, 1, 0);
@@ -20216,7 +20301,7 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 		return 1;
 	    }
 	    rt_brep_edge_projection_result projection = {};
-	    if (!_rt_brep_edge_projection_test(stp, edge, &projection, SIZE_MAX, SIZE_MAX) ||
+	    if (!_rt_brep_edge_projection_test(stp, edge, &projection, SIZE_MAX, SIZE_MAX, nullptr, 0) ||
 		    !projection.source_increasing || !projection.edge_projected ||
 		    !projection.trim_projected[0] || !projection.trim_projected[1] ||
 		    projection.exhausted) {
@@ -20252,7 +20337,7 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 			    concave, bow > 0.0, sign);
 		    const auto &bs = *static_cast<const brep_specific *>(stp->st_specific);
 		    rt_brep_edge_filter_result filter = {};
-		    valid = valid && _rt_brep_edge_filter_test(stp, ray.origin, ray.direction, &filter) &&
+		    valid = valid && _rt_brep_edge_filter_test(stp, ray.origin, ray.direction, &filter, nullptr) &&
 			!filter.lost_near && !filter.evaluation_failures &&
 			filter.span_boxes <= filter.record_boxes && filter.record_boxes < filter.records;
 		    edge_ownership_study study;
@@ -24694,6 +24779,7 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
 struct edge_replay_cache {
     struct entry {
 	rt_brep_edge_projection_result projection = {};
+	brep_frame_study frames;
 	bool tested = false;
     };
     std::map<int, entry> edges;
@@ -24708,8 +24794,7 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 {
     const auto *bs = static_cast<const brep_specific *>(solid->st_specific);
     rt_brep_edge_filter_result filter = {};
-    if (!bs || !bs->brep || bs->edge_records.empty() ||
-	    !_rt_brep_edge_filter_test(solid, ray.origin, ray.direction, &filter))
+    if (!bs || !bs->brep || bs->edge_records.empty())
 	return false;
     shot_intervals intervals;
     if (shoot_brep_trace(solid, model.rtip, &model.resp, ray, trace, nullptr, &intervals) < 0)
@@ -24729,7 +24814,10 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
     auto &entry = inserted.first->second;
     if (inserted.second && edge && edge->supported)
 	entry.tested = _rt_brep_edge_projection_test(solid, edge->edge_index,
-	    &entry.projection, SIZE_MAX, SIZE_MAX);
+	    &entry.projection, SIZE_MAX, SIZE_MAX, &entry.frames, SIZE_MAX);
+    const auto &frames = entry.frames;
+    if (!_rt_brep_edge_filter_test(solid, ray.origin, ray.direction, &filter, &frames))
+	return false;
     const auto &projection = entry.projection;
     std::cout << status << ' ' << (edge ? edge->edge_index : -1)
 	<< ' ' << (study.owner ? study.owner->face_index : -1)
@@ -24760,7 +24848,12 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	<< ' ' << projection.tangent_bounds << ' ' << projection.face_bounds
 	<< ' ' << projection.retry_depth << ' ' << projection.gap_lower
 	<< ' ' << (edge ? edge->tolerance : 0.0)
-	<< ' ' << cache.prep_projection << ' ' << cache.prep_gap;
+	<< ' ' << cache.prep_projection << ' ' << cache.prep_gap
+	<< ' ' << frames.crossed_cells << ' ' << frames.surface_pieces
+	<< ' ' << frames.regular_cells << ' ' << frames.unsupported_cells
+	<< ' ' << frames.ambiguous_cells << ' ' << frames.exhausted
+	<< ' ' << std::count(frames.paired.begin(), frames.paired.end(), true)
+	<< ' ' << filter.local_spans << ' ' << filter.paired_spans;
     report_shot_intervals(intervals);
     return std::cout.good();
 }

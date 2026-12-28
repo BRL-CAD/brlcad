@@ -9743,7 +9743,8 @@ _rt_brep_source_projection_test(const void *nurbs_curve, fastf_t *conversion_bou
 
 static void brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
     const ON_BrepEdge &edge, const ON_3dVector &axis, size_t projection_limit,
-    size_t gap_limit, rt_brep_edge_projection_result &result);
+    size_t gap_limit, rt_brep_edge_projection_result &result,
+    brep_frame_study *frames, size_t frame_limit);
 
 
 // A fresh budget distinguishes the solid-wide cutoff from a failed
@@ -9751,8 +9752,11 @@ static void brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_reco
 // or live preparation record gets authority from this experiment.
 extern "C" int
 _rt_brep_edge_projection_test(const struct soltab *stp, int edge_index,
-    struct rt_brep_edge_projection_result *result, size_t projection_limit, size_t gap_limit)
+    struct rt_brep_edge_projection_result *result, size_t projection_limit, size_t gap_limit,
+    brep_frame_study *frames, size_t frame_limit)
 {
+    if (frames)
+	*frames = {};
     if (!stp || !stp->st_specific || !result)
 	return 0;
     const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
@@ -9802,7 +9806,7 @@ _rt_brep_edge_projection_test(const struct soltab *stp, int edge_index,
     result->exhausted = exhausted;
     brep_retry_edge_proofs(bs, *record, edge, axis,
 	std::min(projection_limit, BREP_SEAM_CORRESPONDENCE_CELL_BUDGET),
-	std::min(gap_limit, BREP_SEAM_BOUND_CELL_BUDGET), *result);
+	std::min(gap_limit, BREP_SEAM_BOUND_CELL_BUDGET), *result, frames, frame_limit);
     return 1;
 }
 
@@ -18911,6 +18915,31 @@ struct brep_interval_edge_face_frame {
 };
 
 
+static void
+brep_frame_directions(const ON_BrepFace &face, const brep_interval_vector surface_derivative[2],
+    const brep_interval trim_derivative[2], brep_interval_edge_face_frame &frame,
+    int varying_direction = -1, double varying_delta = 0.0)
+{
+    const brep_interval_vector parameter_normal =
+	brep_interval_vector_cross(surface_derivative[0],
+	    surface_derivative[1]);
+    frame.outward_normal = face.m_bRev ?
+	brep_interval_vector_scale(-1.0, parameter_normal) :
+	parameter_normal;
+    const brep_interval_vector loop_tangent = varying_direction >= 0 ?
+	brep_interval_vector_scale(varying_delta > 0.0 ? 1.0 : -1.0,
+	    surface_derivative[varying_direction]) :
+	brep_interval_vector_add(
+	    brep_interval_vector_scale(trim_derivative[0],
+		surface_derivative[0]),
+	    brep_interval_vector_scale(trim_derivative[1],
+		surface_derivative[1]));
+    frame.interior_conormal = brep_interval_vector_cross(parameter_normal,
+	loop_tangent);
+    frame.face_index = face.m_face_index;
+}
+
+
 static bool
 brep_interval_edge_face_frame_at(const struct brep_specific *bs,
     const brep_edge_trim_cell &cell, brep_interval_edge_face_frame &frame,
@@ -18928,7 +18957,7 @@ brep_interval_edge_face_frame_at(const struct brep_specific *bs,
     int fixed_direction = -1;
     int varying_direction = -1;
     double varying_delta = 0.0;
-    brep_interval trim_derivative[2];
+    brep_interval trim_derivative[2] = {};
     switch (trim.m_iso) {
 	case ON_Surface::W_iso:
 	case ON_Surface::E_iso:
@@ -18994,24 +19023,193 @@ brep_interval_edge_face_frame_at(const struct brep_specific *bs,
     if (!brep_interval_surface_derivatives(*selected_span, frame.uv,
 	    surface_derivative))
 	return false;
-    const brep_interval_vector parameter_normal =
-	brep_interval_vector_cross(surface_derivative[0],
-	    surface_derivative[1]);
-    frame.outward_normal = face->m_bRev ?
-	brep_interval_vector_scale(-1.0, parameter_normal) :
-	parameter_normal;
-    const brep_interval_vector loop_tangent = fixed_direction >= 0 ?
-	brep_interval_vector_scale(varying_delta > 0.0 ? 1.0 : -1.0,
-	    surface_derivative[varying_direction]) :
-	brep_interval_vector_add(
-	    brep_interval_vector_scale(trim_derivative[0],
-		surface_derivative[0]),
-	    brep_interval_vector_scale(trim_derivative[1],
-		surface_derivative[1]));
-    frame.interior_conormal = brep_interval_vector_cross(parameter_normal,
-	loop_tangent);
-    frame.face_index = face->m_face_index;
+    brep_frame_directions(*face, surface_derivative, trim_derivative, frame,
+	varying_direction, varying_delta);
     return true;
+}
+
+
+// A status-1 tensor product is prepared in U-major order. Walk the
+// complete grid, including spans outside this cell, so a missing strip
+// cannot disappear when clipping a box at a knot.
+static bool
+brep_frame_grid_complete(const brep_specific &bs, const brep_face_record &face)
+{
+    if (!face.supported || face.nurb_form_status != 1 || !face.span_count ||
+	    face.span_begin > bs.surface_spans.size() ||
+	    face.span_count > bs.surface_spans.size() - face.span_begin)
+	return false;
+    const auto &u = face.nurbs_domain[0];
+    const auto &v = face.nurbs_domain[1];
+    double next_u = u.Min();
+    double next_v = v.Min();
+    double row_end = next_u;
+    for (size_t i = 0; i < face.span_count; ++i) {
+	const auto &span = bs.surface_spans[face.span_begin + i];
+	const auto &s = span.surface_domain[0];
+	const auto &t = span.surface_domain[1];
+	if (span.face_index != face.face_index || !s.IsIncreasing() || !t.IsIncreasing() ||
+		!brep_exact_equal(s.Min(), next_u) || !brep_exact_equal(t.Min(), next_v))
+	    return false;
+	if (brep_exact_equal(next_v, v.Min()))
+	    row_end = s.Max();
+	if (!brep_exact_equal(row_end, s.Max()) || t.Max() > v.Max())
+	    return false;
+	next_v = t.Max();
+	if (brep_exact_equal(next_v, v.Max())) {
+	    next_u = row_end;
+	    next_v = v.Min();
+	}
+    }
+    return brep_exact_equal(next_u, u.Max()) && brep_exact_equal(next_v, v.Min());
+}
+
+
+// A polyline lies in the closed hull of its original vertices, including
+// when restricted or reversed. This independently bounds a trim sitting
+// exactly on a domain boundary where interval evaluation rounds outside.
+static bool
+brep_frame_uv_supported(const ON_BrepTrim &trim, const brep_face_record &face,
+    brep_interval uv[2])
+{
+    const auto *line = ON_PolylineCurve::Cast(trim.ProxyCurve());
+    const auto *surface = ON_NurbsSurface::Cast(trim.Face()->SurfaceOf());
+    for (int d = 0; d < 2; ++d) {
+	const auto &domain = face.nurbs_domain[d];
+	if (uv[d].minimum < domain.Min() || uv[d].maximum > domain.Max()) {
+	    if (!line || line->m_pline.Count() < 2)
+		return false;
+	    for (int i = 0; i < line->m_pline.Count(); ++i)
+		if (!domain.Includes(line->m_pline[i][d]))
+		    return false;
+	    uv[d].minimum = std::max(uv[d].minimum, domain.Min());
+	    uv[d].maximum = std::min(uv[d].maximum, domain.Max());
+	    if (uv[d].minimum > uv[d].maximum)
+		return false;
+	}
+	// At a crossed or touched knot require at least C1 continuity.
+	// The two one-sided derivatives alone cannot rule out a crease.
+	if (face.span_count == 1)
+	    continue;
+	if (!surface || surface->Domain(d) != domain)
+	    return false;
+	const int degree = surface->Degree(d);
+	for (int i = degree; i < surface->CVCount(d) - 1; ++i) {
+	    const double knot = surface->Knot(d, i);
+	    if (uv[d].minimum <= knot && knot <= uv[d].maximum &&
+		    brep_exact_equal(knot, surface->Knot(d, i - degree + 1)))
+		return false;
+	}
+    }
+    return true;
+}
+
+
+static int
+brep_frame_orientation(const brep_interval_vector &tangent,
+    const brep_interval_edge_face_frame &frame)
+{
+    const auto sign = brep_interval_vector_dot(
+	brep_interval_vector_cross(tangent, frame.interior_conormal), frame.outward_normal);
+    return sign.minimum > 0.0 ? 1 : (sign.maximum < 0.0 ? -1 : 0);
+}
+
+
+// Restrict the UV box at every surface knot. Each closed piece sees
+// the entire trim derivative hull, including both sides of a touched
+// knot. A zero sign requests tighter bounds. Missing evidence or an
+// exhausted budget cannot be repaired by accepting a partial cover.
+static bool
+brep_frame_pieces(const brep_specific &bs, const brep_certification_data &scratch,
+    const brep_edge_trim_cell &cell, const brep_interval_vector &tangent,
+    brep_frame_study &study, size_t limit, int &orientation)
+{
+    const auto &trim = bs.brep->m_T[cell.trim_index];
+    const auto *face = trim.Face();
+    const auto *record = face ? brep_face_surface_record(&bs, face->m_face_index) : nullptr;
+    brep_interval uv[2], derivative[2];
+    if (!record || !brep_frame_grid_complete(bs, *record) ||
+	    !brep_interval_trim_cell_geometry(&scratch, cell, uv, derivative) ||
+	    !brep_frame_uv_supported(trim, *record, uv))
+	return false;
+    orientation = 0;
+    bool ambiguous = false;
+    for (size_t i = 0; i < record->span_count; ++i) {
+	const auto &span = bs.surface_spans[record->span_begin + i];
+	brep_interval_edge_face_frame frame;
+	for (int d = 0; d < 2; ++d) {
+	    const auto &domain = span.surface_domain[d];
+	    frame.uv[d] = {std::max(uv[d].minimum, domain.Min()),
+		std::min(uv[d].maximum, domain.Max())};
+	}
+	if (frame.uv[0].minimum > frame.uv[0].maximum ||
+		frame.uv[1].minimum > frame.uv[1].maximum)
+	    continue;
+	if (study.surface_pieces >= limit) {
+	    study.exhausted = true;
+	    return false;
+	}
+	study.surface_pieces++;
+	brep_interval_vector partials[2];
+	if (!brep_interval_surface_derivatives(span, frame.uv, partials))
+	    return false;
+	brep_frame_directions(*face, partials, derivative, frame);
+	const int sign = brep_frame_orientation(tangent, frame);
+	// Finish the cover even after an uncertain sign. A later
+	// piece may be unsupported, which prevents a trim retry.
+	if (!sign || (orientation && sign != orientation))
+	    ambiguous = true;
+	orientation = sign;
+    }
+    if (ambiguous)
+	orientation = 0;
+    return ambiguous || orientation != 0;
+}
+
+
+// Derivatives on restricted Beziers have different positive parameter
+// scales. Hulling a tiny end piece with a complete span can lose the
+// sign. Keep the original coverage check and retry each nonempty trim
+// piece separately, requiring a common orientation across all of them.
+static int
+brep_partition_frame(const brep_specific &bs, const brep_certification_data &scratch,
+    const brep_edge_trim_cell &cell, const brep_interval_vector &tangent,
+    brep_frame_study &study, size_t limit)
+{
+    const size_t before = study.surface_pieces;
+    int sign = 0;
+    bool supported = brep_frame_pieces(bs, scratch, cell, tangent, study, limit, sign);
+    if (study.surface_pieces - before > 1)
+	study.crossed_cells++;
+    if (supported && !sign && cell.trim_span_count > 1) {
+	brep_edge_trim_cell part = cell;
+	part.trim_span_count = 1;
+	for (size_t offset = 0; offset < cell.trim_span_count; ++offset) {
+	    part.trim_span_begin = cell.trim_span_begin + offset;
+	    const auto &d = scratch.edge_trim_spans[part.trim_span_begin].trim_domain;
+	    part.trim_domain.Set(std::max(d.Min(), cell.trim_domain.Min()),
+		std::min(d.Max(), cell.trim_domain.Max()));
+	    if (!part.trim_domain.IsIncreasing())
+		continue;
+	    int piece_sign = 0;
+	    supported = brep_frame_pieces(bs, scratch, part, tangent, study, limit, piece_sign);
+	    if (!supported || !piece_sign || (sign && sign != piece_sign)) {
+		sign = 0;
+		break;
+	    }
+	    sign = piece_sign;
+	}
+    }
+    if (!supported) {
+	if (!study.exhausted)
+	    study.unsupported_cells++;
+	return 0;
+    }
+    if (sign)
+	study.regular_cells++;
+    else
+	study.ambiguous_cells++;
+    return sign;
 }
 
 
@@ -19020,7 +19218,8 @@ brep_interval_edge_face_frame_at(const struct brep_specific *bs,
 static void
 brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
     const ON_BrepEdge &edge, const ON_3dVector &axis, size_t projection_limit,
-    size_t gap_limit, rt_brep_edge_projection_result &result)
+    size_t gap_limit, rt_brep_edge_projection_result &result,
+    brep_frame_study *frames, size_t frame_limit)
 {
     result.retry_cells = std::min(record.span_count, projection_limit);
     if (record.span_count > projection_limit) {
@@ -19075,21 +19274,52 @@ brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
     // A full-span tangent enclosure also covers every retained subcell.
     // Test regularity and incident orientation only, not sector ownership.
     result.frame_cells = scratch.edge_trim_cells.size();
+    if (!result.frame_cells)
+	return;
+    struct incident_pair {
+	int sign[2] = {};
+	bool failed = false;
+    };
+    std::vector<incident_pair> pairs;
+    if (frames) {
+	frames->edge_index = record.edge_index;
+	frames->conversion_bound = result.conversion_bound;
+	pairs.resize(record.span_count);
+    }
+    // The frame pass has its own allowance, capped at the same work
+    // limit as the discrepancy pass. Include all retry pieces.
+    const size_t piece_limit = std::min(frame_limit, BREP_SEAM_BOUND_CELL_BUDGET);
     for (const auto &cell : scratch.edge_trim_cells) {
+	const size_t index = cell.edge_span - record.span_begin;
 	const auto &span = bs->edge_spans[cell.edge_span];
 	brep_interval_vector point, tangent;
-	brep_interval_edge_face_frame frame;
-	if (!brep_interval_curve_geometry(span, span.edge_domain, point, tangent,
-		&spans[cell.edge_span - record.span_begin]))
+	if (!brep_interval_curve_geometry(span, span.edge_domain, point, tangent, &spans[index])) {
+	    if (frames) {
+		pairs[index].failed = true;
+		frames->unsupported_cells++;
+	    }
 	    continue;
+	}
 	result.tangent_bounds++;
-	if (!brep_interval_edge_face_frame_at(bs, cell, frame, &scratch))
+	brep_interval_edge_face_frame frame;
+	if (brep_interval_edge_face_frame_at(bs, cell, frame, &scratch)) {
+	    result.face_bounds++;
+	    if (brep_frame_orientation(tangent, frame))
+		result.regular_frames++;
+	}
+	if (!frames || frames->exhausted)
 	    continue;
-	result.face_bounds++;
-	const auto orientation = brep_interval_vector_dot(
-	    brep_interval_vector_cross(tangent, frame.interior_conormal), frame.outward_normal);
-	if (orientation.minimum > 0.0 || orientation.maximum < 0.0)
-	    result.regular_frames++;
+	const int sign = brep_partition_frame(*bs, scratch, cell, tangent, *frames, piece_limit);
+	auto &pair = pairs[index];
+	const int side = cell.trim_index == edge.m_ti[0] ? 0 : 1;
+	if (!sign || (pair.sign[side] && pair.sign[side] != sign))
+	    pair.failed = true;
+	pair.sign[side] = sign;
+    }
+    if (frames && !frames->exhausted) {
+	frames->paired.reserve(pairs.size());
+	for (const auto &pair : pairs)
+	    frames->paired.push_back(!pair.failed && pair.sign[0] && pair.sign[0] == -pair.sign[1]);
     }
 }
 
@@ -19722,7 +19952,7 @@ brep_edge_box_candidate(const ON_Ray &ray, const ON_BoundingBox &box,
 
 extern "C" int
 _rt_brep_edge_filter_test(const struct soltab *stp, const fastf_t origin[3],
-    const fastf_t direction[3], struct rt_brep_edge_filter_result *result)
+    const fastf_t direction[3], struct rt_brep_edge_filter_result *result, const brep_frame_study *frames)
 {
     if (!stp || !stp->st_specific || !origin || !direction || !result ||
 	    VINVALID(origin) || VINVALID(direction) || !(MAGSQ(direction) > DBL_MIN))
@@ -19751,6 +19981,16 @@ _rt_brep_edge_filter_test(const struct soltab *stp, const fastf_t origin[3],
 	for (size_t i = 0; i < record.span_count; ++i) {
 	    const auto &span = bs->edge_spans[record.span_begin + i];
 	    const bool keep = candidate && brep_edge_box_candidate(ray, span.bbox, tolerance);
+	    // Use whole knot spans as a conservative ray-local cover.
+	    // Include the source conversion bound independently of the
+	    // original filter, which measures converted geometry only.
+	    if (frames && frames->edge_index == record.edge_index &&
+		    brep_edge_box_candidate(ray, span.bbox,
+			brep_interval_step(tolerance + frames->conversion_bound, true))) {
+		result->local_spans++;
+		if (i < frames->paired.size() && frames->paired[i])
+		    result->paired_spans++;
+	    }
 	    retained = retained || keep;
 	    // Always run the existing distance search, even for excluded
 	    // spans. This comparison measures losses, never certifies misses.

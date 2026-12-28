@@ -92,6 +92,21 @@ struct brep_edge_trim_cell {
 };
 
 
+// Cached by the diagnostic replay only. A span needs complete,
+// oppositely oriented frames on both incident trims.
+struct brep_frame_study {
+    int edge_index = -1;
+    double conversion_bound = 0.0;
+    std::vector<bool> paired;
+    size_t crossed_cells = 0;
+    size_t surface_pieces = 0;
+    size_t regular_cells = 0;
+    size_t unsupported_cells = 0;
+    size_t ambiguous_cells = 0;
+    bool exhausted = false;
+};
+
+
 struct brep_edge_record {
     ON_BoundingBox bbox;
     double bbox_coordinate_scale = 0.0;
