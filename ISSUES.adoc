@@ -2026,7 +2026,7 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
   import/export support
 
 * add glTF exporter (.gltf and .glb file formats)
-  [PARTIAL] gltf importer exists (src/conv/gltf/gltf-g.cpp, plugins/gltf/gltf_read.cpp); export only via generic assimp plugin, no dedicated gltf exporter
+  [DONE] native exporter in src/libgcv/plugins/gltf/gltf_write.cpp; importer in src/conv/gltf/gltf-g.cpp, plugins/gltf/gltf_read.cpp
 
 * add 3MF importer/exporter (3D printing file format like STL that
   supports materials, colors, and other information.)
