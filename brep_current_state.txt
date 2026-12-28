@@ -11,6 +11,54 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 SOURCE NURBS AND PER-EDGE RETRIES
+
+Use the --edge-study replay below. The original exact join and
+lift checks remain controls. A second diagnostic works on the
+original positive-weight 3D NURBS with a full, forward proxy and
+identical parameter domains. It requires strict rational control
+projections, continuous knots and exact coverage of every nonempty
+knot span. The retry encloses the source Bernstein controls by
+interval blossom evaluation. It bounds the pointwise conversion
+error using the homogeneous differences and a positive weight
+lower bound. Recompute this error for each gap subcell, including
+the nominal split error. Enclose both source and converted controls
+before bounding full-span positions and tangents.
+
+The replay caches one result per distinct edge of the prepared
+solid. Scratch results never modify preparation or publication.
+Both stages have independent caps of 4096 cells. The directed box
+test starves each stage by one cell, retries at the exact limits
+and rejects one ULP of missing domain coverage. Other controls
+include a jump, a projection reversal and a weight of 2^-32.
+
+Both microphone depths matched all 98 directed intervals. All
+prior CSV fields were unchanged. Diagnostic fields agreed across
+depths and directions. Each target below had zero prep cells.
+Ordinary prep spent all 4096 cells in each pool on other edges.
+Moving either target last thus leaves zero in both pools. The
+private allowances give the same capacity as putting it first.
+
+    edge     rays   projection   gap cells   gap class
+     879       70          190         116   inside
+    1826        2          135         214   ambiguous
+
+Both edges pass source and lifted projections and the topology
+endpoint checks. On 879 the conversion bound is 1.67e-13 mm or
+less and the gap interval is [0.33239, 0.48299] mm against
+1.26301 mm tolerance. All 116 side cells have edge tangent bounds.
+54 also bound the incident frame with a definite orientation.
+A temporary trace found no single prepared surface span containing
+the UV box for the other 62 cells, 19 on trim 1122 and 43 on
+trim 1242. These are whole-cell checks, not ray-local decisions.
+
+On 1826 the conversion bound is below 4.47e-13 mm. The gap
+interval [0.08791, 0.10912] mm straddles 0.10733 mm. No frames
+are retained. Edge 416 reaches the trim depth limit of 24 after
+56 projection cells. The four other candidate edges fail the
+source screen. Two directions have no common edge. No curved
+owner or production fallback change follows from these results.
+
 2026-12-28 DIAGNOSTIC EDGE CLASSIFICATION AND FILTERING
 
 Run bench/brep_replay.py with rt_brep_ray, the converted GTA02

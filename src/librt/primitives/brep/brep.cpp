@@ -3557,6 +3557,11 @@ brep_affine_seam_bound(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
     double &upper);
 
 
+struct brep_source_span;
+static bool brep_source_cell_error(const brep_source_span *source, size_t begin,
+    const brep_discrepancy_cell &cell, double &error);
+
+
 static bool
 brep_bound_edge_trim_discrepancy(const struct brep_specific *bs,
     const brep_edge_record &record, const ON_BrepEdge &edge,
@@ -3565,7 +3570,7 @@ brep_bound_edge_trim_discrepancy(const struct brep_specific *bs,
     size_t cell_budget, double &lower, double &upper, int &proof_class,
     size_t &cell_count, size_t &maximum_depth, bool &exhausted,
     std::vector<brep_edge_trim_cell> &bounded_cells,
-    std::vector<brep_trim_span> &bounded_spans)
+    std::vector<brep_trim_span> &bounded_spans, const brep_source_span *source)
 {
     const size_t maximum_subdivision_depth = 24;
     exhausted = false;
@@ -3650,7 +3655,7 @@ brep_bound_edge_trim_discrepancy(const struct brep_specific *bs,
     // Keep the same span evidence, topology checks and cell budget.
     // Only a strict inside result may bypass general subdivision.
     double affine_upper;
-    if (cell_budget && stack.size() == 1 && bounded_spans.size() == 1 &&
+    if (!source && cell_budget && stack.size() == 1 && bounded_spans.size() == 1 &&
 	    bounded_spans.front().trim_domain == trim_domain &&
 	    stack.front().edge_domain == edge_domain &&
 	    brep_affine_seam_bound(edge, trim, affine_upper) && affine_upper < envelope) {
@@ -3674,6 +3679,13 @@ brep_bound_edge_trim_discrepancy(const struct brep_specific *bs,
 	if (!brep_discrepancy_cell_bounds(bs, edge, trim, bounded_spans, cell,
 		cell_lower, cell_upper))
 	    return false;
+	if (source) {
+	    double error;
+	    if (!brep_source_cell_error(source, record.span_begin, cell, error))
+		return false;
+	    cell_lower = std::max(0.0, brep_interval_step(cell_lower - error, false));
+	    cell_upper = brep_interval_step(cell_upper + error, true);
+	}
 	/* Once one cell is strictly outside, its lower bound is enough to
 	 * reject seam repair.  Bound the remaining partition cells without
 	 * further refinement so the reported aggregate stays conservative. */
@@ -3777,20 +3789,21 @@ brep_bound_edge_trim_discrepancy(const struct brep_specific *bs,
 
 
 static void
-brep_bound_edge_discrepancies(struct brep_specific *bs)
+brep_bound_edge_discrepancies(const struct brep_specific *bs, brep_certification_data &out,
+    size_t remaining_cells = BREP_SEAM_BOUND_CELL_BUDGET,
+    const brep_source_span *source = nullptr)
 {
     if (!bs || !bs->brep)
 	return;
-    bs->edge_trim_cells.clear();
-    bs->edge_trim_spans.clear();
+    out.edge_trim_cells.clear();
+    out.edge_trim_spans.clear();
     const ON_Brep &brep = *bs->brep;
-    size_t remaining_cells = BREP_SEAM_BOUND_CELL_BUDGET;
     for (std::vector<brep_edge_record>::iterator record_it =
-	    bs->edge_records.begin(); record_it != bs->edge_records.end();
+	    out.edge_records.begin(); record_it != out.edge_records.end();
 	    ++record_it) {
 	brep_edge_record &record = *record_it;
 	record.trim_cell_begin[0] = record.trim_cell_begin[1] =
-	    bs->edge_trim_cells.size();
+	    out.edge_trim_cells.size();
 	record.trim_cell_count[0] = record.trim_cell_count[1] = 0;
 	if (!record.supported || !record.correspondence_supported ||
 		record.edge_index < 0 ||
@@ -3852,7 +3865,7 @@ brep_bound_edge_discrepancies(struct brep_specific *bs)
 		    record.discrepancy_bound_tolerance, remaining_cells,
 		    side_lower, side_upper, side_class, side_cells, side_depth,
 		    side_exhausted, retained_side_cells[side],
-		    retained_side_spans[side])) {
+		    retained_side_spans[side], source)) {
 		total_cells += side_cells;
 		total_depth = std::max(total_depth, side_depth);
 		remaining_cells -= std::min(remaining_cells, side_cells);
@@ -3886,7 +3899,7 @@ brep_bound_edge_discrepancies(struct brep_specific *bs)
 		    record.frame_interval_supported) {
 		for (int side = 0; side < 2; ++side) {
 		    const size_t trim_span_begin =
-			bs->edge_trim_spans.size();
+			out.edge_trim_spans.size();
 		    std::sort(retained_side_cells[side].begin(),
 			retained_side_cells[side].end(),
 			[](const brep_edge_trim_cell &first,
@@ -3899,13 +3912,13 @@ brep_bound_edge_discrepancies(struct brep_specific *bs)
 			    cell_it != retained_side_cells[side].end(); ++cell_it) {
 			cell_it->trim_span_begin += trim_span_begin;
 		    }
-		    bs->edge_trim_spans.insert(bs->edge_trim_spans.end(),
+		    out.edge_trim_spans.insert(out.edge_trim_spans.end(),
 			retained_side_spans[side].begin(),
 			retained_side_spans[side].end());
-		    record.trim_cell_begin[side] = bs->edge_trim_cells.size();
+		    record.trim_cell_begin[side] = out.edge_trim_cells.size();
 		    record.trim_cell_count[side] =
 			retained_side_cells[side].size();
-		    bs->edge_trim_cells.insert(bs->edge_trim_cells.end(),
+		    out.edge_trim_cells.insert(out.edge_trim_cells.end(),
 			retained_side_cells[side].begin(),
 			retained_side_cells[side].end());
 		}
@@ -5382,7 +5395,7 @@ brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
     record(times.surface_us);
     brep_certify_edge_correspondences(bs);
     record(times.correspondence_us);
-    brep_bound_edge_discrepancies(bs);
+    brep_bound_edge_discrepancies(bs, *bs);
     record(times.discrepancy_us);
     brep_build_vertex_data(bs);
     record(times.vertex_us);
@@ -9506,15 +9519,154 @@ brep_certify_edge_correspondences(struct brep_specific *bs)
 }
 
 
-// Screen the original control chain before independent Bezier conversions
-// can round a common endpoint two ways. Require continuity at every knot
-// and strictly increasing rational projections, including at the ends.
-// A successful screen does not bind the converted spans to this curve.
-static bool
-brep_source_projection_increasing(const ON_BrepEdge &edge, const ON_3dVector &axis)
+static double
+brep_interval_absolute_upper(const brep_interval &value)
 {
-    ON_NurbsCurve curve;
-    if (edge.GetNurbForm(curve) != 1 || !curve.IsValid() || curve.Dimension() != 3)
+    return std::max(fabs(value.minimum), fabs(value.maximum));
+}
+
+
+static brep_interval
+brep_interval_difference(double x, double y)
+{
+    return brep_interval_expanded(x - y, x - y);
+}
+
+
+// Enclose the original homogeneous polynomial on each nonempty knot
+// interval. Its Bernstein controls are the blossoms at p-i copies of
+// the left knot and i copies of the right knot. OpenNURBS omits the
+// first and last knots of the conventional de Boor knot vector.
+struct brep_source_span {
+    ON_Interval domain;
+    int order;
+    brep_interval cv[4][BREP_DIRECT_BEZIER_MAX_ORDER];
+};
+
+
+static bool
+brep_source_blossoms(const ON_NurbsCurve &curve, int span, brep_source_span &out)
+{
+    const int p = curve.Degree();
+    out.order = p + 1;
+    out.domain = ON_Interval(curve.Knot(span + p - 1), curve.Knot(span + p));
+    if (!out.domain.IsIncreasing())
+	return false;
+    for (int i = 0; i <= p; ++i) {
+	brep_interval work[BREP_DIRECT_BEZIER_MAX_ORDER][4];
+	for (int j = 0; j <= p; ++j) {
+	    ON_4dPoint cv;
+	    if (!curve.GetCV(span + j, cv) || !cv.IsValid() || !(cv.w > 0.0))
+		return false;
+	    for (int c = 0; c < 4; ++c)
+		work[j][c] = {cv[c], cv[c]};
+	}
+	for (int r = 1; r <= p; ++r) {
+	    const double x = r <= p - i ? out.domain.Min() : out.domain.Max();
+	    for (int j = p; j >= r; --j) {
+		const double a = curve.Knot(span + j - 1);
+		const double b = curve.Knot(span + j + p - r);
+		if (!(a < b) || x < a || x > b)
+		    return false;
+		if (brep_exact_equal(x, b))
+		    continue;
+		if (brep_exact_equal(x, a)) {
+		    for (int c = 0; c < 4; ++c)
+			work[j][c] = work[j - 1][c];
+		    continue;
+		}
+		brep_interval left, right;
+		const auto width = brep_interval_difference(b, a);
+		if (!brep_interval_divide(brep_interval_difference(b, x), width, left) ||
+			!brep_interval_divide(brep_interval_difference(x, a), width, right))
+		    return false;
+		for (int c = 0; c < 4; ++c)
+		    work[j][c] = brep_interval_add(brep_interval_multiply(left, work[j - 1][c]),
+			brep_interval_multiply(right, work[j][c]));
+	    }
+	}
+	for (int c = 0; c < 4; ++c)
+	    out.cv[c][i] = work[p][c];
+    }
+    return true;
+}
+
+
+// Compare at equal local parameters. For source X/W and converted P=Y/V,
+// X/W - P = ((X-Y) - P*(W-V))/W. Bernstein convexity bounds each
+// homogeneous difference and the positive-weight rational hull bounds P.
+// Sum coordinate bounds to avoid rounding down a Euclidean norm.
+static bool
+brep_source_position_error(const brep_source_span &source,
+    const ON_BezierCurve &curve, double &error)
+{
+    if (curve.CVCount() != source.order || curve.Dimension() != 3)
+	return false;
+    double difference[4] = {};
+    double magnitude[3] = {};
+    double minimum_weight = DBL_MAX;
+    for (int i = 0; i < source.order; ++i) {
+	ON_4dPoint cv;
+	if (!curve.GetCV(i, cv) || !cv.IsValid() || !(cv.w > 0.0))
+	    return false;
+	minimum_weight = std::min(minimum_weight, source.cv[3][i].minimum);
+	for (int c = 0; c < 4; ++c) {
+	    const auto delta = brep_interval_add(source.cv[c][i], {-cv[c], -cv[c]});
+	    if (!std::isfinite(delta.minimum) || !std::isfinite(delta.maximum))
+		return false;
+	    difference[c] = std::max(difference[c], brep_interval_absolute_upper(delta));
+	    if (c < 3)
+		magnitude[c] = std::max(magnitude[c], brep_interval_step(fabs(cv[c]) / cv.w, true));
+	}
+    }
+    if (!(minimum_weight > 0.0))
+	return false;
+    error = 0.0;
+    for (int c = 0; c < 3; ++c) {
+	const double shift = brep_interval_step(magnitude[c] * difference[3], true);
+	const double numerator = brep_interval_step(difference[c] + shift, true);
+	error = brep_interval_step(error + brep_interval_step(numerator / minimum_weight, true), true);
+    }
+    return std::isfinite(error);
+}
+
+
+// Recompute from the original domain for every child. This also covers
+// rounding in the nominal midpoint, split and parameter normalization.
+static bool
+brep_source_cell_error(const brep_source_span *spans, size_t begin,
+    const brep_discrepancy_cell &cell, double &error)
+{
+    const auto &span = spans[cell.edge_span - begin];
+    if (cell.edge_domain == span.domain)
+	return brep_source_position_error(span, cell.edge_curve, error);
+    const double a = span.domain.Min();
+    const double b = cell.edge_domain.Min();
+    const double c = cell.edge_domain.Max();
+    const double d = span.domain.Max();
+    if (!(a <= b && b < c && c <= d))
+	return false;
+    brep_interval upper, lower;
+    const auto prefix = brep_interval_difference(c, a);
+    if (!brep_interval_divide(prefix, brep_interval_difference(d, a), upper) ||
+	    !brep_interval_divide(brep_interval_difference(b, a), prefix, lower))
+	return false;
+    brep_source_span child;
+    child.order = span.order;
+    for (int k = 0; k < 4; ++k) {
+	brep_interval left[BREP_DIRECT_BEZIER_MAX_ORDER];
+	brep_interval unused[BREP_DIRECT_BEZIER_MAX_ORDER];
+	brep_interval_bezier_split(span.cv[k], span.order, upper, left, unused);
+	brep_interval_bezier_split(left, span.order, lower, unused, child.cv[k]);
+    }
+    return brep_source_position_error(child, cell.edge_curve, error);
+}
+
+
+static bool
+brep_source_projection_increasing(const ON_NurbsCurve &curve, const ON_3dVector &axis)
+{
+    if (!curve.IsValid() || curve.Dimension() != 3)
 	return false;
     const int degree = curve.Degree();
     for (int i = degree; i < curve.KnotCount(); ++i) {
@@ -9538,12 +9690,68 @@ brep_source_projection_increasing(const ON_BrepEdge &edge, const ON_3dVector &ax
 }
 
 
+// A knot of multiplicity p+1 can disconnect two increasing pieces.
+// With multiplicity <= p they meet, and knot insertion on positive
+// weights preserves the strict order of projected source controls.
+static bool
+brep_bind_source_spans(const ON_NurbsCurve &curve, const ON_3dVector &axis,
+    const brep_edge_span *prepared, size_t count, std::vector<brep_source_span> &spans,
+    double &bound)
+{
+    if (curve.Order() < 2 || curve.Order() > BREP_DIRECT_BEZIER_MAX_ORDER ||
+	    !brep_source_projection_increasing(curve, axis))
+	return false;
+    bound = 0.0;
+    const int degree = curve.Degree();
+    for (int i = 0; i <= curve.CVCount() - curve.Order(); ++i) {
+	if (!(curve.Knot(i + degree - 1) < curve.Knot(i + degree)))
+	    continue;
+	const size_t index = spans.size();
+	if (index >= count)
+	    return false;
+	spans.emplace_back();
+	auto &span = spans.back();
+	if (!brep_source_blossoms(curve, i, span))
+	    return false;
+	ON_BezierCurve control;
+	if (prepared) {
+	    if (prepared[index].edge_domain != span.domain)
+		return false;
+	} else if (!curve.ConvertSpanToBezier(i, control)) {
+	    return false;
+	}
+	double error;
+	if (!brep_source_position_error(span, prepared ? prepared[index].curve : control, error))
+	    return false;
+	bound = std::max(bound, error);
+    }
+    return spans.size() == count && count > 0;
+}
+
+
+extern "C" int
+_rt_brep_source_projection_test(const void *nurbs_curve, fastf_t *conversion_bound)
+{
+    const auto *curve = static_cast<const ON_NurbsCurve *>(nurbs_curve);
+    if (!curve || !conversion_bound || !curve->IsValid())
+	return 0;
+    std::vector<brep_source_span> spans;
+    return brep_bind_source_spans(*curve, ON_3dVector::XAxis, nullptr, curve->SpanCount(),
+	spans, *conversion_bound);
+}
+
+
+static void brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
+    const ON_BrepEdge &edge, const ON_3dVector &axis, size_t projection_limit,
+    size_t gap_limit, rt_brep_edge_projection_result &result);
+
+
 // A fresh budget distinguishes the solid-wide cutoff from a failed
 // projection. Test both lifts even if the edge itself failed. No copied
 // or live preparation record gets authority from this experiment.
 extern "C" int
 _rt_brep_edge_projection_test(const struct soltab *stp, int edge_index,
-    struct rt_brep_edge_projection_result *result)
+    struct rt_brep_edge_projection_result *result, size_t projection_limit, size_t gap_limit)
 {
     if (!stp || !stp->st_specific || !result)
 	return 0;
@@ -9561,7 +9769,9 @@ _rt_brep_edge_projection_test(const struct soltab *stp, int edge_index,
     *result = {};
     size_t remaining = BREP_SEAM_CORRESPONDENCE_CELL_BUDGET;
     bool exhausted = false;
-    result->source_increasing = brep_source_projection_increasing(edge, axis);
+    ON_NurbsCurve nurbs;
+    result->source_increasing = edge.GetNurbForm(nurbs) == 1 &&
+	brep_source_projection_increasing(nurbs, axis);
     result->edge_projected = brep_certify_projected_edge(bs, *record,
 	axis, remaining, result->edge_cells, exhausted);
     result->spans = record->span_count;
@@ -9590,6 +9800,9 @@ _rt_brep_edge_projection_test(const struct soltab *stp, int edge_index,
     result->trim_projected[0] = trims[0];
     result->trim_projected[1] = trims[1];
     result->exhausted = exhausted;
+    brep_retry_edge_proofs(bs, *record, edge, axis,
+	std::min(projection_limit, BREP_SEAM_CORRESPONDENCE_CELL_BUDGET),
+	std::min(gap_limit, BREP_SEAM_BOUND_CELL_BUDGET), *result);
     return 1;
 }
 
@@ -11189,13 +11402,6 @@ brep_expansion_surface_taylor_term(
 }
 
 
-static double
-brep_interval_absolute_upper(const brep_interval &value)
-{
-    return std::max(fabs(value.minimum), fabs(value.maximum));
-}
-
-
 // For aligned segments, the difference at any interior parameter is a
 // convex combination of the two endpoint differences. This pairing bounds
 // both directed distances. It does not give a lower bound on the gap.
@@ -11217,9 +11423,6 @@ brep_affine_seam_bound(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
     if (patch && (!patch->GetCV(0, 0, a) || !patch->GetCV(1, 0, b) ||
 	    !patch->GetCV(0, 1, c) || !patch->GetCV(1, 1, d)))
 	return false;
-    const auto difference = [](double x, double y) {
-	return brep_interval_expanded(x - y, x - y);
-    };
     upper = 0.0;
     for (int end = 0; end < 2; ++end) {
 	const ON_3dPoint xyz = end ? edge.PointAtEnd() : edge.PointAtStart();
@@ -11232,13 +11435,13 @@ brep_affine_seam_bound(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
 	for (int dir = 0; dir < 2; ++dir) {
 	    const ON_Interval domain = s->Domain(dir);
 	    if (!domain.Includes(uv[dir]) ||
-		    !brep_interval_divide(difference(uv[dir], domain.Min()),
-			difference(domain.Max(), domain.Min()), parameter[dir]))
+		    !brep_interval_divide(brep_interval_difference(uv[dir], domain.Min()),
+			brep_interval_difference(domain.Max(), domain.Min()), parameter[dir]))
 		return false;
 	    if (plane) {
 		const ON_Interval e = plane->Extents(dir);
 		parameter[dir] = brep_interval_add({e.Min(), e.Min()},
-		    brep_interval_multiply(difference(e.Max(), e.Min()), parameter[dir]));
+		    brep_interval_multiply(brep_interval_difference(e.Max(), e.Min()), parameter[dir]));
 	    }
 	}
 	double distance = 0.0;
@@ -11246,18 +11449,19 @@ brep_affine_seam_bound(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
 	    brep_interval delta;
 	    if (plane) {
 		const ON_Plane &frame = plane->m_plane;
-		delta = difference(frame.origin[k], xyz[k]);
+		delta = brep_interval_difference(frame.origin[k], xyz[k]);
 		delta = brep_interval_add(delta, brep_interval_scale(frame.xaxis[k], parameter[0]));
 		delta = brep_interval_add(delta, brep_interval_scale(frame.yaxis[k], parameter[1]));
 	    } else {
-		delta = difference(a[k], xyz[k]);
+		delta = brep_interval_difference(a[k], xyz[k]);
 		delta = brep_interval_add(delta,
-		    brep_interval_multiply(difference(b[k], a[k]), parameter[0]));
+		    brep_interval_multiply(brep_interval_difference(b[k], a[k]), parameter[0]));
 		delta = brep_interval_add(delta,
-		    brep_interval_multiply(difference(c[k], a[k]), parameter[1]));
+		    brep_interval_multiply(brep_interval_difference(c[k], a[k]), parameter[1]));
 		// Equal floating-point control differences may conceal a
 		// small twist. Enclose its full contribution for uv in [0,1]^2.
-		const auto twist = brep_interval_add(difference(d[k], c[k]), difference(a[k], b[k]));
+		const auto twist = brep_interval_add(brep_interval_difference(d[k], c[k]),
+		    brep_interval_difference(a[k], b[k]));
 		delta = brep_interval_add(delta, brep_interval_multiply(twist, {0.0, 1.0}));
 	    }
 	    // The one-norm also bounds Euclidean distance.
@@ -18161,7 +18365,7 @@ brep_revolution_excluded(const ON_RevSurface &surface, const BBNode &leaf,
 static bool
 brep_interval_curve_geometry(const brep_edge_span &span,
     const ON_Interval &edge_domain, brep_interval_vector &point,
-    brep_interval_vector &tangent)
+    brep_interval_vector &tangent, const brep_source_span *enclosure = nullptr)
 {
     const int order = span.curve.CVCount();
     if (!span.edge_domain.IsIncreasing() || !edge_domain.IsIncreasing() ||
@@ -18189,8 +18393,15 @@ brep_interval_curve_geometry(const brep_edge_span &span,
 	if (!span.curve.GetCV(i, cv) || !cv.IsValid() ||
 		!(cv.w > 0.0) || !std::isfinite(cv.w))
 	    return false;
-	for (int component = 0; component < 4; ++component)
-	    source[component][i] = {cv[component], cv[component]};
+	for (int component = 0; component < 4; ++component) {
+	    auto &value = source[component][i];
+	    value = {cv[component], cv[component]};
+	    if (enclosure) {
+		const auto &original = enclosure->cv[component][i];
+		value.minimum = std::min(value.minimum, original.minimum);
+		value.maximum = std::max(value.maximum, original.maximum);
+	    }
+	}
     }
     for (int component = 0; component < 4; ++component) {
 	if (!brep_interval_bezier_restrict(source[component], order,
@@ -18552,7 +18763,7 @@ brep_build_span_normal_hulls(struct brep_specific *bs)
  * only by a positive scalar, which preserves every homogeneous frame sign
  * used by the seam theorem. */
 static bool
-brep_interval_trim_cell_geometry(const struct brep_specific *bs,
+brep_interval_trim_cell_geometry(const brep_certification_data *bs,
     const brep_edge_trim_cell &cell, brep_interval uv[2],
     brep_interval derivative[2])
 {
@@ -18702,7 +18913,8 @@ struct brep_interval_edge_face_frame {
 
 static bool
 brep_interval_edge_face_frame_at(const struct brep_specific *bs,
-    const brep_edge_trim_cell &cell, brep_interval_edge_face_frame &frame)
+    const brep_edge_trim_cell &cell, brep_interval_edge_face_frame &frame,
+    const brep_certification_data *scratch = nullptr)
 {
     if (!bs || !bs->brep || cell.trim_index < 0 ||
 	    cell.trim_index >= bs->brep->m_T.Count() ||
@@ -18745,7 +18957,7 @@ brep_interval_edge_face_frame_at(const struct brep_specific *bs,
 	if (!std::isfinite(varying_delta) ||
 		std::fpclassify(varying_delta) == FP_ZERO)
 	    return false;
-    } else if (!brep_interval_trim_cell_geometry(bs, cell, frame.uv,
+    } else if (!brep_interval_trim_cell_geometry(scratch ? scratch : bs, cell, frame.uv,
 	    trim_derivative)) {
 	return false;
     }
@@ -18800,6 +19012,85 @@ brep_interval_edge_face_frame_at(const struct brep_specific *bs,
 	loop_tangent);
     frame.face_index = face->m_face_index;
     return true;
+}
+
+
+// A retry owns its budgets and all its outputs. Never inherit a success
+// flag, a partial partition or the solid's remaining capacity.
+static void
+brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
+    const ON_BrepEdge &edge, const ON_3dVector &axis, size_t projection_limit,
+    size_t gap_limit, rt_brep_edge_projection_result &result)
+{
+    result.retry_cells = std::min(record.span_count, projection_limit);
+    if (record.span_count > projection_limit) {
+	result.retry_exhausted = true;
+	return;
+    }
+
+    // A trimmed, reversed or reparameterized proxy needs its own proof
+    // of the parameter map. The converted chain remains a control only.
+    const auto *curve = ON_NurbsCurve::Cast(edge.ProxyCurve());
+    if (!curve || edge.ProxyCurveIsReversed() || curve->Domain() != edge.ProxyCurveDomain() ||
+	    curve->Domain() != edge.Domain() || !record.span_count ||
+	    record.span_begin > bs->edge_spans.size() ||
+	    record.span_count > bs->edge_spans.size() - record.span_begin)
+	return;
+    std::vector<brep_source_span> spans;
+    if (!brep_bind_source_spans(*curve, axis, &bs->edge_spans[record.span_begin],
+	    record.span_count, spans, result.conversion_bound))
+	return;
+    result.source_bound = true;
+    size_t remaining = projection_limit - result.retry_cells;
+    bool trims[2] = {};
+    bool exhausted = false;
+    brep_certify_projected_trims(bs, edge, axis, edge.PointAtStart(), remaining,
+	result.retry_cells, result.retry_depth, exhausted, trims);
+    result.retry_exhausted = exhausted;
+    if (exhausted || !trims[0] || !trims[1])
+	return;
+    result.retry_correspondence = true;
+
+    brep_certification_data scratch;
+    scratch.edge_records.emplace_back();
+    auto &target = scratch.edge_records.front();
+    target.edge_index = record.edge_index;
+    target.span_begin = record.span_begin;
+    target.span_count = record.span_count;
+    target.tolerance = record.tolerance;
+    target.model_tolerance = record.model_tolerance;
+    target.supported = record.supported;
+    target.correspondence_supported = true;
+    target.frame_interval_supported = true;
+    brep_bound_edge_discrepancies(bs, scratch, gap_limit, spans.data());
+    result.gap_cells = target.discrepancy_bound_cells;
+    result.gap_exhausted = target.discrepancy_bound_exhausted;
+    result.endpoints = target.discrepancy_endpoints_certified;
+    result.gap_class = target.discrepancy_proof_class;
+    if (target.discrepancy_bounded) {
+	result.gap_lower = target.discrepancy_lower_bound;
+	result.gap_upper = target.discrepancy_upper_bound;
+    }
+
+    // A full-span tangent enclosure also covers every retained subcell.
+    // Test regularity and incident orientation only, not sector ownership.
+    result.frame_cells = scratch.edge_trim_cells.size();
+    for (const auto &cell : scratch.edge_trim_cells) {
+	const auto &span = bs->edge_spans[cell.edge_span];
+	brep_interval_vector point, tangent;
+	brep_interval_edge_face_frame frame;
+	if (!brep_interval_curve_geometry(span, span.edge_domain, point, tangent,
+		&spans[cell.edge_span - record.span_begin]))
+	    continue;
+	result.tangent_bounds++;
+	if (!brep_interval_edge_face_frame_at(bs, cell, frame, &scratch))
+	    continue;
+	result.face_bounds++;
+	const auto orientation = brep_interval_vector_dot(
+	    brep_interval_vector_cross(tangent, frame.interior_conormal), frame.outward_normal);
+	if (orientation.minimum > 0.0 || orientation.maximum < 0.0)
+	    result.regular_frames++;
+    }
 }
 
 

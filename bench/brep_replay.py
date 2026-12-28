@@ -230,7 +230,12 @@ EDGE_FIELDS = (
     "evaluation_failures", "lost_near", "screened", "correspondence", "authorized",
     "prep_cells", "prep_exhausted", "tested", "spans", "monotone_spans",
     "unequal_joins", "max_join_gap_mm", "fresh_edge_cells", "source_increasing",
-    "edge_projected", "trim0_projected", "trim1_projected", "fresh_exhausted")
+    "edge_projected", "trim0_projected", "trim1_projected", "fresh_exhausted",
+    "prep_gap_cells", "prep_gap_exhausted", "source_bound", "conversion_bound_mm",
+    "retry_cells", "retry_correspondence", "retry_exhausted", "endpoints",
+    "gap_cells", "gap_class", "gap_upper_mm", "gap_exhausted", "frame_cells",
+    "regular_frames", "tangent_bounds", "face_bounds", "retry_depth",
+    "gap_lower_mm", "tolerance_mm", "solid_projection_cells", "solid_gap_cells")
 
 
 def edge_shots(args, region, data, starts):

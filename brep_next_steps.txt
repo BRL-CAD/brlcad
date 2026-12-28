@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 INCIDENT FRAME COVERAGE
+
+On edge 879, determine whether the 62 missing incident frames
+come from loose UV bounds, actual surface knot crossings or trim
+excursions outside the support. Start with trims 1122 and 1242.
+Intersect the retained cells with the ray-local edge domain and
+subdivide the corresponding trim intervals conservatively. Count
+complete two-sided frames per directed ray. Keep an explicit
+fallback for incomplete coverage, singular derivatives and
+unresolved one-sided limits at knots.
+
+On edge 1826, identify the straddling gap cells and distinguish
+the width cutoff from depth exhaustion and an actual excess.
+Increasing the solid-wide budget cannot resolve a geometric
+ambiguity. Keep the per-edge retry diagnostic while measuring
+these cases. Curved ownership, an independent transition oracle
+and conservative filtering of unproved lifts remain separate gates.
+
 2026-12-28 EDGE CORRESPONDENCE AND CAPACITY
 
 First, use edge 879 and edge 1826 to test a correspondence proof

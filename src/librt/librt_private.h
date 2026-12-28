@@ -2165,14 +2165,33 @@ struct rt_brep_edge_projection_result {
     int edge_projected;
     int trim_projected[2];
     int exhausted;
+    size_t retry_cells;
+    size_t retry_depth;
+    size_t gap_cells;
+    size_t frame_cells;
+    size_t tangent_bounds;
+    size_t face_bounds;
+    size_t regular_frames;
+    fastf_t conversion_bound;
+    fastf_t gap_lower;
+    fastf_t gap_upper;
+    int source_bound;
+    int retry_correspondence;
+    int retry_exhausted;
+    int endpoints;
+    int gap_class;
+    int gap_exhausted;
 };
 
 RT_EXPORT extern int _rt_brep_edge_filter_test(
     const struct soltab *stp, const fastf_t origin[3], const fastf_t direction[3],
     struct rt_brep_edge_filter_result *result);
+RT_EXPORT extern int _rt_brep_source_projection_test(
+    const void *nurbs_curve, fastf_t *conversion_bound);
 RT_EXPORT extern int _rt_brep_edge_projection_test(
     const struct soltab *stp, int edge_index,
-    struct rt_brep_edge_projection_result *result);
+    struct rt_brep_edge_projection_result *result,
+    size_t projection_limit, size_t gap_limit);
 
 RT_EXPORT extern int _rt_brep_shot_trace(
     struct soltab *stp, struct xray *rp, struct application *ap,

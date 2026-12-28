@@ -27,6 +27,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <random>
 #include <vector>
 
@@ -20096,6 +20097,100 @@ corner_crossing_observed(const rt_brep_shot_trace &trace, int edge,
 }
 
 
+static int
+check_source_projection()
+{
+    // Two quadratic pieces. A double interior knot is C0, a triple
+    // knot permits a genuine jump even with strictly ordered controls.
+    const auto check = [](bool jump, bool reverse, double weight) {
+	const int order = 3;
+	const int count = jump ? 2 * order : 2 * order - 1;
+	ON_NurbsCurve curve(3, true, order, count);
+	for (int i = 0; i < curve.KnotCount(); ++i) {
+	    const double knot = i < order - 1 ? 0.0 : (i >= count - 1 ? 1.0 : 0.5);
+	    if (!curve.SetKnot(i, knot))
+		return false;
+	}
+	for (int i = 0; i < count; ++i) {
+	    const double x = reverse && i == 2 ? 0.5 : (double)i;
+	    const double w = i == 1 ? weight : 1.0;
+	    if (!curve.SetCV(i, ON_4dPoint(x * w, 0.0, 0.0, w)))
+		return false;
+	}
+	double bound = 0.0;
+	const bool proved = _rt_brep_source_projection_test(&curve, &bound);
+	return proved == (!jump && !reverse && weight > 0.0) && std::isfinite(bound);
+    };
+    const double small_weight = std::ldexp(1.0, -32);
+    if (check(false, false, small_weight) && check(true, false, 1.0) &&
+	    check(false, true, 1.0) && check(false, false, -1.0))
+	return 0;
+    std::printf("FAIL: source projection controls\n");
+    return 1;
+}
+
+
+// Replace one box edge by the same line in a multi-span NURBS basis.
+// Run to completion, then starve each stage by exactly one cell.
+static int
+check_edge_retry_budget(struct rt_i *rtip)
+{
+    std::unique_ptr<ON_Brep> box(brep_test_unit_box());
+    const int index = box ? set_corner_reach(*box, ON_3dPoint(1, 1, 0), 0.1) : -1;
+    if (index < 0)
+	return 1;
+    auto &edge = box->m_E[index];
+    auto curve = std::make_unique<ON_NurbsCurve>();
+    if (edge.GetNurbForm(*curve) != 1 || !curve->IncreaseDegree(3) ||
+	    !curve->InsertKnot(curve->Domain().ParameterAt(1.0 / 3.0), 1))
+	return 1;
+    const int ci = box->AddEdgeCurve(curve.get());
+    if (ci < 0)
+	return 1;
+    curve.release();
+    if (!box->SetEdgeCurve(edge, ci))
+	return 1;
+    box->DestroyRuntimeCache(true);
+    struct soltab *stp = prep_brep_test_solid(rtip, box.release());
+    if (!stp)
+	return 1;
+    rt_brep_edge_projection_result full = {}, limited = {}, repeat = {};
+    bool ok = _rt_brep_edge_projection_test(stp, index, &full, SIZE_MAX, SIZE_MAX) &&
+	full.source_bound && full.retry_correspondence && full.endpoints &&
+	full.gap_class == RT_BREP_SEAM_GAP_INSIDE && full.gap_cells &&
+	full.frame_cells && full.regular_frames == full.frame_cells &&
+	_rt_brep_edge_projection_test(stp, index, &limited, full.retry_cells - 1, SIZE_MAX) &&
+	limited.retry_exhausted && !limited.retry_correspondence && !limited.gap_cells &&
+	_rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, full.gap_cells - 1) &&
+	limited.retry_correspondence && limited.gap_exhausted && !limited.frame_cells &&
+	limited.gap_class == RT_BREP_SEAM_GAP_UNAVAILABLE &&
+	_rt_brep_edge_projection_test(stp, index, &repeat, full.retry_cells, full.gap_cells) &&
+	repeat.retry_correspondence && repeat.gap_class == full.gap_class &&
+	repeat.regular_frames == full.regular_frames && EQUAL(repeat.gap_upper, full.gap_upper);
+    // Leave the exact converted curve unchanged, but remove one ULP
+    // of domain coverage. No amount of positional slack can fix it.
+    auto *bs = static_cast<brep_specific *>(stp->st_specific);
+    bool rejected = false;
+    for (auto &span : bs->edge_spans) {
+	if (span.edge_index != index)
+	    continue;
+	const auto saved = span.edge_domain;
+	span.edge_domain.Set(saved.Min(), std::nextafter(saved.Max(), saved.Min()));
+	rejected = _rt_brep_edge_projection_test(stp, index, &limited, SIZE_MAX, SIZE_MAX) &&
+	    !limited.source_bound && !limited.retry_correspondence && !limited.gap_cells;
+	span.edge_domain = saved;
+	break;
+    }
+    ok = ok && rejected;
+    free_solid(stp);
+    if (!ok)
+	std::printf("FAIL: edge retry source=%d cells=%zu gap=%zu/%d frames=%zu/%zu\n",
+	    full.source_bound, full.retry_cells, full.gap_cells, full.gap_class,
+	    full.regular_frames, full.frame_cells);
+    return ok ? 0 : 1;
+}
+
+
 // The same pair of outward crossings bounds an intersection of half
 // spaces on the box and their union at the reentrant corner of the L.
 // Check both orders without letting fallback agreement define the oracle.
@@ -20108,7 +20203,7 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
     constexpr double start = 4.0; // Outside both solids along every test line.
     const double tol = rtip->rti_tol.dist;
     auto trace = std::make_unique<rt_brep_shot_trace>();
-    int failures = 0;
+    int failures = check_source_projection() + check_edge_retry_budget(rtip);
     size_t fallback_differences = 0;
     for (bool concave : {false, true}) {
 	const ON_3dPoint corner = concave ? ON_3dPoint(-1, -1, 2) : ON_3dPoint(1, 1, 0);
@@ -20121,7 +20216,7 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 		return 1;
 	    }
 	    rt_brep_edge_projection_result projection = {};
-	    if (!_rt_brep_edge_projection_test(stp, edge, &projection) ||
+	    if (!_rt_brep_edge_projection_test(stp, edge, &projection, SIZE_MAX, SIZE_MAX) ||
 		    !projection.source_increasing || !projection.edge_projected ||
 		    !projection.trim_projected[0] || !projection.trim_projected[1] ||
 		    projection.exhausted) {
@@ -24594,9 +24689,22 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
 }
 
 
+// The proof depends only on prepared geometry. Charge it once per
+// distinct edge in this solid, including unsuccessful attempts.
+struct edge_replay_cache {
+    struct entry {
+	rt_brep_edge_projection_result projection = {};
+	bool tested = false;
+    };
+    std::map<int, entry> edges;
+    size_t prep_projection = 0;
+    size_t prep_gap = 0;
+};
+
+
 static bool
 replay_edge_study(struct soltab *solid, prepared_model &model,
-    const sampled_ray &ray, rt_brep_shot_trace &trace)
+    const sampled_ray &ray, rt_brep_shot_trace &trace, edge_replay_cache &cache)
 {
     const auto *bs = static_cast<const brep_specific *>(solid->st_specific);
     rt_brep_edge_filter_result filter = {};
@@ -24609,9 +24717,20 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
     edge_ownership_study study;
     const char *status = study_edge_ownership(*bs, trace, model.rtip->rti_tol.dist, study);
     const auto *edge = study.edge;
-    rt_brep_edge_projection_result projection = {};
-    const bool tested = edge && edge->supported &&
-	_rt_brep_edge_projection_test(solid, edge->edge_index, &projection);
+    if (cache.edges.empty()) {
+	// For an unvisited target these are also the exact prior costs
+	// if it moves to the end of the existing traversal.
+	for (const auto &record : bs->edge_records) {
+	    cache.prep_projection += record.correspondence_cells;
+	    cache.prep_gap += record.discrepancy_bound_cells;
+	}
+    }
+    const auto inserted = cache.edges.try_emplace(edge ? edge->edge_index : -1);
+    auto &entry = inserted.first->second;
+    if (inserted.second && edge && edge->supported)
+	entry.tested = _rt_brep_edge_projection_test(solid, edge->edge_index,
+	    &entry.projection, SIZE_MAX, SIZE_MAX);
+    const auto &projection = entry.projection;
     std::cout << status << ' ' << (edge ? edge->edge_index : -1)
 	<< ' ' << (study.owner ? study.owner->face_index : -1)
 	<< ' ' << trace.prepared_production_fallback
@@ -24623,13 +24742,25 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	<< ' ' << (edge && edge->correspondence_supported)
 	<< ' ' << (edge && edge->discrepancy_authorized)
 	<< ' ' << (edge ? edge->correspondence_cells : 0)
-	<< ' ' << (edge && edge->correspondence_exhausted) << ' ' << tested
+	<< ' ' << (edge && edge->correspondence_exhausted) << ' ' << entry.tested
 	<< ' ' << projection.spans << ' ' << projection.monotone_spans
 	<< ' ' << projection.unequal_joins << ' ' << projection.maximum_join_gap
 	<< ' ' << projection.edge_cells << ' ' << projection.source_increasing
 	<< ' ' << projection.edge_projected
 	<< ' ' << projection.trim_projected[0] << ' ' << projection.trim_projected[1]
-	<< ' ' << projection.exhausted;
+	<< ' ' << projection.exhausted
+	<< ' ' << (edge ? edge->discrepancy_bound_cells : 0)
+	<< ' ' << (edge && edge->discrepancy_bound_exhausted)
+	<< ' ' << projection.source_bound << ' ' << projection.conversion_bound
+	<< ' ' << projection.retry_cells << ' ' << projection.retry_correspondence
+	<< ' ' << projection.retry_exhausted << ' ' << projection.endpoints
+	<< ' ' << projection.gap_cells << ' ' << projection.gap_class
+	<< ' ' << projection.gap_upper << ' ' << projection.gap_exhausted
+	<< ' ' << projection.frame_cells << ' ' << projection.regular_frames
+	<< ' ' << projection.tangent_bounds << ' ' << projection.face_bounds
+	<< ' ' << projection.retry_depth << ' ' << projection.gap_lower
+	<< ' ' << (edge ? edge->tolerance : 0.0)
+	<< ' ' << cache.prep_projection << ' ' << cache.prep_gap;
     report_shot_intervals(intervals);
     return std::cout.good();
 }
@@ -24669,6 +24800,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     }
 
     moving_plane_audit audit;
+    edge_replay_cache edge_cache;
     struct soltab *solid = nullptr;
     std::unique_ptr<rt_brep_shot_trace> trace;
     if (audit_planes || hybrid || edge_study) {
@@ -24700,7 +24832,7 @@ replay_partitions(const char *database, const char *region, const char *distance
 	    continue;
 	}
 	if (edge_study) {
-	    valid = replay_edge_study(solid, model, ray, *trace);
+	    valid = replay_edge_study(solid, model, ray, *trace, edge_cache);
 	    if (!valid)
 		break;
 	    continue;
