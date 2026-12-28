@@ -19926,7 +19926,43 @@ set_corner_reach(ON_Brep &brep, const ON_3dPoint &corner, double reach)
 struct edge_ownership_study {
     const brep_edge_record *edge = nullptr;
     const rt_brep_trace_local_root *owner = nullptr;
+    const rt_brep_trace_local_root *first = nullptr;
+    const rt_brep_trace_local_root *last = nullptr;
+    const char *pair_failure = nullptr;
 };
+
+
+static const char *
+check_edge_pair(const rt_brep_shot_trace &trace,
+    const std::vector<const rt_brep_trace_local_root *> &roots,
+    const rt_brep_trace_local_root &first, const rt_brep_trace_local_root &last, double tol)
+{
+    if (trace.surface_workspace_exhausted || trace.surface_box_overflow ||
+	    trace.local_root_overflow || trace.local_trim_failures ||
+	    trace.physical_event_overflow || trace.unsupported_surface_faces ||
+	    trace.surface_isolated_boxes != trace.surface_krawczyk_boxes ||
+	    trace.stored_physical_events != roots.size() || roots.size() % 2 != 1 ||
+	    roots.front()->normal_dot >= 0.0 || roots.back()->normal_dot <= 0.0)
+	return "incomplete";
+    for (const auto *root : roots) {
+	// A matching count can still hide a missing root and a duplicate.
+	const size_t index = static_cast<size_t>(root - trace.local_roots);
+	const auto *events = trace.physical_events;
+	if (std::count_if(events, events + trace.stored_physical_events,
+		[index](const rt_brep_trace_physical_event &event) {
+		    return event.source_kind == RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT &&
+			event.source_root == index && event.source_box_count == 1 &&
+			event.certificate == RT_BREP_TRACE_EVENT_REGULAR_INTERIOR;
+		}) != 1)
+	    return "incomplete";
+	if (root == &first || root == &last)
+	    continue;
+	if (root->face_index == first.face_index || root->face_index == last.face_index ||
+		!(root->t_max < first.dist - tol || root->t_min > last.dist + tol))
+	    return "competing-root";
+    }
+    return nullptr;
+}
 
 
 // Find the unique repeated crossing in ray order, without consulting
@@ -19975,6 +20011,9 @@ study_edge_ownership(const brep_specific &bs, const rt_brep_shot_trace &trace,
     }
     if (!study.edge)
 	return "nonadjacent";
+    study.first = &first;
+    study.last = &last;
+    study.pair_failure = check_edge_pair(trace, roots, first, last, tol);
     const auto &edge = *study.edge;
     if (!edge.supported || !edge.correspondence_supported ||
 	    !edge.discrepancy_authorized || !edge.frame_interval_supported)
@@ -19997,30 +20036,8 @@ study_edge_ownership(const brep_specific &bs, const rt_brep_shot_trace &trace,
 	    !brep.m_F[first.face_index].IsPlanar(nullptr, ON_ZERO_TOLERANCE) ||
 	    !brep.m_F[last.face_index].IsPlanar(nullptr, ON_ZERO_TOLERANCE))
 	return "curved";
-    if (trace.surface_workspace_exhausted || trace.surface_box_overflow ||
-	    trace.local_root_overflow || trace.local_trim_failures ||
-	    trace.physical_event_overflow || trace.unsupported_surface_faces ||
-	    trace.surface_isolated_boxes != trace.surface_krawczyk_boxes ||
-	    trace.stored_physical_events != roots.size() || roots.size() % 2 != 1 ||
-	    roots.front()->normal_dot >= 0.0 || roots.back()->normal_dot <= 0.0)
-	return "incomplete";
-    for (const auto *root : roots) {
-	// A matching count can still hide a missing root and a duplicate.
-	const size_t index = static_cast<size_t>(root - trace.local_roots);
-	const auto *events = trace.physical_events;
-	if (std::count_if(events, events + trace.stored_physical_events,
-		[index](const rt_brep_trace_physical_event &event) {
-		    return event.source_kind == RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT &&
-			event.source_root == index && event.source_box_count == 1 &&
-			event.certificate == RT_BREP_TRACE_EVENT_REGULAR_INTERIOR;
-		}) != 1)
-	    return "incomplete";
-	if (root == &first || root == &last)
-	    continue;
-	if (root->face_index == first.face_index || root->face_index == last.face_index ||
-		!(root->t_max < first.dist - tol || root->t_min > last.dist + tol))
-	    return "competing-root";
-    }
+    if (study.pair_failure)
+	return study.pair_failure;
     // For a planar wedge the offset between the two support crossings
     // lies inside the reentrant sector and outside the convex one.
     // Reversal interchanges the first and last observed crossing.
@@ -20028,6 +20045,33 @@ study_edge_ownership(const brep_specific &bs, const rt_brep_shot_trace &trace,
     const bool use_first = (obs->closest_state < 0) == leaving;
     study.owner = use_first ? &first : &last;
     return "planar";
+}
+
+
+// An offset classification alone says nothing about a remote or
+// competing crossing. Keep this hypothesis separate from the planar
+// control and from the recorded hit intervals.
+static const char *
+sector_owner(const edge_ownership_study &pair, const brep_sector_study &sector,
+    const rt_brep_edge_filter_result &filter, double tol, int &face_index)
+{
+    face_index = -1;
+    if (!pair.first || !pair.last || !sector.crossing)
+	return "unavailable";
+    if (pair.pair_failure)
+	return pair.pair_failure;
+    if (filter.measured_near != 1 || filter.unsupported || filter.lost_near ||
+	    filter.evaluation_failures)
+	return "competing-edge";
+    if (!(sector.crossing * pair.first->normal_dot > 0.0) ||
+	    !(sector.crossing * pair.last->normal_dot > 0.0))
+	return "direction";
+    if (!(pair.first->dist + tol < sector.ray_min && sector.ray_max < pair.last->dist - tol))
+	return "outside-pair";
+    if (!(pair.first->t_max < sector.ray_min && sector.ray_max < pair.last->t_min))
+	return "root-bounds";
+    face_index = (sector.state == sector.crossing ? pair.last : pair.first)->face_index;
+    return "candidate";
 }
 
 
@@ -20130,25 +20174,30 @@ check_source_projection()
 }
 
 
+static bool
+set_test_nurbs_edge(ON_Brep &box, int index, bool split)
+{
+    auto &edge = box.m_E[index];
+    auto curve = std::make_unique<ON_NurbsCurve>();
+    if (edge.GetNurbForm(*curve) != 1)
+	return false;
+    if (split && (!curve->IncreaseDegree(3) ||
+	    !curve->InsertKnot(curve->Domain().ParameterAt(1.0 / 3.0), 1)))
+	return false;
+    const int ci = box.AddEdgeCurve(curve.get());
+    if (ci < 0)
+	return false;
+    curve.release();
+    return box.SetEdgeCurve(edge, ci);
+}
+
+
 static std::unique_ptr<ON_Brep>
 frame_test_box(int &index, bool split)
 {
     std::unique_ptr<ON_Brep> box(brep_test_unit_box());
     index = box ? set_corner_reach(*box, ON_3dPoint(1, 1, 0), 0.1) : -1;
-    if (index < 0)
-	return nullptr;
-    auto &edge = box->m_E[index];
-    auto curve = std::make_unique<ON_NurbsCurve>();
-    if (edge.GetNurbForm(*curve) != 1)
-	return nullptr;
-    if (split && (!curve->IncreaseDegree(3) ||
-	    !curve->InsertKnot(curve->Domain().ParameterAt(1.0 / 3.0), 1)))
-	return nullptr;
-    const int ci = box->AddEdgeCurve(curve.get());
-    if (ci < 0)
-	return nullptr;
-    curve.release();
-    if (!box->SetEdgeCurve(edge, ci))
+    if (index < 0 || !set_test_nurbs_edge(*box, index, split))
 	return nullptr;
     return box;
 }
@@ -20274,6 +20323,92 @@ check_edge_retry_budget(struct rt_i *rtip)
 }
 
 
+// The straight corner has a known closest point. Removing one unit of
+// work, either side's frame coverage, or the separation from a vertex
+// must leave the edge without a classification.
+static bool
+check_sector_controls(const soltab *stp, const brep_frame_study &frames,
+    const ON_3dPoint &corner, double offset)
+{
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    if (!frames.geometry || frames.edge_index < 0)
+	return false;
+    const auto &edge = bs->brep->m_E[frames.edge_index];
+    const point_t origin = {corner.x + offset, corner.y, corner.z};
+    const vect_t across = {1.0, 1.0, 0.0};
+    const vect_t parallel = {0.0, 1.0, 0.0};
+    brep_sector_study result;
+    const auto rejected = [&](const brep_frame_study &input, const point_t p,
+	const vect_t d, size_t budget, const char *expected) {
+	const char *status = _rt_brep_sector_test(stp, p, d, &input, budget, &result);
+	if (BU_STR_EQUAL(status, expected) && !result.turn && !result.state && !result.crossing)
+	    return true;
+	std::printf("FAIL: expected sector rejection %s, got %s\n", expected, status);
+	return false;
+    };
+    _rt_brep_sector_test(stp, origin, across, &frames, SIZE_MAX, &result);
+    if (!result.crossing || !result.frame_pairs ||
+	    !rejected(frames, origin, across, result.cells + result.frame_pairs - 1, "capacity") ||
+	    !rejected(frames, origin, across, 0, "capacity") ||
+	    !rejected(frames, origin, parallel, SIZE_MAX, "tangent"))
+	return false;
+    const point_t vertex = {origin[X], origin[Y], edge.PointAtStart().z};
+    auto missing = frames;
+    std::fill(missing.paired.begin(), missing.paired.end(), false);
+    return rejected(frames, vertex, across, SIZE_MAX, "vertex") &&
+	rejected(missing, origin, across, SIZE_MAX, "unpaired");
+}
+
+
+static bool
+check_corner_sector(const soltab *stp, const brep_frame_study &frames, const sampled_ray &ray,
+    const rt_brep_edge_filter_result &filter, const edge_ownership_study &study,
+    bool concave, int sign, double start, double dx, double slope, double tol)
+{
+    brep_sector_study sector;
+    const char *status = _rt_brep_sector_test(stp, ray.origin, ray.direction,
+	&frames, SIZE_MAX, &sector);
+    int candidate;
+    const char *pair = sector_owner(study, sector, filter, tol, candidate);
+    if (ZERO(dx))
+	return candidate < 0 && BU_STR_EQUAL(status, "contact");
+    if (slope < 0.0)
+	return candidate < 0 && !sector.crossing;
+    if (!study.owner || !study.first || !study.last)
+	return false;
+    const double scale = sqrt(1.0 + slope * slope);
+    const double distance = fabs(dx) / scale;
+    const double closest = start - sign * dx * slope / scale;
+    if (sector.turn != (concave ? -1 : 1) || sector.state != -sector.turn ||
+	    sector.crossing != sign || sector.distance_lower > distance ||
+	    sector.distance_upper < distance || sector.ray_min > closest ||
+	    sector.ray_max < closest)
+	return false;
+
+    // Source boxes can overlap on a plane. The exact crossings supply
+    // independent bounds only for this analytic fixture.
+    if (BU_STR_EQUAL(pair, "root-bounds")) {
+	if (candidate >= 0)
+	    return false;
+	auto first = *study.first;
+	auto last = *study.last;
+	const double other = start - sign * dx * scale / slope;
+	first.t_max = std::min(start, other) + tol;
+	last.t_min = std::max(start, other) - tol;
+	auto known = study;
+	known.first = &first;
+	known.last = &last;
+	sector_owner(known, sector, filter, tol, candidate);
+    }
+    if (candidate != study.owner->face_index)
+	return false;
+    auto competing = filter;
+    competing.measured_near++;
+    sector_owner(study, sector, competing, tol, candidate);
+    return candidate < 0;
+}
+
+
 // The same pair of outward crossings bounds an intersection of half
 // spaces on the box and their union at the reentrant corner of the L.
 // Check both orders without letting fallback agreement define the oracle.
@@ -20295,17 +20430,25 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 	for (double bow : {-reach, 0.0, reach}) {
 	    std::unique_ptr<ON_Brep> brep(concave ? concave_extrusion() : brep_test_unit_box());
 	    const int edge = brep ? set_corner_reach(*brep, corner, bow) : -1;
+	    if (edge >= 0 && bow > 0.0 && !set_test_nurbs_edge(*brep, edge, false))
+		return 1;
 	    struct soltab *stp = edge < 0 ? nullptr : prep_brep_test_solid(rtip, brep.release());
 	    if (!stp) {
 		std::printf("FAIL: shared edge construction concave=%d bow=%g\n", concave, bow);
 		return 1;
 	    }
 	    rt_brep_edge_projection_result projection = {};
-	    if (!_rt_brep_edge_projection_test(stp, edge, &projection, SIZE_MAX, SIZE_MAX, nullptr, 0) ||
+	    brep_frame_study frames;
+	    if (!_rt_brep_edge_projection_test(stp, edge, &projection, SIZE_MAX, SIZE_MAX,
+		    &frames, SIZE_MAX) ||
 		    !projection.source_increasing || !projection.edge_projected ||
 		    !projection.trim_projected[0] || !projection.trim_projected[1] ||
 		    projection.exhausted) {
 		std::printf("FAIL: corner projection concave=%d bow=%g\n", concave, bow);
+		++failures;
+	    }
+	    if (bow > 0.0 && !check_sector_controls(stp, frames, corner, offset)) {
+		std::printf("FAIL: sector rejection controls concave=%d\n", concave);
 		++failures;
 	    }
 	    // Measure intervals in y relative to the corner. Both shapes
@@ -20342,6 +20485,9 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 			filter.span_boxes <= filter.record_boxes && filter.record_boxes < filter.records;
 		    edge_ownership_study study;
 		    const char *classification = study_edge_ownership(bs, *trace, tol, study);
+		    if (bow > 0.0)
+			valid = valid && check_corner_sector(stp, frames, ray, filter,
+			    study, concave, sign, start, dx, x_slope, tol);
 		    if (crossing && bow > 0.0) {
 			valid = valid && study.owner && study.edge->edge_index == edge &&
 			    NEAR_EQUAL(sign * (study.owner->dist - start),
@@ -24818,6 +24964,23 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
     const auto &frames = entry.frames;
     if (!_rt_brep_edge_filter_test(solid, ray.origin, ray.direction, &filter, &frames))
 	return false;
+    brep_sector_study sector;
+    const char *sector_status = _rt_brep_sector_test(solid, ray.origin, ray.direction,
+	&frames, SIZE_MAX, &sector);
+    int candidate;
+    const char *pair_status = sector_owner(study, sector, filter, model.rtip->rti_tol.dist,
+	candidate);
+    // The signed distance to the nearer observed crossing is positive
+    // between the two roots. These are point observations, not root
+    // enclosures. The candidate gate separately checks the source boxes.
+    double margin_lower = 0.0;
+    double margin_upper = 0.0;
+    if (sector.candidates && study.first && study.last) {
+	margin_lower = brep_interval_step(std::min(sector.ray_min - study.first->dist,
+	    study.last->dist - sector.ray_max), false);
+	margin_upper = brep_interval_step(std::min(sector.ray_max - study.first->dist,
+	    study.last->dist - sector.ray_min), true);
+    }
     const auto &projection = entry.projection;
     std::cout << status << ' ' << (edge ? edge->edge_index : -1)
 	<< ' ' << (study.owner ? study.owner->face_index : -1)
@@ -24853,7 +25016,12 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	<< ' ' << frames.regular_cells << ' ' << frames.unsupported_cells
 	<< ' ' << frames.ambiguous_cells << ' ' << frames.exhausted
 	<< ' ' << std::count(frames.paired.begin(), frames.paired.end(), true)
-	<< ' ' << filter.local_spans << ' ' << filter.paired_spans;
+	<< ' ' << filter.local_spans << ' ' << filter.paired_spans
+	<< ' ' << sector_status << ' ' << sector.cells << ' ' << sector.candidates
+	<< ' ' << sector.frame_pairs << ' ' << sector.turn << ' ' << sector.state
+	<< ' ' << sector.crossing << ' ' << sector.distance_lower << ' ' << sector.distance_upper
+	<< ' ' << sector.ray_min << ' ' << sector.ray_max << ' ' << pair_status
+	<< ' ' << candidate << ' ' << margin_lower << ' ' << margin_upper;
     report_shot_intervals(intervals);
     return std::cout.good();
 }

@@ -11,6 +11,63 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 CURVED SECTORS AND LINE OFFSETS
+
+Run the same two --edge-study replays described below. No hit
+selection changes. Retain the source Bernstein enclosures and
+each accepted incident frame for the prepared edge. Search the
+whole source edge against the infinite line. Seed the distance
+upper bound from source knot endpoints. Reject a parameter box
+only when its lower bound exceeds a known upper bound or the
+distance derivative excludes a minimum. Include both one-sided
+knot limits. At dyadic depth 24 keep unresolved intervals in the
+candidate set. The offset and projected line parameter bounds
+cover every remaining global minimizer.
+
+Use the oriented tangent and the incident interior conormals for
+the sector turn and both half-plane tests in the normal plane.
+Remove positive trim speed before forming sector directions.
+Retry uncertain offset signs on smaller closed surface pieces.
+Require consistent signs across both sides, every incident piece
+pair on a candidate span and every possible closest point. The
+4096-unit cap covers distance cells, frame pairs and UV retries.
+Reject missing coverage, vertex proximity, contact, tangencies
+and exhausted work. Replay also checks reversal on the common
+chord axis and withholds candidates if the two shots disagree.
+
+At depths 2 and 3 all 98 directed microphone intervals and all
+prior CSV fields matched the previous replay. Each depth gave
+the same results on the 70 directed shots involving edge 879.
+
+    sector_turn       -1 reentrant on all 70
+    offset_state      +1 inside on 26 and -1 outside on 44
+    sector_crossing   +1 exit or -1 entry, opposite on reversal
+    work per shot     196 to 468 units
+    offset distance   0.00357 to 0.28073 mm
+    maximum width     less than 1.81e-7 mm
+
+Both directions agreed on all 35 lines. All distance intervals
+contained the earlier numerical measurements. Surface refinement
+resolved the offset on lines 14 and 16 through 19. This measures
+local geometry at closest approach, not physical ownership.
+
+The pair_margin columns bound the signed clearance from the
+nearer of the two observed crossing distances, positive between
+them. These distances are point estimates. On 34 lines the
+closest-point interval lies outside the observed pair by roughly
+0.00105 to 0.10751 mm. On microphone-40 it lies about 0.001048 mm
+inside, but the source root boxes do not certify this ordering.
+The first veto was outside-pair on 60 shots, competing-root on
+six, incomplete evidence on two and root-bounds on two. No
+sector_face was assigned. The other 28 microphone shots lack
+the prerequisite frame evidence or a shared edge.
+
+The box and L controls check the distance and ray parameter,
+sector type, offset state and crossing in both directions. Exact
+plane crossings supply the independent order when source boxes
+overlap. Missing frames, a competing edge, a near vertex, contact,
+a tangent line and reduced work budgets have negative controls.
+
 2026-12-28 INCIDENT FRAMES AT SURFACE KNOTS
 
 Use the same --edge-study replay and solver settings as below.

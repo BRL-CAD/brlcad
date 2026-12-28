@@ -18367,46 +18367,11 @@ brep_revolution_excluded(const ON_RevSurface &surface, const BBNode &leaf,
 
 
 static bool
-brep_interval_curve_geometry(const brep_edge_span &span,
-    const ON_Interval &edge_domain, brep_interval_vector &point,
-    brep_interval_vector &tangent, const brep_source_span *enclosure = nullptr)
+brep_interval_curve_piece(const brep_interval source[4][BREP_DIRECT_BEZIER_MAX_ORDER],
+    int order, double minimum, double maximum, brep_interval_vector &point,
+    brep_interval_vector &tangent)
 {
-    const int order = span.curve.CVCount();
-    if (!span.edge_domain.IsIncreasing() || !edge_domain.IsIncreasing() ||
-	    order < 2 || order > BREP_DIRECT_BEZIER_MAX_ORDER)
-	return false;
-    const double parameter_scale = std::max(1.0,
-	std::max(fabs(span.edge_domain.Min()),
-	    fabs(span.edge_domain.Max())));
-    const double parameter_padding =
-	512.0 * DBL_EPSILON * parameter_scale;
-    if (edge_domain.Min() < span.edge_domain.Min() - parameter_padding ||
-	    edge_domain.Max() > span.edge_domain.Max() + parameter_padding)
-	return false;
-    const double minimum = std::max(0.0,
-	span.edge_domain.NormalizedParameterAt(edge_domain.Min()));
-    const double maximum = std::min(1.0,
-	span.edge_domain.NormalizedParameterAt(edge_domain.Max()));
-    if (!(minimum < maximum))
-	return false;
-
-    brep_interval source[4][BREP_DIRECT_BEZIER_MAX_ORDER];
     brep_interval restricted[4][BREP_DIRECT_BEZIER_MAX_ORDER];
-    for (int i = 0; i < order; ++i) {
-	ON_4dPoint cv;
-	if (!span.curve.GetCV(i, cv) || !cv.IsValid() ||
-		!(cv.w > 0.0) || !std::isfinite(cv.w))
-	    return false;
-	for (int component = 0; component < 4; ++component) {
-	    auto &value = source[component][i];
-	    value = {cv[component], cv[component]};
-	    if (enclosure) {
-		const auto &original = enclosure->cv[component][i];
-		value.minimum = std::min(value.minimum, original.minimum);
-		value.maximum = std::max(value.maximum, original.maximum);
-	    }
-	}
-    }
     for (int component = 0; component < 4; ++component) {
 	if (!brep_interval_bezier_restrict(source[component], order,
 		minimum, maximum, restricted[component]))
@@ -18436,6 +18401,50 @@ brep_interval_curve_geometry(const brep_edge_span &span,
 	    1.0 / (maximum - minimum), tangent.component[component]);
     }
     return true;
+}
+
+
+static bool
+brep_interval_curve_geometry(const brep_edge_span &span,
+    const ON_Interval &edge_domain, brep_interval_vector &point,
+    brep_interval_vector &tangent, const brep_source_span *enclosure = nullptr)
+{
+    const int order = span.curve.CVCount();
+    if (!span.edge_domain.IsIncreasing() || !edge_domain.IsIncreasing() ||
+	    order < 2 || order > BREP_DIRECT_BEZIER_MAX_ORDER)
+	return false;
+    const double parameter_scale = std::max(1.0,
+	std::max(fabs(span.edge_domain.Min()),
+	    fabs(span.edge_domain.Max())));
+    const double parameter_padding =
+	512.0 * DBL_EPSILON * parameter_scale;
+    if (edge_domain.Min() < span.edge_domain.Min() - parameter_padding ||
+	    edge_domain.Max() > span.edge_domain.Max() + parameter_padding)
+	return false;
+    const double minimum = std::max(0.0,
+	span.edge_domain.NormalizedParameterAt(edge_domain.Min()));
+    const double maximum = std::min(1.0,
+	span.edge_domain.NormalizedParameterAt(edge_domain.Max()));
+    if (!(minimum < maximum))
+	return false;
+
+    brep_interval source[4][BREP_DIRECT_BEZIER_MAX_ORDER];
+    for (int i = 0; i < order; ++i) {
+	ON_4dPoint cv;
+	if (!span.curve.GetCV(i, cv) || !cv.IsValid() ||
+		!(cv.w > 0.0) || !std::isfinite(cv.w))
+	    return false;
+	for (int component = 0; component < 4; ++component) {
+	    auto &value = source[component][i];
+	    value = {cv[component], cv[component]};
+	    if (enclosure) {
+		const auto &original = enclosure->cv[component][i];
+		value.minimum = std::min(value.minimum, original.minimum);
+		value.maximum = std::max(value.maximum, original.maximum);
+	    }
+	}
+    }
+    return brep_interval_curve_piece(source, order, minimum, maximum, point, tangent);
 }
 
 
@@ -19106,13 +19115,39 @@ brep_frame_uv_supported(const ON_BrepTrim &trim, const brep_face_record &face,
 
 
 static int
+brep_sector_sign(const brep_interval &value)
+{
+    return value.minimum > 0.0 ? 1 : (value.maximum < 0.0 ? -1 : 0);
+}
+
+
+static int
 brep_frame_orientation(const brep_interval_vector &tangent,
     const brep_interval_edge_face_frame &frame)
 {
     const auto sign = brep_interval_vector_dot(
 	brep_interval_vector_cross(tangent, frame.interior_conormal), frame.outward_normal);
-    return sign.minimum > 0.0 ? 1 : (sign.maximum < 0.0 ? -1 : 0);
+    return brep_sector_sign(sign);
 }
+
+
+struct brep_sector_piece {
+    brep_interval_edge_face_frame frame;
+    size_t surface_span;
+    brep_interval direction[2];
+};
+
+
+// Each side covers the entire shared source span. Testing all piece
+// pairs also covers trims partitioned at different edge parameters.
+struct brep_sector_geometry {
+    const brep_specific *solid = nullptr;
+    struct incident_frames {
+	std::vector<brep_sector_piece> side[2];
+    };
+    std::vector<brep_source_span> source;
+    std::vector<incident_frames> incident;
+};
 
 
 // Restrict the UV box at every surface knot. Each closed piece sees
@@ -19122,7 +19157,8 @@ brep_frame_orientation(const brep_interval_vector &tangent,
 static bool
 brep_frame_pieces(const brep_specific &bs, const brep_certification_data &scratch,
     const brep_edge_trim_cell &cell, const brep_interval_vector &tangent,
-    brep_frame_study &study, size_t limit, int &orientation)
+    brep_frame_study &study, size_t limit, int &orientation,
+    std::vector<brep_sector_piece> &retained)
 {
     const auto &trim = bs.brep->m_T[cell.trim_index];
     const auto *face = trim.Face();
@@ -19132,6 +19168,22 @@ brep_frame_pieces(const brep_specific &bs, const brep_certification_data &scratc
 	    !brep_interval_trim_cell_geometry(&scratch, cell, uv, derivative) ||
 	    !brep_frame_uv_supported(trim, *record, uv))
 	return false;
+    // A positive rescaling does not change either sector boundary.
+    // Remove the shared trim speed before taking cross products. This
+    // matters when one segment contributes only a tiny end piece.
+    brep_interval direction[2] = {derivative[0], derivative[1]};
+    for (int axis = 0; axis < 2; ++axis) {
+	const auto &value = derivative[axis];
+	if (!(value.minimum > 0.0 || value.maximum < 0.0))
+	    continue;
+	const double sign = value.minimum > 0.0 ? 1.0 : -1.0;
+	brep_interval ratio;
+	if (brep_interval_divide(derivative[1 - axis], brep_interval_scale(sign, value), ratio)) {
+	    direction[1 - axis] = ratio;
+	    direction[axis] = {sign, sign};
+	    break;
+	}
+    }
     orientation = 0;
     bool ambiguous = false;
     for (size_t i = 0; i < record->span_count; ++i) {
@@ -19155,6 +19207,8 @@ brep_frame_pieces(const brep_specific &bs, const brep_certification_data &scratc
 	    return false;
 	brep_frame_directions(*face, partials, derivative, frame);
 	const int sign = brep_frame_orientation(tangent, frame);
+	brep_frame_directions(*face, partials, direction, frame);
+	retained.push_back({frame, record->span_begin + i, {direction[0], direction[1]}});
 	// Finish the cover even after an uncertain sign. A later
 	// piece may be unsupported, which prevents a trim retry.
 	if (!sign || (orientation && sign != orientation))
@@ -19174,14 +19228,17 @@ brep_frame_pieces(const brep_specific &bs, const brep_certification_data &scratc
 static int
 brep_partition_frame(const brep_specific &bs, const brep_certification_data &scratch,
     const brep_edge_trim_cell &cell, const brep_interval_vector &tangent,
-    brep_frame_study &study, size_t limit)
+    brep_frame_study &study, size_t limit,
+    std::vector<brep_sector_piece> &retained)
 {
+    const size_t begin = retained.size();
     const size_t before = study.surface_pieces;
     int sign = 0;
-    bool supported = brep_frame_pieces(bs, scratch, cell, tangent, study, limit, sign);
+    bool supported = brep_frame_pieces(bs, scratch, cell, tangent, study, limit, sign, retained);
     if (study.surface_pieces - before > 1)
 	study.crossed_cells++;
     if (supported && !sign && cell.trim_span_count > 1) {
+	retained.resize(begin);
 	brep_edge_trim_cell part = cell;
 	part.trim_span_count = 1;
 	for (size_t offset = 0; offset < cell.trim_span_count; ++offset) {
@@ -19192,7 +19249,7 @@ brep_partition_frame(const brep_specific &bs, const brep_certification_data &scr
 	    if (!part.trim_domain.IsIncreasing())
 		continue;
 	    int piece_sign = 0;
-	    supported = brep_frame_pieces(bs, scratch, part, tangent, study, limit, piece_sign);
+	    supported = brep_frame_pieces(bs, scratch, part, tangent, study, limit, piece_sign, retained);
 	    if (!supported || !piece_sign || (sign && sign != piece_sign)) {
 		sign = 0;
 		break;
@@ -19281,10 +19338,14 @@ brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
 	bool failed = false;
     };
     std::vector<incident_pair> pairs;
+    std::shared_ptr<brep_sector_geometry> geometry;
     if (frames) {
 	frames->edge_index = record.edge_index;
 	frames->conversion_bound = result.conversion_bound;
 	pairs.resize(record.span_count);
+	geometry = std::make_shared<brep_sector_geometry>();
+	geometry->solid = bs;
+	geometry->incident.resize(record.span_count);
     }
     // The frame pass has its own allowance, capped at the same work
     // limit as the discrepancy pass. Include all retry pieces.
@@ -19309,18 +19370,300 @@ brep_retry_edge_proofs(const brep_specific *bs, const brep_edge_record &record,
 	}
 	if (!frames || frames->exhausted)
 	    continue;
-	const int sign = brep_partition_frame(*bs, scratch, cell, tangent, *frames, piece_limit);
-	auto &pair = pairs[index];
 	const int side = cell.trim_index == edge.m_ti[0] ? 0 : 1;
+	const int sign = brep_partition_frame(*bs, scratch, cell, tangent, *frames,
+	    piece_limit, geometry->incident[index].side[side]);
+	auto &pair = pairs[index];
 	if (!sign || (pair.sign[side] && pair.sign[side] != sign))
 	    pair.failed = true;
 	pair.sign[side] = sign;
     }
     if (frames && !frames->exhausted) {
+	geometry->source.swap(spans);
+	frames->geometry = geometry;
 	frames->paired.reserve(pairs.size());
 	for (const auto &pair : pairs)
 	    frames->paired.push_back(!pair.failed && pair.sign[0] && pair.sign[0] == -pair.sign[1]);
     }
+}
+
+
+struct brep_closest_cell {
+    size_t span;
+    brep_interval_vector point;
+    brep_interval_vector tangent;
+    brep_interval_vector offset;
+    brep_interval ray_parameter;
+    brep_interval distance_squared;
+};
+
+
+// For P on the edge let Q be its projection on the infinite line.
+// The derivative of squared distance is -2 P' dot (Q-P). A definite
+// sign excludes interior minima. Keep the appropriate end of every
+// source span, including both one-sided limits at a knot. Compare
+// lower bounds only against upper bounds attained on this same edge.
+static const char *
+brep_closest_cells(const brep_sector_geometry &geometry, const brep_interval_vector &origin,
+    const brep_interval_vector &direction, size_t limit, size_t &visited,
+    std::vector<brep_closest_cell> &candidates)
+{
+    const auto length_squared = brep_interval_vector_dot(direction, direction);
+    double best = DBL_MAX;
+    const auto project = [&](brep_closest_cell &c) {
+	const auto delta = brep_interval_vector_add(c.point,
+	    brep_interval_vector_scale(-1.0, origin));
+	if (!brep_interval_divide(brep_interval_vector_dot(delta, direction),
+		length_squared, c.ray_parameter))
+	    return false;
+	c.offset = brep_interval_vector_add(brep_interval_vector_scale(c.ray_parameter,
+	    direction), brep_interval_vector_scale(-1.0, delta));
+	c.distance_squared = brep_interval_vector_dot(c.offset, c.offset);
+	return std::isfinite(c.distance_squared.maximum) &&
+	    std::isfinite(c.distance_squared.minimum);
+    };
+    // Seed with a valid upper bound before traversing in knot order.
+    // The first Bernstein control encloses an actual source endpoint.
+    for (const auto &span : geometry.source) {
+	if (visited >= limit)
+	    return "capacity";
+	visited++;
+	brep_closest_cell c;
+	for (int d = 0; d < 3; ++d)
+	    if (!brep_interval_divide(span.cv[d][0], span.cv[3][0], c.point.component[d]))
+		return "edge-bound";
+	if (!project(c))
+	    return "projection";
+	best = std::min(best, c.distance_squared.maximum);
+    }
+    // Dyadic local parameters avoid rounding through the knot domain.
+    // Depth limits precision only. No unclassified box is dropped.
+    constexpr size_t max_depth = 24;
+    struct interval {
+	double lower, upper;
+	size_t depth;
+    };
+    std::vector<interval> stack;
+    for (size_t i = 0; i < geometry.source.size(); ++i) {
+	const auto &span = geometry.source[i];
+	stack.push_back({0.0, 1.0, 0});
+	while (!stack.empty()) {
+	    if (visited >= limit)
+		return "capacity";
+	    visited++;
+	    const auto cell = stack.back();
+	    stack.pop_back();
+	    brep_closest_cell c;
+	    c.span = i;
+	    if (!brep_interval_curve_piece(span.cv, span.order, cell.lower, cell.upper,
+		    c.point, c.tangent))
+		return "edge-bound";
+	    if (!project(c))
+		return "projection";
+	    if (c.distance_squared.minimum > best)
+		continue;
+	    best = std::min(best, c.distance_squared.maximum);
+	    const auto stationary = brep_interval_vector_dot(c.tangent, c.offset);
+	    if ((stationary.minimum > 0.0 && cell.upper < 1.0) ||
+		    (stationary.maximum < 0.0 && cell.lower > 0.0))
+		continue;
+	    if (cell.depth == max_depth) {
+		candidates.push_back(c);
+		continue;
+	    }
+	    const double mid = 0.5 * (cell.lower + cell.upper);
+	    stack.push_back({mid, cell.upper, cell.depth + 1});
+	    stack.push_back({cell.lower, mid, cell.depth + 1});
+	}
+    }
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+	[best](const brep_closest_cell &c) {
+	    return c.distance_squared.minimum > best;
+	}), candidates.end());
+    return candidates.empty() ? "no-minimum" : nullptr;
+}
+
+
+// Triple products implicitly project onto the plane normal to the
+// edge. Convex sectors intersect the two inward half planes. Reflex
+// sectors take their union. The boundary rays are never assigned.
+static int
+brep_sector_state(int turn, int a, int b)
+{
+    return turn > 0 ? std::min(a, b) : std::max(a, b);
+}
+
+
+// Retry an uncertain half-plane test on smaller UV rectangles. The
+// parent already bounds the turn and orientation. A split may tighten
+// the offset only when both closed children give the same strict sign.
+static int
+brep_offset_side(const brep_specific &bs, const brep_sector_piece &piece,
+    const brep_interval_vector &axis, const brep_interval_vector &offset,
+    const brep_interval_edge_face_frame &frame, size_t depth, size_t &remaining)
+{
+    const int sign = brep_sector_sign(brep_interval_vector_dot(axis,
+	brep_interval_vector_cross(frame.interior_conormal, offset)));
+    if (sign || !depth || remaining < 2)
+	return sign;
+    const auto &span = bs.surface_spans[piece.surface_span];
+    const auto width = [&](int d) {
+	return (frame.uv[d].maximum - frame.uv[d].minimum) / span.surface_domain[d].Length();
+    };
+    const int d = width(0) > width(1) ? 0 : 1;
+    const auto &u = frame.uv[d];
+    const double mid = 0.5 * (u.minimum + u.maximum);
+    if (!(u.minimum < mid && mid < u.maximum))
+	return 0;
+    remaining -= 2;
+    int common = 0;
+    for (int side = 0; side < 2; ++side) {
+	auto child = frame;
+	if (side)
+	    child.uv[d].minimum = mid;
+	else
+	    child.uv[d].maximum = mid;
+	brep_interval_vector partials[2];
+	if (!brep_interval_surface_derivatives(span, child.uv, partials))
+	    return 0;
+	brep_frame_directions(bs.brep->m_F[frame.face_index], partials, piece.direction, child);
+	const int value = brep_offset_side(bs, piece, axis, offset, child, depth - 1, remaining);
+	if (!value || (common && value != common))
+	    return 0;
+	common = value;
+    }
+    return common;
+}
+
+
+static const char *
+brep_classify_sector(const brep_specific &bs, const brep_closest_cell &cell,
+    const brep_interval_vector &direction, const brep_sector_piece &first_piece,
+    const brep_sector_piece &second_piece, size_t &remaining, brep_sector_study &result)
+{
+    const auto &first = first_piece.frame;
+    const auto &second = second_piece.frame;
+    const int orientation = -brep_frame_orientation(cell.tangent, first);
+    if (!orientation || brep_frame_orientation(cell.tangent, second) != orientation)
+	return "orientation";
+    const auto axis = brep_interval_vector_scale(orientation, cell.tangent);
+    const auto &a = first.interior_conormal;
+    const auto &b = second.interior_conormal;
+    const int turn = brep_sector_sign(brep_interval_vector_dot(axis,
+	brep_interval_vector_cross(a, b)));
+    if (!turn || (result.turn && result.turn != turn))
+	return "turn";
+    const auto side = [&](const brep_interval_vector &v) {
+	return brep_sector_state(turn,
+	    brep_sector_sign(brep_interval_vector_dot(axis, brep_interval_vector_cross(a, v))),
+	    brep_sector_sign(brep_interval_vector_dot(axis, brep_interval_vector_cross(v, b))));
+    };
+    const int before = side(brep_interval_vector_scale(-1.0, direction));
+    if (!before || side(direction) != -before ||
+	    (result.crossing && before != result.crossing))
+	return "tangent";
+    int state = side(cell.offset);
+    if (!state) {
+	// The shared cell budget bounds the total tree size. Limit
+	// recursion separately in case a point lies on a boundary.
+	constexpr size_t max_depth = 12;
+	const int left = brep_offset_side(bs, first_piece, axis, cell.offset, first,
+	    max_depth, remaining);
+	const int right = brep_offset_side(bs, second_piece, brep_interval_vector_scale(-1.0, axis),
+	    cell.offset, second, max_depth, remaining);
+	state = brep_sector_state(turn, left, right);
+    }
+    if (!state || (result.state && state != result.state))
+	return remaining < 2 ? "capacity" : "offset";
+    result.turn = turn;
+    result.state = state;
+    result.crossing = before;
+    return nullptr;
+}
+
+
+extern "C" const char *
+_rt_brep_sector_test(const struct soltab *stp, const fastf_t origin[3],
+    const fastf_t direction[3], const brep_frame_study *frames, size_t limit,
+    brep_sector_study *result)
+{
+    if (!result)
+	return "invalid";
+    *result = {};
+    if (!stp || !stp->st_specific || !origin || !direction || VINVALID(origin) ||
+	    VINVALID(direction) || !frames || !frames->geometry || frames->exhausted)
+	return "unavailable";
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    const auto *record = brep_vertex_edge_record(bs, frames->edge_index);
+    const auto &geometry = *frames->geometry;
+    if (!bs->brep || geometry.solid != bs || !record || record->span_count != geometry.source.size() ||
+	    record->span_count != frames->paired.size())
+	return "unavailable";
+    const auto &edge = bs->brep->m_E[frames->edge_index];
+    const auto line = brep_interval_vector_from_point(ON_3dPoint(direction));
+    std::vector<brep_closest_cell> candidates;
+    const size_t budget = std::min(limit, BREP_SEAM_BOUND_CELL_BUDGET);
+    const char *failure = brep_closest_cells(geometry,
+	brep_interval_vector_from_point(ON_3dPoint(origin)), line, budget,
+	result->cells, candidates);
+    if (failure)
+	return failure;
+    result->candidates = candidates.size();
+    brep_interval squared = {DBL_MAX, DBL_MAX};
+    result->ray_min = DBL_MAX;
+    result->ray_max = -DBL_MAX;
+    for (const auto &c : candidates) {
+	squared.minimum = std::min(squared.minimum, c.distance_squared.minimum);
+	squared.maximum = std::min(squared.maximum, c.distance_squared.maximum);
+	result->ray_min = std::min(result->ray_min, c.ray_parameter.minimum);
+	result->ray_max = std::max(result->ray_max, c.ray_parameter.maximum);
+    }
+    result->distance_lower = squared.minimum > 0.0 ?
+	brep_interval_step(sqrt(squared.minimum), false) : 0.0;
+    result->distance_upper = brep_interval_step(sqrt(squared.maximum), true);
+    if (!(result->distance_upper < record->tolerance))
+	return "not-near";
+    if (!(result->distance_lower > record->model_tolerance))
+	return "contact";
+
+    // Report a sign only after all possible closest points agree.
+    brep_sector_study consensus;
+    for (const auto &c : candidates) {
+	if (!frames->paired[c.span])
+	    return "unpaired";
+	for (int vertex : edge.m_vi) {
+	    if (vertex < 0 || vertex >= bs->brep->m_V.Count())
+		return "vertex";
+	    const auto &endpoint = bs->brep->m_V[vertex];
+	    const double reach = ON_IsValid(endpoint.m_tolerance) ?
+		std::max(record->tolerance, endpoint.m_tolerance) : record->tolerance;
+	    const double reach_squared = brep_interval_step(reach * reach, true);
+	    const auto v = brep_interval_vector_from_point(endpoint.point);
+	    const auto delta = brep_interval_vector_add(c.point, brep_interval_vector_scale(-1.0, v));
+	    if (!(brep_interval_vector_dot(delta, delta).minimum > reach_squared))
+		return "vertex";
+	}
+	const auto &incident = geometry.incident[c.span];
+	if (incident.side[0].empty() || incident.side[1].empty())
+	    return "unpaired";
+	for (const auto &first : incident.side[0]) {
+	    for (const auto &second : incident.side[1]) {
+		if (result->cells + result->frame_pairs >= budget)
+		    return "capacity";
+		result->frame_pairs++;
+		const size_t available = budget - result->cells - result->frame_pairs;
+		size_t remaining = available;
+		failure = brep_classify_sector(*bs, c, line, first, second, remaining, consensus);
+		result->cells += available - remaining;
+		if (failure)
+		    return failure;
+	    }
+	}
+    }
+    result->turn = consensus.turn;
+    result->state = consensus.state;
+    result->crossing = consensus.crossing;
+    return "classified";
 }
 
 

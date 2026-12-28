@@ -9,6 +9,25 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 ORDERING DISPLACED CROSSINGS
+
+Keep the closest-offset result diagnostic. On edge 879 a definite
+reentrant sector does not place the projected minimum between
+the two support crossings. First construct convex and reentrant
+analytic solids with a displaced shared edge, fixed support
+planes and known material. Sweep the offset through and beyond
+both crossings. Check whether the same sector observations admit
+different physical transitions. Keep an explicit ambiguous result
+where the geometry and tolerances do not determine ownership.
+
+Use microphone-40 to test tighter certified bounds on the two
+support roots. For the remaining lines, study the normal-plane
+offset throughout the crossing interval and compare it with the
+two lifted trims. Tightening the closest-point estimate alone
+cannot fix an ordering that is already outside the observed pair.
+Keep independent material evidence, complete event isolation and
+conservative competitor filtering as prerequisites to publication.
+
 2026-12-28 CURVED MATERIAL SECTORS
 
 Keep the incident frame checks diagnostic. The next question on

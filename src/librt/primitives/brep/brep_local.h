@@ -31,6 +31,7 @@
 #include <cstring>
 #include <limits>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -92,12 +93,15 @@ struct brep_edge_trim_cell {
 };
 
 
+struct brep_sector_geometry;
+
 // Cached by the diagnostic replay only. A span needs complete,
 // oppositely oriented frames on both incident trims.
 struct brep_frame_study {
     int edge_index = -1;
     double conversion_bound = 0.0;
     std::vector<bool> paired;
+    std::shared_ptr<const brep_sector_geometry> geometry;
     size_t crossed_cells = 0;
     size_t surface_pieces = 0;
     size_t regular_cells = 0;
@@ -105,6 +109,25 @@ struct brep_frame_study {
     size_t ambiguous_cells = 0;
     bool exhausted = false;
 };
+
+
+struct brep_sector_study {
+    size_t cells = 0;
+    size_t candidates = 0;
+    size_t frame_pairs = 0;
+    double distance_lower = 0.0;
+    double distance_upper = 0.0;
+    double ray_min = 0.0;
+    double ray_max = 0.0;
+    int turn = 0;       // Positive for convex, negative for reentrant.
+    int state = 0;      // Positive inside, negative outside.
+    int crossing = 0;   // Positive for an exit, negative for an entry.
+};
+
+
+extern "C" RT_EXPORT const char *_rt_brep_sector_test(const struct soltab *stp,
+    const fastf_t origin[3], const fastf_t direction[3], const brep_frame_study *frames,
+    size_t limit, brep_sector_study *result);
 
 
 struct brep_edge_record {

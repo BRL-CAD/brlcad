@@ -238,7 +238,30 @@ EDGE_FIELDS = (
     "gap_lower_mm", "tolerance_mm", "solid_projection_cells", "solid_gap_cells",
     "crossed_cells", "surface_pieces", "regular_cells", "unsupported_cells",
     "ambiguous_cells", "frame_exhausted", "paired_spans", "local_spans",
-    "local_paired_spans")
+    "local_paired_spans", "sector_status", "sector_cells", "closest_cells",
+    "sector_pairs", "sector_turn", "offset_state", "sector_crossing",
+    "offset_lower_mm", "offset_upper_mm", "closest_t_min", "closest_t_max",
+    "sector_pair_status", "sector_face", "pair_margin_lower_mm", "pair_margin_upper_mm")
+
+
+def sector_reversal(forward, reverse, starts):
+    """Require the same geometric decision in the two ray coordinates."""
+    if forward["sector_status"] != "classified" and reverse["sector_status"] != "classified":
+        return "unavailable"
+    for key in ("edge", "sector_status", "sector_turn", "offset_state", "sector_face"):
+        if forward[key] != reverse[key]:
+            return "disagree"
+    if int(forward["sector_crossing"]) != -int(reverse["sector_crossing"]):
+        return "disagree"
+    if (float(forward["offset_upper_mm"]) < float(reverse["offset_lower_mm"]) or
+            float(reverse["offset_upper_mm"]) < float(forward["offset_lower_mm"])):
+        return "disagree"
+    # Put both closest-point intervals in the original chord coordinate.
+    lower = max(starts[0] + float(forward["closest_t_min"]),
+                starts[1] - float(reverse["closest_t_max"]))
+    upper = min(starts[0] + float(forward["closest_t_max"]),
+                starts[1] - float(reverse["closest_t_min"]))
+    return "agree" if math.nextafter(lower, -math.inf) <= math.nextafter(upper, math.inf) else "disagree"
 
 
 def edge_shots(args, region, data, starts):
@@ -257,6 +280,14 @@ def replay(args, region, rows, details=None):
     data = "\n".join(rays) + "\n"
     if args.edge_study:
         actuals, metrics = zip(*edge_shots(args, region, data, starts))
+        for i in range(0, len(metrics), 2):
+            pair = metrics[i:i + 2]
+            reversal = sector_reversal(*pair, starts[i:i + 2])
+            for observation in pair:
+                observation["sector_reversal"] = reversal
+                if reversal == "disagree":
+                    observation["sector_face"] = "-1"
+                    observation["sector_pair_status"] = "reversal"
     elif args.experiment:
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
         actuals = [trial[args.primary] for trial in trials]
@@ -383,7 +414,7 @@ def report(parser, args, groups, details):
     header = ("component", "ray", "comparison", "direction", "status",
               "expected_mm", "actual_mm")
     if args.edge_study:
-        header += EDGE_FIELDS
+        header += EDGE_FIELDS + ("sector_reversal",)
     if args.experiment:
         references = ("base", *args.controls)
         header += tuple(f"{mode}_mm" for mode in references)
@@ -410,6 +441,8 @@ def report(parser, args, groups, details):
             for result in replay(args, region, rows, details):
                 writer.writerow(result)
                 differences[result["status"]] += 1
+                if args.edge_study and result["sector_reversal"] == "disagree":
+                    differences["sector_reversal"] += 1
                 if args.edge_study and int(result["lost_near"]):
                     differences["lost_near"] += 1
                 if args.experiment:
