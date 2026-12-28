@@ -40,6 +40,16 @@
 
 #ifdef __cplusplus
 class ON_Brep;
+class ON_Ray;
+struct brep_surface_span;
+
+/* Test shots may suggest a point in normalized span coordinates.  No
+ * assertion about root existence or completeness crosses this interface. */
+struct rt_brep_isolation_guide {
+    virtual bool seed(const brep_surface_span &span, const ON_Ray &ray,
+	    const double *lower, const double *upper, double *uv) = 0;
+    virtual ~rt_brep_isolation_guide() = default;
+};
 #endif
 
 /* Ramanujan approximation for the circumference of an ellipse with semi-axes a, b.
@@ -1154,6 +1164,9 @@ struct rt_brep_trace_local_cluster {
 };
 
 struct rt_brep_shot_trace {
+    struct rt_brep_isolation_guide *isolation_guide;
+    size_t guided_attempts;
+    size_t guided_inclusions;
     size_t intersected_leaves;
     size_t fixed_leaf_count;
     size_t fixed_leaf_stored;
@@ -2116,6 +2129,10 @@ RT_EXPORT extern size_t _rt_brep_cleanup_reason_test(
 RT_EXPORT extern int _rt_brep_shot_trace(
     struct soltab *stp, struct xray *rp, struct application *ap,
     struct seg *seghead, struct rt_brep_shot_trace *trace);
+RT_EXPORT extern int _rt_brep_shot_trace_guided(
+    struct soltab *stp, struct xray *rp, struct application *ap,
+    struct seg *seghead, struct rt_brep_shot_trace *trace,
+    struct rt_brep_isolation_guide *guide);
 RT_EXPORT extern int _rt_brep_shot_legacy_trace(
     struct soltab *stp, struct xray *rp, struct application *ap,
     struct seg *seghead, struct rt_brep_shot_trace *trace);

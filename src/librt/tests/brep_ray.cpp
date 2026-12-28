@@ -25,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <vector>
@@ -896,10 +897,14 @@ shoot_brep_route(struct soltab *stp, struct rt_i *rtip,
 }
 
 
+using shot_intervals = std::vector<std::pair<double, double>>;
+
+
 static int
 shoot_brep_trace(struct soltab *stp, struct rt_i *rtip,
     struct resource *resp, const sampled_ray &ray,
-    struct rt_brep_shot_trace &trace)
+    struct rt_brep_shot_trace &trace, rt_brep_isolation_guide *guide = nullptr,
+    shot_intervals *intervals = nullptr)
 {
     struct application ap;
     struct seg seghead;
@@ -911,13 +916,19 @@ shoot_brep_trace(struct soltab *stp, struct rt_i *rtip,
     VMOVE(xray.r_dir, ray.direction);
     xray.magic = RT_RAY_MAGIC;
     BU_LIST_INIT(&seghead.l);
-    const int hits = _rt_brep_shot_trace(stp, &xray, &ap, &seghead, &trace);
+    const int hits = guide ?
+	_rt_brep_shot_trace_guided(stp, &xray, &ap, &seghead, &trace, guide) :
+	_rt_brep_shot_trace(stp, &xray, &ap, &seghead, &trace);
 
     struct seg *segp;
     while (BU_LIST_WHILE(segp, seg, &seghead.l)) {
+	if (intervals)
+	    intervals->emplace_back(segp->seg_in.hit_dist, segp->seg_out.hit_dist);
 	BU_LIST_DEQUEUE(&segp->l);
 	RT_FREE_SEG(segp, resp);
     }
+    if (intervals)
+	std::sort(intervals->begin(), intervals->end());
     return hits;
 }
 
@@ -24092,13 +24103,123 @@ replay_hit(struct application *ap, struct partition *head, struct seg *UNUSED(se
 }
 
 
+// Control for the benefit of trying interval inclusion before Newton.
+struct midpoint_guide final : rt_brep_isolation_guide {
+    bool seed(const brep_surface_span &, const ON_Ray &,
+	    const double *lower, const double *upper, double *uv) override
+    {
+	for (int axis = 0; axis < 2; ++axis)
+	    uv[axis] = 0.5 * (lower[axis] + upper[axis]);
+	return true;
+    }
+};
+
+
+static int
+check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *resp,
+    double radius)
+{
+    // Off-axis chords avoid the pole and the quadrant boundaries of the
+    // rational sphere. Reuse the basis across different rays and directions.
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    moving_plane_audit audit;
+    midpoint_guide midpoint;
+    size_t inclusions = 0;
+    size_t rejected = 0;
+    for (double y : {0.3 * radius, 0.8 * radius}) {
+	for (double sign : {-1.0, 1.0}) {
+	    const double z = radius / 4;
+	    const double distance = 2 * radius;
+	    const double half = std::sqrt(radius * radius - y * y - z * z);
+	    sampled_ray ray;
+	    VSET(ray.origin, -sign * distance, y, z);
+	    VSET(ray.direction, sign, 0.0, 0.0);
+	    moving_plane_guide planes(audit);
+	    rt_brep_isolation_guide *guides[] = {&planes, &midpoint};
+	    for (auto *guide : guides) {
+		shot_intervals intervals;
+		const int hits = shoot_brep_trace(solid, rtip, resp, ray, *trace,
+		    guide, &intervals);
+		if (guide == &planes)
+		    inclusions += trace->guided_inclusions;
+		rejected += trace->guided_attempts - trace->guided_inclusions;
+		if (hits < 0 || intervals.size() != 1 ||
+			!NEAR_EQUAL(intervals[0].first, distance - half, rtip->rti_tol.dist) ||
+			!NEAR_EQUAL(intervals[0].second, distance + half, rtip->rti_tol.dist)) {
+		    bu_log("Incorrect guided sphere interval\n");
+		    return 1;
+		}
+	    }
+	}
+    }
+    if (!inclusions || !rejected) {
+	bu_log("Expected both guided inclusions and inconclusive probes\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static bool
+replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ray,
+    rt_brep_shot_trace &trace, moving_plane_audit &audit, size_t shot)
+{
+    moving_plane_guide planes(audit);
+    midpoint_guide midpoint;
+    struct trial {
+	const char *name;
+	rt_brep_isolation_guide *guide;
+    };
+    const trial trials[] = {
+	{"base", nullptr}, {"guided", &planes}, {"midpoint", &midpoint}
+    };
+    // Rotate the first trial to distribute cold-start costs.
+    const size_t count = std::size(trials);
+    for (size_t offset = 0; offset < count; ++offset) {
+	const auto &test = trials[(shot + offset) % count];
+	shot_intervals intervals;
+	const int64_t start = bu_gettime();
+	const int hits = shoot_brep_trace(solid, model.rtip, &model.resp, ray,
+	    trace, test.guide, &intervals);
+	const int64_t elapsed = bu_gettime() - start;
+	if (hits < 0)
+	    return false;
+	size_t failures = 0;
+	for (size_t i = 0; i < trace.stored_surface_boxes; ++i) {
+	    if (trace.surface_boxes[i].uncertified_reason ==
+		    RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR)
+		failures++;
+	}
+	const size_t spans = test.guide == &planes ? planes.spans() : 0;
+	std::cout << test.name << ' ' << elapsed << ' ' << spans
+	    << ' ' << trace.guided_attempts << ' ' << trace.guided_inclusions
+	    << ' ' << trace.surface_subdivision_boxes
+	    << ' ' << trace.surface_corrector_attempts
+	    << ' ' << trace.surface_krawczyk_boxes << ' ' << failures
+	    << ' ' << trace.surface_box_overflow
+	    << ' ' << trace.surface_terminal_expansion_refinements
+	    << ' ' << trace.surface_terminal_expansion_budget_exhausted
+	    << ' ' << trace.prepared_production_selected
+	    << ' ' << trace.prepared_production_fallback
+	    << ' ' << intervals.size();
+	for (const auto &interval : intervals)
+	    std::cout << ' ' << interval.first << ' ' << interval.second;
+	std::cout << '\n';
+    }
+    return std::cout.good();
+}
+
+
 /* Replay lines independently of the sampling bounds used by the converter.
  * The origin for each direction must be outside the assembly. Allow
  * direct replays of brep-audit records at their original model tolerance. */
 static int
 replay_partitions(const char *database, const char *region, const char *distance,
-    bool audit_planes)
+    const char *mode)
 {
+    const bool hybrid = BU_STR_EQUAL(mode, "--hybrid");
+    const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
+    size_t shot = 0;
     prepared_model model;
     struct bn_tol tol = BN_TOL_INIT_TOL;
     tol.dist = 5.0e-6;  // Boolean corpus validation distance in mm
@@ -24123,7 +24244,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     moving_plane_audit audit;
     struct soltab *solid = nullptr;
     std::unique_ptr<rt_brep_shot_trace> trace;
-    if (audit_planes) {
+    if (audit_planes || hybrid) {
 	const auto solids = prepared_model_brep_solids(model);
 	if (solids.size() != 1 || model.rtip->stats.nsolids != 1) {
 	    free_prepared_model(model);
@@ -24145,6 +24266,12 @@ replay_partitions(const char *database, const char *region, const char *distance
 		MAGNITUDE(ray.direction) <= VDIVIDE_TOL)
 	    break;
 	VUNITIZE(ray.direction);
+	if (hybrid) {
+	    valid = replay_hybrid(solid, model, ray, *trace, audit, shot++);
+	    if (!valid)
+		break;
+	    continue;
+	}
 	if (audit_planes) {
 	    shoot_brep_trace(solid, model.rtip, &model.resp, ray, *trace);
 	    valid = audit.report(solid, ray.origin, ray.direction, *trace);
@@ -24188,12 +24315,11 @@ main(int argc, char **argv)
 		bu_exit(1, "Invalid BREP SurfaceTree depth: %s\n", value);
 	    brep_test_surface_tree_depth = (int)depth;
 	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
+		    BU_STR_EQUAL(argv[arg_index], "--hybrid") ||
 		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
 		(arg_index + 3 == argc || arg_index + 4 == argc)) {
 	    return replay_partitions(argv[arg_index + 1], argv[arg_index + 2],
-		    argv[arg_index + 3], BU_STR_EQUAL(argv[arg_index], "--moving-planes"));
-	} else if (!mode && argc == 2 && BU_STR_EQUAL(argv[arg_index], "--moving-planes-test")) {
-	    return moving_plane_test();
+		    argv[arg_index + 3], argv[arg_index]);
 	} else if (!mode) {
 	    mode = argv[arg_index];
 	} else {
@@ -24222,6 +24348,7 @@ main(int argc, char **argv)
 	BU_STR_EQUAL(mode, "--restriction-only");
     const bool local_root_only = mode &&
 	BU_STR_EQUAL(mode, "--local-root-only");
+    const bool planes_only = mode && BU_STR_EQUAL(mode, "--moving-planes-test");
     const bool evaluation_cache_only = mode &&
 	BU_STR_EQUAL(mode, "--evaluation-cache-only");
     const bool instances_only = mode && BU_STR_EQUAL(mode, "--instances-only");
@@ -24270,7 +24397,7 @@ main(int argc, char **argv)
 	    !status2_proxy_polycurve_throughput &&
 	    !status2_polycurve_throughput &&
 	    !interval_only && !degree_only && !restriction_only &&
-	    !local_root_only && !evaluation_cache_only &&
+	    !local_root_only && !evaluation_cache_only && !planes_only &&
 	    !instances_only && !incomplete_recovery_only &&
 	    !cleanup_only && !cleanup_reasons_only &&
 	    !grazing_root_only &&
@@ -24282,7 +24409,7 @@ main(int argc, char **argv)
 	    !seam_only && !seam_authority_only && !endpoint_only &&
 	    !nonisoparametric_only && !contact_trim_only && !defect_only &&
 	    !throughput_only && !throughput_contact_only)
-	bu_exit(1, "Usage: %s [--grazing-report|--cobb-report|"
+	bu_exit(1, "Usage: %s [--moving-planes-test|--grazing-report|--cobb-report|"
 	    "--cobb-oblique-report|"
 	    "--affine-only|--status2-routing-only|"
 	    "--status2-proxy-throughput|"
@@ -24340,9 +24467,9 @@ main(int argc, char **argv)
 	return check_brep_source_union_solver() ? 1 : 0;
     if (fold_only)
 	return check_brep_fold_solver() ? 1 : 0;
-    const bool split_core = pole_only || directed_only || grazing_root_only ||
-	crofton_only || seam_only || endpoint_only || evaluation_cache_only ||
-	incomplete_recovery_only;
+    const bool split_core = planes_only || pole_only || directed_only ||
+	grazing_root_only || crofton_only || seam_only || endpoint_only ||
+	evaluation_cache_only || incomplete_recovery_only;
     const bool run_directed = !split_core || directed_only;
     const bool run_grazing_root = !split_core || directed_only ||
 	grazing_root_only;
@@ -24575,6 +24702,10 @@ main(int argc, char **argv)
     };
 
     int failures = 0;
+    if (planes_only) {
+	failures += moving_plane_test();
+	failures += check_hybrid_sphere(brep_stp, rtip, &resp, radius);
+    }
     if (evaluation_cache_only)
 	failures += check_brep_evaluation_cache(brep_stp, rtip, &resp, radius);
     if (!core_only && !split_core) {

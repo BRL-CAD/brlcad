@@ -11,6 +11,73 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 GUIDED ISOLATION EXPERIMENT
+
+Use bench/brep_replay.py --hybrid with the same surveys, depths,
+offsets and model tolerances as the moving-plane audit below.
+Omit --moving-planes and --compare-solvers. Each component must
+contain one B-Rep. The test rotates three trials on the same
+prepared solid and ray. The base trial uses ordinary prepared
+tracing. The guided trial probes an Eigen candidate. The midpoint
+control probes the box center to measure how much the numerical
+candidate contributes. No renderer setting enables either guide.
+
+On a retained nonbilinear box, try strict Krawczyk inclusion on
+the original restricted coefficients before Newton. The image
+encloses the unique root. Map it back to the span with outward
+rounding and stop early only if its ray interval meets the existing
+width target. A wide inclusion can save the ordinary Newton solve
+at corrector depth. Shallower wide inclusions must still subdivide
+without charging the shared refinement budget. Charging it early
+made the two microphone-35 failures disappear by changing where
+refinement stopped. Missing or inconclusive seeds leave ordinary
+isolation in place. Trim, event and fallback checks still apply.
+
+The CSV compares emitted solid intervals with the reference and
+both alternatives with the base trial. actual_mm and status refer
+to the Eigen trial. selected indicates prepared publication and
+fallback uses RT_BREP_PREPARED_FALLBACK_* codes. Trace counters
+describe the retained pass after any fold retry. probes counts
+inclusion attempts, inclusions counts successes including wide
+images, newton counts surface corrector attempts and exhausted
+counts refinement budget denials. spans counts distinct spans
+sent to Eigen per shot. us measures the full traced shot including
+fallback, segment collection and any basis construction.
+
+Release MSVC, depth 2. Entries are subdivision boxes / Newton
+attempts across both directions. All 158 shots matched the survey
+within 0.000005 mm in all three trials, with no trace overflow.
+
+    survey                 shots      base       Eigen     midpoint
+    tank short chords        46     5916/2870   5324/1992   5316/1968
+    Mark VIII depth           6      990/422     950/278     950/268
+    M1917 depth               8     1354/563    1284/428    1278/426
+    GTA02 microphone         98    12688/5446  12684/1206  12434/1076
+
+All trials published prepared results for all 46 short-chord
+shots. Both guides also qualified the reverse M1917 56-graze-0
+wheel shot. All six Mark VIII spool probes still required fallback.
+On the microphone, Eigen retained all five failed corrector boxes
+on rays 25 and 35. The midpoint control removed one forward box
+on ray 25. All three trials fell back on the same four uncertified
+shots and 94 event-class rejections.
+
+For warm timing, repeat each component's input rows four times
+in one replay. Discard the first pass, take the median of three
+measurements per directed shot, then the median across shots.
+Trial order rotates. Surveys ran concurrently. These are traced
+shot times in milliseconds and include the ordinary fallback work.
+
+    survey                   base       Eigen     midpoint
+    tank short chords         1.41       1.71        1.39
+    Mark VIII depth           7.25     381.64        7.54
+    M1917 depth              18.32      42.54       19.21
+    GTA02 microphone         18.67      20.13       18.86
+
+Keep Eigen diagnostic. Testing the midpoint with the same enclosure
+logic saved at least as much work in these surveys. Its small timing
+differences need broader measurement before changing production.
+
 2026-12-28 MOVING-PLANE DIAGNOSTIC
 
 The rt_brep_ray test executable can now audit one prepared B-Rep

@@ -147,10 +147,6 @@ parameters(const MatrixXd &basis, int degree, int stride, std::vector<double> &v
     return spectrum(numerator.transpose(), denominator.transpose(), values);
 }
 
-struct candidate {
-    double t, u, v;
-};
-
 } // namespace
 
 
@@ -236,7 +232,7 @@ struct moving_plane_patch {
 	return M;
     }
 
-    bool intersect(const ON_Ray &ray, std::vector<candidate> &roots) const
+    bool intersect(const ON_Ray &ray, std::vector<moving_plane_candidate> &roots) const
     {
 	if (!planes.size())
 	    return false;
@@ -290,6 +286,38 @@ struct moving_plane_patch {
 };
 
 
+const moving_plane_patch &
+moving_plane_audit::patch_for(const brep_surface_span &span)
+{
+    auto &patch = patches[span.span_index];
+    if (!patch)
+	patch = std::make_shared<moving_plane_patch>(span.surface, span.bbox);
+    return *patch;
+}
+
+
+bool
+moving_plane_guide::seed(const brep_surface_span &span, const ON_Ray &ray,
+    const double *lower, const double *upper, double *uv)
+{
+    auto entry = roots.try_emplace(span.span_index);
+    if (entry.second) {
+	// A partial eigensolve may still supply useful points. Every point
+	// must independently pass the interval test on the original net.
+	audit.patch_for(span).intersect(ray, entry.first->second);
+    }
+    for (const auto &root : entry.first->second) {
+	if (root.u > lower[0] && root.u < upper[0] &&
+		root.v > lower[1] && root.v < upper[1]) {
+	    uv[0] = root.u;
+	    uv[1] = root.v;
+	    return true;
+	}
+    }
+    return false;
+}
+
+
 bool
 moving_plane_audit::report(const struct soltab *solid, const point_t origin,
     const vect_t direction, const rt_brep_shot_trace &trace)
@@ -315,16 +343,14 @@ moving_plane_audit::report(const struct soltab *solid, const point_t origin,
 	const auto failed = failures.find(span.span_index);
 	if (failed == failures.end() && !ON_Intersect(span.bbox, line, ON_ZERO_TOLERANCE, nullptr))
 	    continue;
-	auto &patch = patches[index];
-	if (!patch)
-	    patch = std::make_shared<moving_plane_patch>(span.surface, span.bbox);
-	std::vector<candidate> roots;
-	const bool solved = patch->intersect(ray, roots);
+	const auto &patch = patch_for(span);
+	std::vector<moving_plane_candidate> roots;
+	const bool solved = patch.intersect(ray, roots);
 	const auto *surface = bs->brep->m_F[face].SurfaceOf();
 	const auto prefix = [&]() {
 	    std::cout << face << ' ' << index << ' ' << span.surface.Degree(0)
-		<< ' ' << span.surface.Degree(1) << ' ' << patch->p << ' ' << patch->q
-		<< ' ' << patch->planes.cols() << ' '
+		<< ' ' << span.surface.Degree(1) << ' ' << patch.p << ' ' << patch.q
+		<< ' ' << patch.planes.cols() << ' '
 		<< (failed == failures.end() ? 0 : failed->second.size())
 		<< ' ' << solved << ' ' << roots.size() << ' ';
 	};
@@ -344,7 +370,7 @@ moving_plane_audit::report(const struct soltab *solid, const point_t origin,
 	    const double error = point.DistanceTo(ray.PointAt(root.t));
 	    const double roundoff = roundoff_ulps * std::numeric_limits<double>::epsilon() *
 		std::max(start.MaximumCoordinate(), point.MaximumCoordinate());
-	    if (!(error <= residual_tol * patch->scale + roundoff))
+	    if (!(error <= residual_tol * patch.scale + roundoff))
 		continue;
 	    const brlcad::BRNode *closest = nullptr;
 	    double distance = -1.0;
@@ -409,11 +435,11 @@ moving_plane_test()
 	ON_3dPoint origin(-2 * sign, 0, 0);
 	ON_3dVector direction(sign, 0, 0);
 	ON_Ray ray(origin, direction);
-	std::vector<candidate> roots;
+	std::vector<moving_plane_candidate> roots;
 	if (!planes.intersect(ray, roots))
 	    return 1;
 	for (double u : {0.2, 0.5, 0.8}) {
-	    const auto matches = [&](const candidate &root) {
+	    const auto matches = [&](const moving_plane_candidate &root) {
 		return NEAR_EQUAL(u, root.u, residual_tol) &&
 		    NEAR_EQUAL(0.5, root.v, residual_tol) &&
 		    NEAR_EQUAL(2 + sign * (2 * u - 1), root.t, residual_tol);
@@ -445,7 +471,7 @@ moving_plane_test()
 	ON_3dPoint origin(offset, offset, 0.5);
 	ON_3dVector direction(weight, -weight, 0);
 	ON_Ray ray(origin, direction);
-	std::vector<candidate> roots;
+	std::vector<moving_plane_candidate> roots;
 	if (!ruled.intersect(ray, roots))
 	    return 1;
 	bool negative = false, positive = false;

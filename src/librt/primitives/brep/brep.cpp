@@ -5768,7 +5768,6 @@ static const double BREP_ROOT_RESIDUAL_FLOOR = 1.0e-13;
 
 static bool brep_shot_profile_enabled();
 static uint64_t brep_shot_profile_now();
-static void brep_shot_trace_init(struct rt_brep_shot_trace *);
 enum brep_event_profile_stage {
     BREP_EVENT_PROFILE_SINGULAR_PERIODIC_FOLD = 0,
     BREP_EVENT_PROFILE_SINGULAR_FOLD_REGULAR,
@@ -12239,7 +12238,8 @@ static bool
 brep_surface_krawczyk_certified(
 	const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
 	int u_order, int v_order, const double coefficient_error[2],
-	const double root[2], int *determinant_sign = NULL)
+	const double root[2], int *determinant_sign = NULL,
+	brep_interval *enclosure = nullptr)
 {
     if (determinant_sign)
 	*determinant_sign = 0;
@@ -12309,6 +12309,8 @@ brep_surface_krawczyk_certified(
 	if (!(image.minimum > inclusion_margin) ||
 		!(image.maximum < 1.0 - inclusion_margin))
 	    return false;
+	if (enclosure)
+	    enclosure[row] = image;
     }
     if (determinant_sign) {
 	*determinant_sign = brep_interval_jacobian_determinant_sign(jacobian);
@@ -15705,6 +15707,34 @@ brep_trace_record_uncertified_reason(struct rt_brep_shot_trace *trace,
 }
 
 
+// Strict inclusion proves uniqueness on the entire box. Its interval
+// image encloses that root, so a sufficiently narrow image needs no
+// additional split. Map both parameters with outward rounding.
+static bool
+brep_guided_enclosure(const brep_surface_coefficients &coefficients,
+    const brep_interval image[2], double target_t_width,
+    brep_subdivision_box &box, double &minimum_t, double &maximum_t)
+{
+    brep_subdivision_box enclosed = box;
+    for (int axis = 0; axis < 2; ++axis) {
+	const double lower = box.minimum[axis];
+	const double width = box.maximum[axis] - lower;
+	const brep_interval mapped = brep_interval_add({lower, lower},
+	    brep_interval_multiply(brep_interval_expanded(width, width), image[axis]));
+	if (!(mapped.minimum > lower && mapped.maximum < box.maximum[axis] &&
+		mapped.minimum < mapped.maximum))
+	    return false;
+	enclosed.minimum[axis] = mapped.minimum;
+	enclosed.maximum[axis] = mapped.maximum;
+    }
+    if (!brep_surface_box_t_range(coefficients, enclosed, minimum_t, maximum_t) ||
+	    maximum_t - minimum_t > target_t_width)
+	return false;
+    box = enclosed;
+    return true;
+}
+
+
 static void
 brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
     brep_surface_coefficients &coefficients,
@@ -15872,9 +15902,36 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	bool expansion_unavailable = false;
 	bool exact_restriction_failed = false;
 	bool refinement_budget_exhausted = false;
+	const auto local_coordinates = [&](double u, double v, double local[2]) {
+	    local[0] = (u - box.minimum[0]) / (box.maximum[0] - box.minimum[0]);
+	    local[1] = (v - box.minimum[1]) / (box.maximum[1] - box.minimum[1]);
+	};
 	double corrected_local_root[2] = {0.0, 0.0};
-	if (adaptive && (bilinear ||
-		box.depth >= BREP_DIRECT_SUBDIVISION_MIN_ADAPTIVE_DEPTH)) {
+	const bool use_corrector = bilinear ||
+	    box.depth >= BREP_DIRECT_SUBDIVISION_MIN_ADAPTIVE_DEPTH;
+	// A seed can only replace Newton via a proof on the original net.
+	// Before the usual corrector depth, a wide image must go through
+	// ordinary subdivision without spending the shared refinement budget.
+	if (adaptive && !bilinear && trace->isolation_guide) {
+	    double uv[2];
+	    if (trace->isolation_guide->seed(span, ray, box.minimum, box.maximum, uv) &&
+		    uv[0] > box.minimum[0] && uv[0] < box.maximum[0] &&
+		    uv[1] > box.minimum[1] && uv[1] < box.maximum[1]) {
+		double local[2];
+		local_coordinates(uv[0], uv[1], local);
+		brep_interval image[2];
+		trace->guided_attempts++;
+		if (brep_surface_krawczyk_certified(restricted, coefficients.order[0],
+			coefficients.order[1], restricted_error, local,
+			&determinant_sign, image)) {
+		    trace->guided_inclusions++;
+		    have_t_range = brep_guided_enclosure(coefficients, image,
+			target_t_width, box, minimum_t, maximum_t);
+		    krawczyk_terminated = have_t_range || use_corrector;
+		}
+	    }
+	}
+	if (adaptive && use_corrector && !krawczyk_terminated) {
 	    const ON_2dPoint seed(
 		0.5 * (box.minimum[0] + box.maximum[0]),
 		0.5 * (box.minimum[1] + box.maximum[1]));
@@ -15888,22 +15945,17 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	    if (root.converged) {
 		corrector_converged = true;
 		trace->surface_corrector_converged++;
-		corrected_local_root[0] =
-		    (root.uv.x - box.minimum[0]) /
-		    (box.maximum[0] - box.minimum[0]);
-		corrected_local_root[1] =
-		    (root.uv.y - box.minimum[1]) /
-		    (box.maximum[1] - box.minimum[1]);
+		local_coordinates(root.uv.x, root.uv.y, corrected_local_root);
 		have_corrected_root = true;
 		krawczyk_attempted = true;
 		krawczyk_terminated = brep_surface_krawczyk_certified(
 		    restricted, coefficients.order[0], coefficients.order[1],
 		    restricted_error, corrected_local_root, &determinant_sign);
 	    }
-	    if (krawczyk_terminated)
-		have_t_range = brep_surface_box_t_range(coefficients, box,
-		    minimum_t, maximum_t);
 	}
+	if (krawczyk_terminated && !have_t_range)
+	    have_t_range = brep_surface_box_t_range(coefficients, box,
+		minimum_t, maximum_t);
 	const double midpoint[2] = {
 	    0.5 * (box.minimum[0] + box.maximum[0]),
 	    0.5 * (box.minimum[1] + box.maximum[1])
@@ -42094,7 +42146,17 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
 
 
 static void
-brep_shot_trace_init(struct rt_brep_shot_trace *trace);
+brep_shot_trace_init(struct rt_brep_shot_trace *trace,
+    rt_brep_isolation_guide *guide = nullptr)
+{
+    *trace = {};
+    trace->isolation_guide = guide;
+    trace->closure_edge_index = -1;
+    trace->closure_missing_direction = -1;
+    trace->continuation_face_index = -1;
+    trace->continuation_span_index = -1;
+    trace->continuation_adjacent_face_index = -99;
+}
 
 
 static int
@@ -42102,10 +42164,10 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct xray &xray, const struct bn_tol *tol,
     brep_hit_workspace &hits, bool require_empty_partition = false,
-    bool short_circuit = false)
+    bool short_circuit = false, rt_brep_isolation_guide *guide = nullptr)
 {
     {
-	brep_shot_trace_init(trace);
+	brep_shot_trace_init(trace, guide);
 	brep_hit_workspace deferred_hits;
 	const int deferred_fallback = brep_try_prepared_partition_pass(trace,
 	    bs, ray, xray, tol, false, require_empty_partition,
@@ -42132,7 +42194,7 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
 	}
     }
 
-    brep_shot_trace_init(trace);
+    brep_shot_trace_init(trace, guide);
     brep_hit_workspace fold_hits;
     const int fallback = brep_try_prepared_partition_pass(trace, bs, ray,
 	xray, tol, true, false, short_circuit, fold_hits);
@@ -46992,7 +47054,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 
     if (trace && initial_prepared) {
 	prepared_fallback = brep_try_prepared_partition(trace, bs, r, *rp,
-	    tol, prepared_hits);
+	    tol, prepared_hits, false, false, trace->isolation_guide);
 	prepared_uncertified_reason =
 	    trace->prepared_production_uncertified_reason;
     } else if (initial_prepared) {
@@ -48204,29 +48266,28 @@ rt_brep_shot(struct soltab *stp, struct xray *rp, struct application *ap,
 }
 
 
-static void
-brep_shot_trace_init(struct rt_brep_shot_trace *trace)
-{
-    *trace = {};
-    trace->closure_edge_index = -1;
-    trace->closure_missing_direction = -1;
-    trace->continuation_face_index = -1;
-    trace->continuation_span_index = -1;
-    trace->continuation_adjacent_face_index = -99;
-}
-
-
 int
 _rt_brep_shot_trace(struct soltab *stp, struct xray *rp,
     struct application *ap, struct seg *seghead,
     struct rt_brep_shot_trace *trace)
 {
+    return _rt_brep_shot_trace_guided(stp, rp, ap, seghead, trace, nullptr);
+}
+
+
+int
+_rt_brep_shot_trace_guided(struct soltab *stp, struct xray *rp,
+    struct application *ap, struct seg *seghead,
+    struct rt_brep_shot_trace *trace, rt_brep_isolation_guide *guide)
+{
     if (!trace)
-    return rt_brep_shot_impl(stp, rp, ap, seghead, NULL, true,
+	return rt_brep_shot_impl(stp, rp, ap, seghead, NULL, true,
+	    BREP_SELECTIVE_ROUTE_DISABLED);
+    brep_shot_trace_init(trace, guide);
+    const int hits = rt_brep_shot_impl(stp, rp, ap, seghead, trace, true,
 	BREP_SELECTIVE_ROUTE_DISABLED);
-    brep_shot_trace_init(trace);
-    return rt_brep_shot_impl(stp, rp, ap, seghead, trace, true,
-	BREP_SELECTIVE_ROUTE_DISABLED);
+    trace->isolation_guide = nullptr;
+    return hits;
 }
 
 

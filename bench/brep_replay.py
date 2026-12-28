@@ -72,15 +72,45 @@ def shoot(args, region, data, starts, env):
     if len(outputs) != len(starts):
         raise ValueError(f"Incomplete replay of {region}")
     for index, output in enumerate(outputs):
-        count, *values = output.split()
-        reverse = index % 2
-        offset = starts[index] if reverse else -starts[index]
-        actual = [float(v) - offset for v in values]
-        if len(actual) != 2 * int(count) or not all(map(math.isfinite, actual)):
-            raise ValueError(f"Invalid partition list for {region}")
-        if reverse:
-            actual = [-x for x in reversed(actual)]
-        yield actual
+        yield endpoints(output.split(), starts[index], index, region)
+
+
+def endpoints(fields, start, index, region):
+    if not fields:
+        raise ValueError(f"Missing partition list for {region}")
+    count, *values = fields
+    reverse = index % 2
+    offset = start if reverse else -start
+    actual = [float(v) - offset for v in values]
+    if len(actual) != 2 * int(count) or not all(map(math.isfinite, actual)):
+        raise ValueError(f"Invalid partition list for {region}")
+    if reverse:
+        actual = [-x for x in reversed(actual)]
+    return actual
+
+
+TRIALS = ("base", "guided", "midpoint")
+WORK = ("us", "spans", "probes", "inclusions", "boxes", "newton", "regular",
+        "corrector_boxes", "overflow", "refinements", "exhausted", "selected", "fallback")
+
+
+def hybrid_shots(args, region, data, starts):
+    outputs = run_replay(args, region, data, solver_environments()["default"], "--hybrid")
+    count = len(TRIALS)
+    if len(outputs) != count * len(starts):
+        raise ValueError(f"Incomplete hybrid replay of {region}")
+    for index, start in enumerate(starts):
+        intervals = {}
+        work = {}
+        for line in outputs[count * index:count * (index + 1)]:
+            fields = line.split()
+            if not fields or fields[0] not in TRIALS or fields[0] in intervals:
+                raise ValueError("Invalid hybrid shot")
+            prefix = fields[0]
+            intervals[prefix] = endpoints(fields[1 + len(WORK):], start, index, region)
+            work.update((f"{prefix}_{key}", int(value))
+                        for key, value in zip(WORK, fields[1:]))
+        yield intervals, work
 
 
 def solver_environments():
@@ -179,13 +209,17 @@ def plane_coverage(shot, expected, tolerance, details, identity):
 def replay(args, region, rows, details=None):
     rays, starts = zip(*(ray for row in rows for ray in lines(row, args.offset)))
     data = "\n".join(rays) + "\n"
-    modes = solver_environments() if args.compare_solvers else {"current": None}
-    shots = {mode: list(shoot(args, region, data, starts, env))
-             for mode, env in modes.items()}
-    primary = "selective" if args.compare_solvers else "current"
+    if args.hybrid:
+        trials, metrics = zip(*hybrid_shots(args, region, data, starts))
+        actuals = [trial["guided"] for trial in trials]
+    else:
+        modes = solver_environments() if args.compare_solvers else {"current": None}
+        shots = {mode: list(shoot(args, region, data, starts, env))
+                 for mode, env in modes.items()}
+        actuals = shots["selective" if args.compare_solvers else "current"]
     if details:
         planes = plane_shots(args, region, data, starts)
-    for index, actual in enumerate(shots[primary]):
+    for index, actual in enumerate(actuals):
         row = rows[index // 2]
         # Boolean surveys use csg_mm. A depth comparison of native BREP
         # parts has no implicit CSG oracle.
@@ -200,6 +234,16 @@ def replay(args, region, rows, details=None):
         result = dict(component=region, ray=row["ray"], comparison=row["comparison"],
                       direction=direction, status=status, expected_mm=reference,
                       actual_mm=" ".join(map(str, actual)))
+        if args.hybrid:
+            result.update(metrics[index])
+            base = trials[index]["base"]
+            midpoint = trials[index]["midpoint"]
+            result.update(base_mm=" ".join(map(str, base)),
+                          midpoint_mm=" ".join(map(str, midpoint)),
+                          base_status=compare(expected, base, args.tolerance),
+                          midpoint_status=compare(expected, midpoint, args.tolerance),
+                          vs_base=compare(base, actual, args.tolerance),
+                          midpoint_vs_base=compare(base, midpoint, args.tolerance))
         if args.compare_solvers:
             fast = shots["fast"][index]
             default = shots["default"][index]
@@ -226,6 +270,9 @@ def main():
     parser.add_argument("database")
     parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
+    parser.add_argument("--hybrid", action="store_true",
+                        help="compare ordinary, Eigen and midpoint prepared traces "
+                             "on a single B-Rep per component")
     parser.add_argument("--moving-planes", metavar="CSV",
                         help="audit one B-Rep solid per component, writing span "
                              "and root observations to a new CSV file")
@@ -240,6 +287,8 @@ def main():
                         help="override the raytracer's model tolerance in mm "
                              "without changing the comparison threshold")
     args = parser.parse_args()
+    if args.hybrid and (args.compare_solvers or args.moving_planes):
+        parser.error("--hybrid runs its own three-way comparison")
     for name in ("offset", "tolerance", "model_tolerance"):
         value = getattr(args, name)
         if value is not None and not (math.isfinite(value) and value > 0):
@@ -262,6 +311,10 @@ def main():
 def report(parser, args, groups, details):
     header = ("component", "ray", "comparison", "direction", "status",
               "expected_mm", "actual_mm")
+    if args.hybrid:
+        header += ("base_mm", "midpoint_mm", "base_status", "midpoint_status",
+                   "vs_base", "midpoint_vs_base")
+        header += tuple(f"{mode}_{key}" for mode in TRIALS for key in WORK)
     if details:
         header += ("endpoints", "plane_matches", "plane_certified", "plane_unsolved",
                    "corrector_spans", "trace_overflow", "unsupported_faces")
@@ -269,7 +322,9 @@ def report(parser, args, groups, details):
     if args.compare_solvers:
         header += ("fast_status", "default_status", "vs_fast", "vs_default",
                    "reversal_mismatches", "fast_mm", "default_mm")
-    writer = csv.DictWriter(sys.stdout, fieldnames=header)
+    # stdout already translates newlines on Windows. A second CR would
+    # insert an empty record between consecutive trials in redirected CSV.
+    writer = csv.DictWriter(sys.stdout, fieldnames=header, lineterminator="\n")
     writer.writeheader()
     differences = collections.Counter()
     reversals = collections.Counter()
@@ -278,6 +333,10 @@ def report(parser, args, groups, details):
             for result in replay(args, region, rows, details):
                 writer.writerow(result)
                 differences[result["status"]] += 1
+                if args.hybrid:
+                    for key in ("base_status", "midpoint_status", "vs_base", "midpoint_vs_base"):
+                        if result[key] != "match":
+                            differences[key] += 1
                 if args.compare_solvers and result["direction"] == "forward":
                     reversals.update(result["reversal_mismatches"].split())
         except (ValueError, subprocess.CalledProcessError) as error:
@@ -285,7 +344,7 @@ def report(parser, args, groups, details):
     print(dict(differences), file=sys.stderr)
     if reversals:
         print("Reversal mismatches", dict(reversals), file=sys.stderr)
-    return int(bool(differences["count"] or differences["endpoint"] or reversals))
+    return int(bool(reversals or any(key != "match" for key in differences)))
 
 
 if __name__ == "__main__":
