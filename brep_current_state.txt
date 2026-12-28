@@ -11,6 +11,80 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 OPT-IN PRODUCTION MIDPOINT REFINEMENT
+
+Set LIBRT_BREP_REFINEMENT_MIDPOINT=1 before starting rt. Unset or
+any other value retains the previous behavior. The full prepared
+solver and the prepared partition step of direct routing share the
+refinement-only policy from the study below. Explicit test traces
+still choose their own control. Fast-only shots do no extra work.
+
+The guide proposes the center of a nonbilinear box only after a
+refinement split. A successful inclusion can replace Newton. Early
+termination via the contracted image requires the existing ray
+width test. The original subdivision, trim, event, publication and
+fallback checks remain in effect. No eigenproblem or per-shot
+allocation is needed. LIBRT_BREP_PROFILE=1 reports probe counts,
+inclusions, accepted contractions and surface corrector attempts
+for the retained prepared passes after any fold retries.
+
+Windows Release render comparison
+
+Use rt -B -R -P 4 -s 128 -a 35 -e 25 -l 2 with a new PIX file
+for every process. Use depth 2, shared instances, LIBRT_CACHE=0
+and LIBRT_BREP_ROUTING_PACK_CACHE_BYTES=0. For both tank assemblies
+and GTA02_MME01_ASM enable LIBRT_BREP_ROUTE_DIRECT,
+LIBRT_BREP_ROUTE_PUBLISH and LIBRT_BREP_DEFER_PREP. Keep the tank
+autoviews. For the phone add -c "viewsize 150" and
+-c "eye_pt 559.048495 391.673242 278.259050". For the separate
+GTC01_A_MCF01_PRT_item.s autoview use LIBRT_BREP_SOLVER=robust
+with no routing or deferred prep. Run one process at a time.
+
+One profiled pair per view, with the switch off and on. Prepared
+counts are attempts at whole prepared partitions, including those
+that fell back. Newton counts refer to the surface corrector.
+
+    scene         B-Rep shots  prepared   probes   Newton off / on
+    Mark VIII           19376         4       52          96 / 47
+    M1917               18906         6       70         276 / 204
+    GTA02              201132        82     2710        5434 / 2774
+    microphone           4221      4221   162503      265848 / 110464
+
+The selective views retained the same prepared outcome counts by
+fallback reason. On the robust microphone, prepared successes rose
+from 2012 to 2046, uncertified fallbacks fell from 200 to 129 and
+event-class fallbacks rose from 2009 to 2046. Of 150916 successful
+inclusions, only 19085 accepted the contracted interval. Publishing
+the same first visible surface does not verify interior intervals.
+
+Unprofiled elapsed seconds, one pair per assembly in reverse order
+from profiling. The microphone values are medians over six pairs
+with each setting first three times. SHOT is the raytracer's
+shooting phase and total is elapsed time for the entire process.
+
+    scene            SHOT off / on       total off / on
+    Mark VIII           23.27 / 44.29        58.55 / 107.08
+    M1917               65.55 / 61.85       120.97 / 132.16
+    GTA02               10.95 / 11.40        17.17 / 18.30
+    microphone           1.83 /  2.24         5.23 /  5.50
+
+All 26 images matched byte for byte within each view. The tanks
+prepared 31784 and 11753 solids respectively without failures. The
+partial GTA02 conversion retained 306 solids and logged two prep
+failures for SPEAKER_16D_PSS_PRT_item.s on every assembly run.
+Timings varied substantially even before probing. Mark VIII GETTREE
+alone went from 27.83 to 54.59 seconds. The few selective attempts
+cannot explain that difference. The microphone SHOT phase was
+slower with probing in all six unprofiled pairs. Keep the default
+off. Investigate the cost of testing a contracted ray interval
+and then computing the original range again when it is too wide.
+
+For the production interval check run ordinary bench/brep_replay.py
+at depth 2 with LIBRT_BREP_SOLVER=robust, once per switch setting.
+Both matched all 158 recorded directed shots within 0.000005 mm.
+Only the enabled run reproduced the two predicted intervals on
+the six additional bearing-cage shots described below.
+
 2026-12-28 SELECTIVE MIDPOINT STUDY
 
 Use bench/brep_replay.py --midpoint-study --warm-cycles 2 with

@@ -43,7 +43,7 @@ class ON_Brep;
 class ON_Ray;
 struct brep_surface_span;
 
-/* Test shots may suggest a point in normalized span coordinates.  No
+/* A guide may suggest a point in normalized span coordinates.  No
  * assertion about root existence or completeness crosses this interface. */
 struct rt_brep_isolation_guide {
     enum class policy { all_boxes, refinement, reuse_corrected };
@@ -52,6 +52,18 @@ struct rt_brep_isolation_guide {
     virtual bool seed(const brep_surface_span &span, const ON_Ray &ray,
 	    const double *lower, const double *upper, double *uv) = 0;
     virtual ~rt_brep_isolation_guide() = default;
+};
+
+struct rt_brep_midpoint_guide final : rt_brep_isolation_guide {
+    using rt_brep_isolation_guide::rt_brep_isolation_guide;
+
+    bool seed(const brep_surface_span &, const ON_Ray &,
+	    const double *lower, const double *upper, double *uv) override
+    {
+	for (int axis = 0; axis < 2; ++axis)
+	    uv[axis] = 0.5 * (lower[axis] + upper[axis]);
+	return true;
+    }
 };
 #endif
 
@@ -448,8 +460,8 @@ extern const char *rt_binunif_type_to_string(int type);
 #define PRIM_MIN_ABS_TOL 0.0005
 
 /**
- * Minimum normal (angle) tessellation tolerance (radians).  π/360 ≈ 0.00873 rad
- * (0.5°).  At this angle a full circle requires 720 segments — already very
+ * Minimum normal (angle) tessellation tolerance (radians).  Ï€/360 â‰ˆ 0.00873 rad
+ * (0.5Â°).  At this angle a full circle requires 720 segments â€” already very
  * dense - we go one order below that.
  * May be overridden with RT_PRIM_MIN_NORM_TOL env variable.
  */

@@ -42221,6 +42221,22 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
 }
 
 
+// Share only the stateless seed policy. Each shot owns its intervals
+// and counters. Explicit diagnostic traces choose their own guide.
+static rt_brep_isolation_guide *
+brep_production_guide()
+{
+    static const bool enabled = []() {
+	const char *setting = getenv("LIBRT_BREP_REFINEMENT_MIDPOINT");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
+    if (!enabled)
+	return nullptr;
+    static rt_brep_midpoint_guide guide(rt_brep_isolation_guide::policy::refinement);
+    return &guide;
+}
+
+
 static int
 brep_try_prepared_partition(const struct brep_specific *bs,
     const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
@@ -42229,7 +42245,7 @@ brep_try_prepared_partition(const struct brep_specific *bs,
 {
     struct rt_brep_shot_trace trace;
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
-	tol, hits, require_empty_partition, true);
+	tol, hits, require_empty_partition, true, brep_production_guide());
     if (uncertified_reason)
 	*uncertified_reason = trace.prepared_production_uncertified_reason;
     if (brep_shot_profile_enabled())
@@ -42531,6 +42547,10 @@ struct brep_shot_profile_totals {
     std::atomic<uint64_t> newton_sample_backtracks = {0};
     std::atomic<uint64_t> prepared_preflight_nanoseconds = {0};
     std::atomic<uint64_t> prepared_span_nanoseconds = {0};
+    std::atomic<uint64_t> midpoint_probes = {0};
+    std::atomic<uint64_t> midpoint_inclusions = {0};
+    std::atomic<uint64_t> midpoint_contractions = {0};
+    std::atomic<uint64_t> surface_correctors = {0};
     std::atomic<uint64_t> prepared_fold_nanoseconds = {0};
     std::atomic<uint64_t> prepared_root_nanoseconds = {0};
     std::atomic<uint64_t> prepared_cluster_nanoseconds = {0};
@@ -42699,6 +42719,13 @@ brep_shot_profile_observe_prepared_result(
 	fallback >= RT_BREP_PREPARED_FALLBACK_COUNT)
 	return;
     brep_shot_profile_totals &totals = brep_shot_profile_data();
+    totals.surface_correctors.fetch_add(trace->surface_corrector_attempts,
+	std::memory_order_relaxed);
+    if (trace->guided_attempts) {
+	totals.midpoint_probes.fetch_add(trace->guided_attempts, std::memory_order_relaxed);
+	totals.midpoint_inclusions.fetch_add(trace->guided_inclusions, std::memory_order_relaxed);
+	totals.midpoint_contractions.fetch_add(trace->guided_contractions, std::memory_order_relaxed);
+    }
     totals.prepared_result_count[fallback].fetch_add(1,
 	std::memory_order_relaxed);
     const size_t subdivision_bucket = brep_profile_histogram_bucket(
@@ -45326,6 +45353,12 @@ brep_shot_profile_report()
 	cleanup_ns / 1000000.0, cleanup_ns * scale,
 	emit_ns / 1000000.0, emit_ns * scale,
 	unassigned_ns / 1000000.0, unassigned_ns * scale);
+    bu_log("BREP refinement midpoint: probes=%llu inclusions=%llu "
+	"contractions=%llu surface-correctors=%llu\n",
+	(unsigned long long)totals.midpoint_probes.load(),
+	(unsigned long long)totals.midpoint_inclusions.load(),
+	(unsigned long long)totals.midpoint_contractions.load(),
+	(unsigned long long)totals.surface_correctors.load());
     const uint64_t preflight_ns =
 	totals.prepared_preflight_nanoseconds.load();
     const uint64_t span_ns = totals.prepared_span_nanoseconds.load();
@@ -47120,7 +47153,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	const uint64_t selective_prepared_start = profile.begin();
 	prepared_fallback = brep_try_prepared_partition(prepared_trace, bs, r, *rp,
 	    tol, prepared_hits,
-	    require_empty_result(partition, trace->route_decision));
+	    require_empty_result(partition, trace->route_decision), false,
+	    brep_production_guide());
 	prepared_uncertified_reason =
 	    prepared_trace->prepared_production_uncertified_reason;
 	profile.end_prepared(selective_prepared_start, prepared_fallback,

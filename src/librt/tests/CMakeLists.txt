@@ -280,6 +280,11 @@ if(TARGET rt_brep_ray)
   set_target_properties(rt_brep_ray PROPERTIES UNITY_BUILD OFF)
 endif()
 brlcad_add_test(NAME rt_brep_ray_moving_planes COMMAND rt_brep_ray --moving-planes-test)
+brlcad_add_test(NAME rt_brep_ray_midpoint COMMAND rt_brep_ray --moving-planes-test)
+set_property(TEST rt_brep_ray_midpoint PROPERTY ENVIRONMENT
+  "LIBRT_BREP_SOLVER=robust" "LIBRT_BREP_REFINEMENT_MIDPOINT=1" "LIBRT_BREP_PROFILE=1")
+set_property(TEST rt_brep_ray_midpoint PROPERTY FAIL_REGULAR_EXPRESSION
+  "BREP refinement midpoint: probes=0 ")
 brlcad_add_test(NAME rt_brep_ray COMMAND rt_brep_ray --directed-only)
 brlcad_add_test(
   NAME rt_brep_ray_incomplete_transaction_recovery

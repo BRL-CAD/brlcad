@@ -24103,20 +24103,6 @@ replay_hit(struct application *ap, struct partition *head, struct seg *UNUSED(se
 }
 
 
-// Control for the benefit of trying interval inclusion before Newton.
-struct midpoint_guide final : rt_brep_isolation_guide {
-    using rt_brep_isolation_guide::rt_brep_isolation_guide;
-
-    bool seed(const brep_surface_span &, const ON_Ray &,
-	    const double *lower, const double *upper, double *uv) override
-    {
-	for (int axis = 0; axis < 2; ++axis)
-	    uv[axis] = 0.5 * (lower[axis] + upper[axis]);
-	return true;
-    }
-};
-
-
 static int
 check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *resp,
     double radius, bool expect_refinement)
@@ -24125,9 +24111,9 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
     // rational sphere. Reuse the basis across different rays and directions.
     auto trace = std::make_unique<rt_brep_shot_trace>();
     moving_plane_audit audit;
-    midpoint_guide midpoint;
-    midpoint_guide refine(midpoint_guide::policy::refinement);
-    midpoint_guide reuse(midpoint_guide::policy::reuse_corrected);
+    rt_brep_midpoint_guide midpoint;
+    rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
+    rt_brep_midpoint_guide reuse(rt_brep_midpoint_guide::policy::reuse_corrected);
     size_t inclusions = 0;
     size_t rejected = 0;
     size_t all_probes = 0;
@@ -24141,6 +24127,15 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 	    sampled_ray ray;
 	    VSET(ray.origin, -sign * distance, y, z);
 	    VSET(ray.direction, sign, 0.0, 0.0);
+	    const auto matches = [&](double entry, double exit_dist) {
+		return NEAR_EQUAL(entry, distance - half, rtip->rti_tol.dist) &&
+		    NEAR_EQUAL(exit_dist, distance + half, rtip->rti_tol.dist);
+	    };
+	    const auto published = shoot_solid(solid, rtip, resp, ray.origin, ray.direction);
+	    if (published.segments != 1 || !matches(published.in_dist, published.out_dist)) {
+		bu_log("Incorrect production sphere interval\n");
+		return 1;
+	    }
 	    moving_plane_guide planes(audit);
 	    rt_brep_isolation_guide *guides[] = {&planes, &midpoint, &refine, &reuse};
 	    for (auto *guide : guides) {
@@ -24162,8 +24157,7 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 		}
 		rejected += trace->guided_attempts - trace->guided_inclusions;
 		if (hits < 0 || intervals.size() != 1 ||
-			!NEAR_EQUAL(intervals[0].first, distance - half, rtip->rti_tol.dist) ||
-			!NEAR_EQUAL(intervals[0].second, distance + half, rtip->rti_tol.dist)) {
+			!matches(intervals[0].first, intervals[0].second)) {
 		    bu_log("Incorrect guided sphere interval\n");
 		    return 1;
 		}
@@ -24190,9 +24184,9 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
     rt_brep_shot_trace &trace, moving_plane_audit &audit, size_t shot, bool study)
 {
     moving_plane_guide planes(audit);
-    midpoint_guide midpoint;
-    midpoint_guide refine(midpoint_guide::policy::refinement);
-    midpoint_guide reuse(midpoint_guide::policy::reuse_corrected);
+    rt_brep_midpoint_guide midpoint;
+    rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
+    rt_brep_midpoint_guide reuse(rt_brep_midpoint_guide::policy::reuse_corrected);
     struct trial {
 	const char *name;
 	rt_brep_isolation_guide *guide;
