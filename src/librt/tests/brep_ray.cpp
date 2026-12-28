@@ -19859,19 +19859,19 @@ brep_test_unit_box()
 
 
 static struct soltab *
-prep_brep_test_box(struct rt_i *rtip, ON_Brep *box)
+prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
 {
-    box->SetTrimIsoFlags();
+    brep->SetTrimIsoFlags();
     struct rt_brep_internal geometry = {};
     geometry.magic = RT_BREP_INTERNAL_MAGIC;
-    geometry.brep = box;
+    geometry.brep = brep;
     struct rt_db_internal intern;
     RT_DB_INTERNAL_INIT(&intern);
     intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
     intern.idb_type = ID_BREP;
     intern.idb_meth = &OBJ[ID_BREP];
     intern.idb_ptr = &geometry;
-    struct soltab *stp = box->IsValid() && box->IsSolid() ?
+    struct soltab *stp = brep->IsValid() && brep->IsSolid() ?
 	prep_solid(rtip, &intern, ID_BREP) : NULL;
     if (!stp)
 	delete geometry.brep;
@@ -19907,7 +19907,7 @@ check_brep_edge_screen_budget(struct rt_i *rtip, struct resource *resource)
 	    return 1;
 	}
     }
-    struct soltab *stp = prep_brep_test_box(rtip, box);
+    struct soltab *stp = prep_brep_test_solid(rtip, box);
     if (!stp) {
 	std::printf("FAIL: edge screen box prep\n");
 	return 1;
@@ -19963,7 +19963,7 @@ check_brep_trimmed_face_bounds(struct rt_i *rtip, struct resource *resource)
 	    }
 	}
     }
-    struct soltab *stp = prep_brep_test_box(rtip, box);
+    struct soltab *stp = prep_brep_test_solid(rtip, box);
     if (!stp) {
 	std::printf("FAIL: extended box prep\n");
 	return 1;
@@ -24105,6 +24105,8 @@ replay_hit(struct application *ap, struct partition *head, struct seg *UNUSED(se
 
 // Control for the benefit of trying interval inclusion before Newton.
 struct midpoint_guide final : rt_brep_isolation_guide {
+    using rt_brep_isolation_guide::rt_brep_isolation_guide;
+
     bool seed(const brep_surface_span &, const ON_Ray &,
 	    const double *lower, const double *upper, double *uv) override
     {
@@ -24117,15 +24119,20 @@ struct midpoint_guide final : rt_brep_isolation_guide {
 
 static int
 check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *resp,
-    double radius)
+    double radius, bool expect_refinement)
 {
     // Off-axis chords avoid the pole and the quadrant boundaries of the
     // rational sphere. Reuse the basis across different rays and directions.
     auto trace = std::make_unique<rt_brep_shot_trace>();
     moving_plane_audit audit;
     midpoint_guide midpoint;
+    midpoint_guide refine(midpoint_guide::policy::refinement);
+    midpoint_guide reuse(midpoint_guide::policy::reuse_corrected);
     size_t inclusions = 0;
     size_t rejected = 0;
+    size_t all_probes = 0;
+    size_t refinement_probes = 0;
+    size_t reused = 0;
     for (double y : {0.3 * radius, 0.8 * radius}) {
 	for (double sign : {-1.0, 1.0}) {
 	    const double z = radius / 4;
@@ -24135,13 +24142,24 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 	    VSET(ray.origin, -sign * distance, y, z);
 	    VSET(ray.direction, sign, 0.0, 0.0);
 	    moving_plane_guide planes(audit);
-	    rt_brep_isolation_guide *guides[] = {&planes, &midpoint};
+	    rt_brep_isolation_guide *guides[] = {&planes, &midpoint, &refine, &reuse};
 	    for (auto *guide : guides) {
 		shot_intervals intervals;
 		const int hits = shoot_brep_trace(solid, rtip, resp, ray, *trace,
 		    guide, &intervals);
 		if (guide == &planes)
 		    inclusions += trace->guided_inclusions;
+		if (guide == &midpoint)
+		    all_probes += trace->guided_attempts;
+		if (guide == &refine)
+		    refinement_probes += trace->guided_attempts;
+		if (guide == &reuse) {
+		    if (trace->guided_attempts) {
+			bu_log("Corrected image reuse attempted a midpoint probe\n");
+			return 1;
+		    }
+		    reused += trace->guided_contractions;
+		}
 		rejected += trace->guided_attempts - trace->guided_inclusions;
 		if (hits < 0 || intervals.size() != 1 ||
 			!NEAR_EQUAL(intervals[0].first, distance - half, rtip->rti_tol.dist) ||
@@ -24156,25 +24174,38 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 	bu_log("Expected both guided inclusions and inconclusive probes\n");
 	return 1;
     }
+    if (refinement_probes >= all_probes ||
+	    (refinement_probes > 0) != expect_refinement ||
+	    (reused > 0) != expect_refinement) {
+	bu_log("Unexpected sphere probe counts: all %zu refinement %zu reused %zu\n",
+	    all_probes, refinement_probes, reused);
+	return 1;
+    }
     return 0;
 }
 
 
 static bool
 replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ray,
-    rt_brep_shot_trace &trace, moving_plane_audit &audit, size_t shot)
+    rt_brep_shot_trace &trace, moving_plane_audit &audit, size_t shot, bool study)
 {
     moving_plane_guide planes(audit);
     midpoint_guide midpoint;
+    midpoint_guide refine(midpoint_guide::policy::refinement);
+    midpoint_guide reuse(midpoint_guide::policy::reuse_corrected);
     struct trial {
 	const char *name;
 	rt_brep_isolation_guide *guide;
     };
-    const trial trials[] = {
+    const trial hybrid_trials[] = {
 	{"base", nullptr}, {"guided", &planes}, {"midpoint", &midpoint}
     };
+    const trial study_trials[] = {
+	{"base", nullptr}, {"refine", &refine}, {"midpoint", &midpoint}, {"reuse", &reuse}
+    };
     // Rotate the first trial to distribute cold-start costs.
-    const size_t count = std::size(trials);
+    const trial *trials = study ? study_trials : hybrid_trials;
+    const size_t count = study ? std::size(study_trials) : std::size(hybrid_trials);
     for (size_t offset = 0; offset < count; ++offset) {
 	const auto &test = trials[(shot + offset) % count];
 	shot_intervals intervals;
@@ -24200,8 +24231,10 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
 	    << ' ' << trace.surface_terminal_expansion_refinements
 	    << ' ' << trace.surface_terminal_expansion_budget_exhausted
 	    << ' ' << trace.prepared_production_selected
-	    << ' ' << trace.prepared_production_fallback
-	    << ' ' << intervals.size();
+	    << ' ' << trace.prepared_production_fallback;
+	if (study)
+	    std::cout << ' ' << trace.guided_contractions;
+	std::cout << ' ' << intervals.size();
 	for (const auto &interval : intervals)
 	    std::cout << ' ' << interval.first << ' ' << interval.second;
 	std::cout << '\n';
@@ -24217,7 +24250,8 @@ static int
 replay_partitions(const char *database, const char *region, const char *distance,
     const char *mode)
 {
-    const bool hybrid = BU_STR_EQUAL(mode, "--hybrid");
+    const bool study = BU_STR_EQUAL(mode, "--midpoint-study");
+    const bool hybrid = study || BU_STR_EQUAL(mode, "--hybrid");
     const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
     size_t shot = 0;
     prepared_model model;
@@ -24267,7 +24301,7 @@ replay_partitions(const char *database, const char *region, const char *distance
 	    break;
 	VUNITIZE(ray.direction);
 	if (hybrid) {
-	    valid = replay_hybrid(solid, model, ray, *trace, audit, shot++);
+	    valid = replay_hybrid(solid, model, ray, *trace, audit, shot++, study);
 	    if (!valid)
 		break;
 	    continue;
@@ -24316,6 +24350,7 @@ main(int argc, char **argv)
 	    brep_test_surface_tree_depth = (int)depth;
 	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--hybrid") ||
+		    BU_STR_EQUAL(argv[arg_index], "--midpoint-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
 		(arg_index + 3 == argc || arg_index + 4 == argc)) {
 	    return replay_partitions(argv[arg_index + 1], argv[arg_index + 2],
@@ -24704,7 +24739,15 @@ main(int argc, char **argv)
     int failures = 0;
     if (planes_only) {
 	failures += moving_plane_test();
-	failures += check_hybrid_sphere(brep_stp, rtip, &resp, radius);
+	failures += check_hybrid_sphere(brep_stp, rtip, &resp, radius, false);
+	// Only a status-2 parameter mapping triggers width refinement.
+	// Compare the explicit NURBS sphere with the same locus of revolution.
+	ON_Brep *sphere = ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, radius));
+	struct soltab *revolution = sphere ? prep_brep_test_solid(rtip, sphere) : nullptr;
+	if (!revolution)
+	    bu_exit(1, "revolution sphere prep failed\n");
+	failures += check_hybrid_sphere(revolution, rtip, &resp, radius, true);
+	free_solid(revolution);
     }
     if (evaluation_cache_only)
 	failures += check_brep_evaluation_cache(brep_stp, rtip, &resp, radius);

@@ -11,6 +11,58 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 SELECTIVE MIDPOINT STUDY
+
+Use bench/brep_replay.py --midpoint-study --warm-cycles 2 with
+the depth-2 survey settings below. Run one survey at a time.
+Each direction gets one warm-up and eight timed shots per trial.
+Each trial runs first twice. The script reports median microseconds
+and rejects changes in work counts or endpoints between repeats.
+Omit --warm-cycles for one pass with raw times.
+
+The base and midpoint trials are unchanged. The refine trial probes
+only after a refinement split (positive exact_depth). It includes
+ordinary width refinement and exact terminal refinement. Both
+children remain subject to the full isolation checks. The reuse
+trial skips midpoint probes and retains the Krawczyk image from
+ordinary Newton correction. It tests that image only when a wide
+interval would otherwise consume a refinement. Neither trial
+changes the renderer defaults. status and actual_mm describe
+refine. contractions counts accepted image boxes within the ray
+width target, including boxes that might already have been narrow.
+
+Release MSVC results for the 46 directed tank short chords
+
+    trial      probes  inclusions  contractions  boxes  Newton  time/base
+    base            0           0             0   5916    2870      1.000
+    midpoint     2718         602            96   5316    1968      0.969
+    refine        560         488            96   5316    2082      0.922
+    reuse           0           0            94   5324    2574      0.946
+
+Time/base is the median of paired ratios of traced shot times.
+Refine was faster on 42 of 46 shots. All four trials matched the
+158 recorded directed interval lists at depths 2 and 3 within
+0.000005 mm. All three alternatives retained prepared publication
+on the 46 short chords and added the reverse 56-graze-0 wheel shot.
+All six spool probes still fell back. On the microphone, refine
+cut Newton attempts from 5446 to 2067 but saved only 46 of 12688
+boxes. The median paired time ratio was 1.002. All five corrector
+failures and all 98 fallback decisions remained. Keep the midpoint
+study experimental pending production-path timing and wider tests.
+
+For a depth-3 cross-check, translate each short-chord line by
+plus and minus 0.5, 1, 2 and 4 model tolerances along the normalized
+cross product of its direction with the least aligned coordinate
+axis. Of 368 additional directed shots, 362 agreed with the base
+trial. All three alternatives returned two intervals on the other
+six, where base returned one after falling back. These were the
+MI107D_BearingCage.s 54-near-15 shifts of -1, -0.5 and +0.5 in
+both directions. Base also returned one at depth 2 and at depth 3
+with a 0.000005 mm model tolerance. At depth 4 its fallback matched
+both intervals. The moving-plane audit found untrimmed, locally
+certified roots for all four endpoints on faces 0, 5 and 11.
+The offset lines have no independent solid reference.
+
 2026-12-28 GUIDED ISOLATION EXPERIMENT
 
 Use bench/brep_replay.py --hybrid with the same surveys, depths,

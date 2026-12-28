@@ -15772,6 +15772,9 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
     // the root can still be interior to a single box.
     const bool bilinear = coefficients.order[0] == 2 &&
 	coefficients.order[1] == 2;
+    using policy = rt_brep_isolation_guide::policy;
+    auto *guide = adaptive && !bilinear ? trace->isolation_guide : nullptr;
+    const bool reuse_corrected = guide && guide->strategy == policy::reuse_corrected;
     const size_t count = (size_t)coefficients.order[0] *
 	coefficients.order[1];
     while (pending_count) {
@@ -15912,14 +15915,17 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	// A seed can only replace Newton via a proof on the original net.
 	// Before the usual corrector depth, a wide image must go through
 	// ordinary subdivision without spending the shared refinement budget.
-	if (adaptive && !bilinear && trace->isolation_guide) {
+	// exact_depth advances only on refinement splits. It is a work
+	// predictor, never evidence that either child contains a root.
+	brep_interval image[2];
+	if (guide && !reuse_corrected &&
+		(guide->strategy == policy::all_boxes || box.exact_depth > 0)) {
 	    double uv[2];
-	    if (trace->isolation_guide->seed(span, ray, box.minimum, box.maximum, uv) &&
+	    if (guide->seed(span, ray, box.minimum, box.maximum, uv) &&
 		    uv[0] > box.minimum[0] && uv[0] < box.maximum[0] &&
 		    uv[1] > box.minimum[1] && uv[1] < box.maximum[1]) {
 		double local[2];
 		local_coordinates(uv[0], uv[1], local);
-		brep_interval image[2];
 		trace->guided_attempts++;
 		if (brep_surface_krawczyk_certified(restricted, coefficients.order[0],
 			coefficients.order[1], restricted_error, local,
@@ -15927,6 +15933,8 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 		    trace->guided_inclusions++;
 		    have_t_range = brep_guided_enclosure(coefficients, image,
 			target_t_width, box, minimum_t, maximum_t);
+		    if (have_t_range)
+			trace->guided_contractions++;
 		    krawczyk_terminated = have_t_range || use_corrector;
 		}
 	    }
@@ -15950,12 +15958,16 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 		krawczyk_attempted = true;
 		krawczyk_terminated = brep_surface_krawczyk_certified(
 		    restricted, coefficients.order[0], coefficients.order[1],
-		    restricted_error, corrected_local_root, &determinant_sign);
+		    restricted_error, corrected_local_root, &determinant_sign,
+		    reuse_corrected ? image : nullptr);
 	    }
 	}
 	if (krawczyk_terminated && !have_t_range)
 	    have_t_range = brep_surface_box_t_range(coefficients, box,
 		minimum_t, maximum_t);
+	// Only the ordinary inclusion test above populated the image.
+	// A later exact-expansion certificate cannot use it.
+	const bool have_corrected_image = reuse_corrected && krawczyk_terminated;
 	const double midpoint[2] = {
 	    0.5 * (box.minimum[0] + box.maximum[0]),
 	    0.5 * (box.minimum[1] + box.maximum[1])
@@ -16056,11 +16068,16 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	    (splittable[0] || splittable[1])) {
 	    if (trace->surface_terminal_expansion_refinements <
 		BREP_DIRECT_EXACT_REFINEMENT_BUDGET) {
-		trace->surface_terminal_expansion_refinements++;
-		krawczyk_terminated = false;
-		have_t_range = false;
-		terminal = false;
-		exact_refine_box = true;
+		if (have_corrected_image && brep_guided_enclosure(coefficients,
+			image, target_t_width, box, minimum_t, maximum_t)) {
+		    trace->guided_contractions++;
+		} else {
+		    trace->surface_terminal_expansion_refinements++;
+		    krawczyk_terminated = false;
+		    have_t_range = false;
+		    terminal = false;
+		    exact_refine_box = true;
+		}
 	    } else {
 		refinement_budget_exhausted = true;
 		trace->surface_terminal_expansion_budget_exhausted++;

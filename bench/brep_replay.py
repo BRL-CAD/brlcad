@@ -14,6 +14,7 @@ import contextlib
 import csv
 import math
 import os
+import statistics
 import subprocess
 import sys
 
@@ -89,27 +90,44 @@ def endpoints(fields, start, index, region):
     return actual
 
 
-TRIALS = ("base", "guided", "midpoint")
-WORK = ("us", "spans", "probes", "inclusions", "boxes", "newton", "regular",
+WORK = ("spans", "probes", "inclusions", "boxes", "newton", "regular",
         "corrector_boxes", "overflow", "refinements", "exhausted", "selected", "fallback")
 
 
 def hybrid_shots(args, region, data, starts):
-    outputs = run_replay(args, region, data, solver_environments()["default"], "--hybrid")
-    count = len(TRIALS)
-    if len(outputs) != count * len(starts):
+    count = len(args.trials)
+    # Each complete rotation puts each trial first once. Keep the initial
+    # shot for validation and exclude its cold costs from warm medians.
+    repeats = 1 + args.warm_cycles * count
+    if repeats > 1:
+        data = "".join(line * repeats for line in data.splitlines(keepends=True))
+    outputs = run_replay(args, region, data, solver_environments()["default"], args.experiment)
+    if len(outputs) != count * repeats * len(starts):
         raise ValueError(f"Incomplete hybrid replay of {region}")
+    lines_iter = iter(outputs)
     for index, start in enumerate(starts):
+        times = collections.defaultdict(list)
+        results = {}
+        for repeat in range(repeats):
+            for _ in args.trials:
+                fields = next(lines_iter).split()
+                if len(fields) < len(args.work) + 3:
+                    raise ValueError("Incomplete trial output")
+                prefix, elapsed, *result = fields
+                if prefix not in args.trials or len(times[prefix]) != repeat:
+                    raise ValueError("Invalid or duplicate trial")
+                if results.setdefault(prefix, result) != result:
+                    raise ValueError(f"Unstable {prefix} result on {region} shot {index}")
+                times[prefix].append(int(elapsed))
         intervals = {}
         work = {}
-        for line in outputs[count * index:count * (index + 1)]:
-            fields = line.split()
-            if not fields or fields[0] not in TRIALS or fields[0] in intervals:
-                raise ValueError("Invalid hybrid shot")
-            prefix = fields[0]
-            intervals[prefix] = endpoints(fields[1 + len(WORK):], start, index, region)
+        for prefix, result in results.items():
+            samples = times[prefix]
+            work[f"{prefix}_us"] = (statistics.median(samples[1:])
+                                    if args.warm_cycles else samples[0])
             work.update((f"{prefix}_{key}", int(value))
-                        for key, value in zip(WORK, fields[1:]))
+                        for key, value in zip(args.work, result))
+            intervals[prefix] = endpoints(result[len(args.work):], start, index, region)
         yield intervals, work
 
 
@@ -209,9 +227,9 @@ def plane_coverage(shot, expected, tolerance, details, identity):
 def replay(args, region, rows, details=None):
     rays, starts = zip(*(ray for row in rows for ray in lines(row, args.offset)))
     data = "\n".join(rays) + "\n"
-    if args.hybrid:
+    if args.experiment:
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
-        actuals = [trial["guided"] for trial in trials]
+        actuals = [trial[args.primary] for trial in trials]
     else:
         modes = solver_environments() if args.compare_solvers else {"current": None}
         shots = {mode: list(shoot(args, region, data, starts, env))
@@ -234,16 +252,17 @@ def replay(args, region, rows, details=None):
         result = dict(component=region, ray=row["ray"], comparison=row["comparison"],
                       direction=direction, status=status, expected_mm=reference,
                       actual_mm=" ".join(map(str, actual)))
-        if args.hybrid:
+        if args.experiment:
             result.update(metrics[index])
             base = trials[index]["base"]
-            midpoint = trials[index]["midpoint"]
             result.update(base_mm=" ".join(map(str, base)),
-                          midpoint_mm=" ".join(map(str, midpoint)),
                           base_status=compare(expected, base, args.tolerance),
-                          midpoint_status=compare(expected, midpoint, args.tolerance),
-                          vs_base=compare(base, actual, args.tolerance),
-                          midpoint_vs_base=compare(base, midpoint, args.tolerance))
+                          vs_base=compare(base, actual, args.tolerance))
+            for mode in args.controls:
+                values = trials[index][mode]
+                result[f"{mode}_mm"] = " ".join(map(str, values))
+                result[f"{mode}_status"] = compare(expected, values, args.tolerance)
+                result[f"{mode}_vs_base"] = compare(base, values, args.tolerance)
         if args.compare_solvers:
             fast = shots["fast"][index]
             default = shots["default"][index]
@@ -270,9 +289,17 @@ def main():
     parser.add_argument("database")
     parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
-    parser.add_argument("--hybrid", action="store_true",
+    trials = parser.add_mutually_exclusive_group()
+    trials.add_argument("--hybrid", action="store_const", dest="experiment", const="--hybrid",
                         help="compare ordinary, Eigen and midpoint prepared traces "
                              "on a single B-Rep per component")
+    trials.add_argument("--midpoint-study", action="store_const", dest="experiment",
+                        const="--midpoint-study",
+                        help="compare refinement-only probes with ordinary tracing, "
+                             "unconditional midpoint probes and corrected image reuse")
+    parser.add_argument("--warm-cycles", type=int, default=0,
+                        help="report median times over N complete trial rotations "
+                             "after a warm-up for --hybrid or --midpoint-study")
     parser.add_argument("--moving-planes", metavar="CSV",
                         help="audit one B-Rep solid per component, writing span "
                              "and root observations to a new CSV file")
@@ -287,8 +314,16 @@ def main():
                         help="override the raytracer's model tolerance in mm "
                              "without changing the comparison threshold")
     args = parser.parse_args()
-    if args.hybrid and (args.compare_solvers or args.moving_planes):
-        parser.error("--hybrid runs its own three-way comparison")
+    if args.warm_cycles < 0 or (args.warm_cycles and not args.experiment):
+        parser.error("--warm-cycles requires a nonnegative count and a trial comparison")
+    if args.experiment:
+        if args.compare_solvers or args.moving_planes:
+            parser.error(f"{args.experiment} runs its own solver comparison")
+        study = args.experiment == "--midpoint-study"
+        args.primary = "refine" if study else "guided"
+        args.controls = ("midpoint", "reuse") if study else ("midpoint",)
+        args.trials = ("base", args.primary, *args.controls)
+        args.work = WORK + ("contractions",) if study else WORK
     for name in ("offset", "tolerance", "model_tolerance"):
         value = getattr(args, name)
         if value is not None and not (math.isfinite(value) and value > 0):
@@ -311,10 +346,14 @@ def main():
 def report(parser, args, groups, details):
     header = ("component", "ray", "comparison", "direction", "status",
               "expected_mm", "actual_mm")
-    if args.hybrid:
-        header += ("base_mm", "midpoint_mm", "base_status", "midpoint_status",
-                   "vs_base", "midpoint_vs_base")
-        header += tuple(f"{mode}_{key}" for mode in TRIALS for key in WORK)
+    if args.experiment:
+        references = ("base", *args.controls)
+        header += tuple(f"{mode}_mm" for mode in references)
+        checks = (tuple(f"{mode}_status" for mode in references) + ("vs_base",)
+                  + tuple(f"{mode}_vs_base" for mode in args.controls))
+        header += checks
+        header += tuple(f"{mode}_{key}" for mode in args.trials
+                        for key in ("us", *args.work))
     if details:
         header += ("endpoints", "plane_matches", "plane_certified", "plane_unsolved",
                    "corrector_spans", "trace_overflow", "unsupported_faces")
@@ -333,8 +372,8 @@ def report(parser, args, groups, details):
             for result in replay(args, region, rows, details):
                 writer.writerow(result)
                 differences[result["status"]] += 1
-                if args.hybrid:
-                    for key in ("base_status", "midpoint_status", "vs_base", "midpoint_vs_base"):
+                if args.experiment:
+                    for key in checks:
                         if result[key] != "match":
                             differences[key] += 1
                 if args.compare_solvers and result["direction"] == "forward":
