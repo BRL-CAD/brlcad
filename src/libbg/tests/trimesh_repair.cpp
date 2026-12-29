@@ -1123,6 +1123,66 @@ test_pinched_vertex_before_flat_removal(void)
     return 0;
 }
 
+/* The missing face is (0,1,2).  Vertex 4 lies in a subdivided side of
+ * the open pyramid.  Moving it onto the cap plane folds a neighbor over
+ * the shared edge.  Moving it above the plane makes two faces cross the
+ * cap beyond a shared vertex.  The input itself stays intersection-free. */
+static int
+test_hole_adjacent_contact(void)
+{
+    point_t points[] = {
+	{0, 0, 0}, {6, 0, 0}, {0, 6, 0}, {2, 2, -3}, {2, 1, 0}
+    };
+    const int faces[] = {1, 0, 4, 0, 3, 4, 3, 1, 4, 1, 3, 2, 2, 3, 0};
+    const int nfaces = sizeof(faces) / (3 * sizeof(faces[0]));
+    const int npoints = sizeof(points) / sizeof(points[0]);
+    struct bg_trimesh_repair_settings settings =
+	BG_TRIMESH_REPAIR_SETTINGS_INIT;
+    settings.fill_holes = 1;
+    for (int height : {-1, 0, 1}) {
+	points[4][Z] = height;
+	if (bg_trimesh_self_isect(faces, nfaces, points, npoints) != 0) {
+	    bu_log("FAIL test_hole_adjacent_contact: invalid input at %d\n", height);
+	    return -1;
+	}
+	for (int allow : {0, 1}) {
+	    settings.allow_self_intersections = allow;
+	    int *ofaces = NULL;
+	    point_t *opnts = NULL;
+	    int nf = 0, nv = 0;
+	    struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	    const int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv,
+		    faces, nfaces, points, npoints, &settings, &report);
+	    // A displaced fan can clear the coplanar fold. The protruding
+	    // side obstructs even that fallback. The opt-in policy permits
+	    // the original, intersecting triangle in either case.
+	    const bool crosses = height >= 0;
+	    bool valid;
+	    if (height > 0 && !allow) {
+		valid = ret == -1 && !report.solid && report.rejected_hole_faces > 0 &&
+		    !ofaces && !opnts && !nf && !nv;
+	    } else {
+		valid = ret == 0 && report.solid && ofaces && opnts &&
+		    bg_trimesh_self_isect(ofaces, nf, opnts, nv) == (crosses && allow ? 1 : 0);
+		if (crosses && !allow)
+		    valid = valid && report.rejected_hole_faces > 0 && nv > npoints;
+	    }
+	    if (ofaces)
+		bu_free(ofaces, "adjacent cap faces");
+	    if (opnts)
+		bu_free(opnts, "adjacent cap points");
+	    if (!valid) {
+		bu_log("FAIL test_hole_adjacent_contact: height=%d allow=%d "
+		    "ret=%d solid=%d rejected=%d\n", height, allow, ret,
+		    report.solid, report.rejected_hole_faces);
+		return -1;
+	    }
+	}
+    }
+    bu_log("PASS test_hole_adjacent_contact\n");
+    return 0;
+}
+
 /* A topologically valid cap is not acceptable when it cuts through another
  * closed component.  Both available triangulations cover the same square, so
  * repair must leave the hole open and fail instead of returning an
@@ -1548,7 +1608,7 @@ test_validated_ear_alternative(void)
  * diagonals cannot form a usable cap.  Its fan must retain the boundary
  * winding and produce a closed oriented mesh. */
 static int
-test_steiner_hole_fan(void)
+test_steiner_hole_fan(bool clip_ear)
 {
     point_t *input_points = NULL;
     int input_point_count = 0;
@@ -1571,9 +1631,17 @@ test_steiner_hole_fan(void)
 	TriangulationMethod::PlanarProjection;
     parameters.autoFallback = false;
     parameters.maxValidatedEdges = 8;
-    parameters.steinerAboveEdges = 3;
+    if (clip_ear)
+	parameters.method = gte::MeshHoleFilling<double>::
+	    TriangulationMethod::SteinerFan;
+    else
+	parameters.steinerAboveEdges = 3;
     parameters.triangleValidator = [&](const std::array<int32_t, 3> &,
-	    const std::vector<std::array<int32_t, 3>> &) {
+	    const std::vector<std::array<int32_t, 3>> &accepted) {
+	// Block a full fan but allow an ear followed by a fan. The
+	// rejected attempt must not leave its center in the vertex list.
+	if (clip_ear)
+	    return points.size() == 8 ? accepted.empty() : !accepted.empty();
 	return points.size() > 8 && std::fabs(points[8][2] - 1.0) > 1.0e-12;
     };
     gte::MeshHoleFilling<double>::FillHoles(points, faces, parameters);
@@ -1586,7 +1654,8 @@ test_steiner_hole_fan(void)
 	VSET(flat_points[point], points[point][0], points[point][1],
 	    points[point][2]);
     const bool valid = points.size() == 9 && faces.size() == 14 &&
-	std::fabs(points[8][2] - 1.0) > 1.0e-12 &&
+	(clip_ear || std::fabs(points[8][2] - 1.0) > 1.0e-12) &&
+	!bg_trimesh_self_isect(flat_faces.data(), faces.size(), flat_points.get(), points.size()) &&
 	!bg_trimesh_solid2((int)points.size(), (int)faces.size(),
 	    flat_points[0], flat_faces.data(), NULL);
     if (!valid) {
@@ -2195,6 +2264,7 @@ main(int UNUSED(argc), const char *argv[])
 	(test_manifold_splits_pinched_vertex() != 0) ? 1 : 0;
     failures +=
 	(test_pinched_vertex_before_flat_removal() != 0) ? 1 : 0;
+    failures += (test_hole_adjacent_contact() != 0) ? 1 : 0;
     failures += (test_intersecting_hole_patch_rejected() != 0) ? 1 : 0;
     failures +=
 	(test_intersecting_hole_patch_manifold_accepted() != 0) ? 1 : 0;
@@ -2203,7 +2273,8 @@ main(int UNUSED(argc), const char *argv[])
     failures += (test_collinear_hole_boundary()    != 0) ? 1 : 0;
     failures += (test_concave_planar_hole()         != 0) ? 1 : 0;
     failures += (test_validated_ear_alternative()    != 0) ? 1 : 0;
-    failures += (test_steiner_hole_fan()             != 0) ? 1 : 0;
+    failures += (test_steiner_hole_fan(false)        != 0) ? 1 : 0;
+    failures += (test_steiner_hole_fan(true)         != 0) ? 1 : 0;
     failures += (test_component_orientation()         != 0) ? 1 : 0;
     failures += (test_overlapping_component_union() != 0) ? 1 : 0;
     failures += (test_touching_component_separation() != 0) ? 1 : 0;

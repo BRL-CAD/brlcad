@@ -12,6 +12,15 @@
 
 #pragma once
 
+// Expansion arithmetic needs exact zero tests for its error terms.
+#if defined(__GNUC__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+#include "../../predicates.h"
+#if defined(__GNUC__)
+#  pragma GCC diagnostic pop
+#endif
 #include <Mathematics/Vector3.h>
 #include <Mathematics/IntrTriangle3Triangle3.h>
 #include <Mathematics/DistTriangle3Triangle3.h>
@@ -217,8 +226,6 @@ template <typename Real>
 	static constexpr size_t invalidNode = std::numeric_limits<size_t>::max();
 	// Small leaves limit pair tests without creating a node per triangle.
 	static constexpr size_t leafTriangleCount = 4;
-	// Thin facets can amplify FIQuery's shared-vertex drift by over 100 ulps.
-	static constexpr Real contactToleranceFactor = static_cast<Real>(256);
 	// Distance-query contacts need only a much smaller roundoff allowance.
 	static constexpr Real unconnectedContactToleranceFactor = static_cast<Real>(8);
 
@@ -318,13 +325,65 @@ template <typename Real>
 	    return nodeIndex;
 	}
 
+	// With one common vertex, the triangles meet again exactly when
+	// their wedges at that vertex share a ray.  Classify directions,
+	// avoiding the roundoff of constructing the contact point.
+	static bool OverlappingWedges(Vector3<Real> const& origin,
+		Vector3<Real> const& a, Vector3<Real> const& b,
+		Vector3<Real> const& c, Vector3<Real> const& d)
+	{
+	    auto det = [&](Vector3<Real> const& p, Vector3<Real> const& q,
+		    Vector3<Real> const& r) {
+		Real value = predicates::adaptive::orient3d(&p[0], &q[0], &r[0], &origin[0]);
+		return (value > 0) - (value < 0);
+	    };
+	    // For noncoplanar rays (relative to origin), the unique
+	    // dependence is det(b,c,d)*a - det(a,c,d)*b =
+	    // -det(a,b,d)*c + det(a,b,c)*d.  The coefficients must
+	    // have a common weak sign for both combinations to be forward.
+	    int abc = det(a, b, c);
+	    int abd = det(a, b, d);
+	    if (abc || abd)
+	    {
+		if (abc == abd)
+		    return false;
+		int direction = abc ? abc : -abd;
+		return direction * det(b, c, d) >= 0 && direction * det(a, c, d) <= 0;
+	    }
+
+	    // In the common plane at least one extreme ray of an
+	    // overlapping wedge belongs to the other closed wedge.
+	    for (int i = 0; i < 3; ++i)
+	    {
+		int j = (i + 1) % 3;
+		auto turn = [&](Vector3<Real> const& p, Vector3<Real> const& q) {
+		    Real o2[] = {origin[i], origin[j]};
+		    Real p2[] = {p[i], p[j]};
+		    Real q2[] = {q[i], q[j]};
+		    return predicates::adaptive::orient2d(o2, p2, q2);
+		};
+		Real ab = turn(a, b);
+		if (!(ab > 0 || ab < 0))
+		    continue;
+		auto contains = [&](Vector3<Real> const& p, Vector3<Real> const& q,
+			Vector3<Real> const& r) {
+		    if (turn(p, q) > 0)
+			return turn(p, r) >= 0 && turn(r, q) >= 0;
+		    return turn(p, r) <= 0 && turn(r, q) <= 0;
+		};
+		return contains(a, b, c) || contains(a, b, d) ||
+		    contains(c, d, a) || contains(c, d, b);
+	    }
+	    return true; // Degenerate face.
+	}
+
+    public:
+	// Repair also tests proposed faces before they enter the triangle array.
 	static bool IntersectBeyondSharedFeature(
 		std::vector<Vector3<Real>> const& vertices,
-		std::vector<std::array<int32_t, 3>> const& triangles,
-		size_t i, size_t j)
+		std::array<int32_t, 3> const& indices0,
+		std::array<int32_t, 3> const& indices1)
 	{
-	    auto const& indices0 = triangles[i];
-	    auto const& indices1 = triangles[j];
 	    std::array<int32_t, 3> shared{};
 	    size_t sharedCount = 0;
 	    for (int32_t index0 : indices0)
@@ -363,11 +422,13 @@ template <typename Real>
 		{
 		    return true;
 		}
-		Vector3<Real> side0 = Cross(edge, vertices[third0] - a);
-		Vector3<Real> side1 = Cross(edge, vertices[third1] - a);
-		Vector3<Real> planeDifference = Cross(side0, side1);
-		return Dot(planeDifference, planeDifference) <= static_cast<Real>(0) &&
-		    Dot(side0, side1) > static_cast<Real>(0);
+		auto const& b = vertices[shared[1]];
+		auto const& c = vertices[third0];
+		auto const& d = vertices[third1];
+		Real volume = predicates::adaptive::orient3d(&a[0], &b[0], &c[0], &d[0]);
+		if (volume > 0 || volume < 0)
+		    return false;
+		return Dot(Cross(edge, c - a), Cross(edge, d - a)) > 0;
 	    }
 
 	    Triangle3<Real> triangle0(vertices[indices0[0]], vertices[indices0[1]],
@@ -407,44 +468,18 @@ template <typename Real>
 		return distance(triangle0, triangle1).sqrDistance <= tolerance * tolerance;
 	    }
 
-	    FIQuery<Real, Triangle3<Real>, Triangle3<Real>> query;
-	    auto result = query(triangle0, triangle1);
-	    if (!result.intersect)
-	    {
-		return false;
-	    }
-	    if (result.intersection.empty())
-	    {
-		return true;
-	    }
-	    auto const& vertex = vertices[shared[0]];
-	    Real scale = static_cast<Real>(0);
-	    for (auto const& indices : {indices0, indices1})
-	    {
-		for (int32_t index : indices)
-		{
-		    for (int axis = 0; axis < 3; ++axis)
-		    {
-			scale = std::max(scale, std::abs(vertices[index][axis]));
-			scale = std::max(scale, std::abs(vertices[index][axis] - vertex[axis]));
-		    }
-		}
-	    }
-	    // GTE's computed contact can drift from a shared vertex on thin
-	    // triangles or when their extent greatly exceeds its coordinates.
-	    Real tolerance = contactToleranceFactor *
-		std::numeric_limits<Real>::epsilon() * scale;
-	    for (auto const& point : result.intersection)
-	    {
-		Vector3<Real> offset = point - vertex;
-		if (Dot(offset, offset) > tolerance * tolerance)
-		{
-		    return true;
-		}
-	    }
-	    return false;
+	    auto rays = [&](Triangle3<Real> const& triangle,
+		    std::array<int32_t, 3> const& indices) {
+		size_t i = static_cast<size_t>(std::find(indices.begin(), indices.end(),
+		    shared[0]) - indices.begin());
+		return std::array<Vector3<Real>, 2>{triangle.v[(i+1)%3], triangle.v[(i+2)%3]};
+	    };
+	    auto ab = rays(triangle0, indices0);
+	    auto cd = rays(triangle1, indices1);
+	    return OverlappingWedges(vertices[shared[0]], ab[0], ab[1], cd[0], cd[1]);
 	}
 
+    private:
 	static size_t CountNodePairs(
 		std::vector<Vector3<Real>> const& vertices,
 		std::vector<std::array<int32_t, 3>> const& triangles,
@@ -474,7 +509,7 @@ template <typename Real>
 			size_t j = order[ib];
 			if (BoxesOverlap(bounds[i].min, bounds[i].max,
 				bounds[j].min, bounds[j].max) &&
-			    IntersectBeyondSharedFeature(vertices, triangles, i, j))
+			    IntersectBeyondSharedFeature(vertices, triangles[i], triangles[j]))
 			{
 			    ++count;
 			    if (stopAtFirst)

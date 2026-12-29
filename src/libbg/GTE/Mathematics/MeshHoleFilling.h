@@ -259,6 +259,11 @@ namespace gte
                     }
                     success = TriangulateHoleSteinerFan(vertices, hole,
                         newTriangles, validator);
+                    if (!success && validator && hole.vertices.size() > 3)
+                    {
+                        success = TriangulateClippedFan(vertices, hole, newTriangles,
+                            edgeToThirdVert, validator);
+                    }
                 }
                 else
                 {
@@ -817,6 +822,8 @@ namespace gte
             return !triangles.empty();
         }
 
+        enum class EarPriority { Angle, Compact };
+
         // Triangulate a hole working directly in 3D (no projection)
         // Ported from Geogram's ear cutting algorithm (triangulate_hole_ear_cutting)
         //
@@ -836,7 +843,8 @@ namespace gte
             HoleBoundary const& hole,
             std::vector<std::array<int32_t, 3>>& triangles,
             std::unordered_map<int64_t, int32_t> const& edgeToThirdVert = {},
-            TriangleValidator const& triangleValidator = {})
+            TriangleValidator const& triangleValidator = {},
+            EarPriority priority = EarPriority::Angle)
         {
             if (hole.vertices.size() < 3)
             {
@@ -907,6 +915,13 @@ namespace gte
                         workingHole[i].v1,
                         workingHole[nextIdx].v1
                     };
+                    // A new diagonal must have room for both cap faces.
+                    // Indexed adjacency alone would allow an existing edge.
+                    if (edgeToThirdVert.count(encodeEdge3D(candidate[0], candidate[2])) ||
+                        edgeToThirdVert.count(encodeEdge3D(candidate[2], candidate[0])))
+                    {
+                        continue;
+                    }
                     if (IsGeometricallyDegenerate(vertices, candidate))
                     {
                         continue;
@@ -916,9 +931,19 @@ namespace gte
                     {
                         continue;
                     }
-                    Real score = ComputeEarScore3D(vertices, 
-                        workingHole[i], workingHole[nextIdx]);
-                    
+                    Real score;
+                    if (priority == EarPriority::Compact)
+                    {
+                        // Area divided by squared perimeter penalizes slivers.
+                        auto const u = vertices[candidate[0]] - vertices[candidate[1]];
+                        auto const v = vertices[candidate[2]] - vertices[candidate[1]];
+                        Real perimeter = Length(u) + Length(v) + Length(u - v);
+                        score = Length(Cross(u, v)) / (perimeter * perimeter);
+                    }
+                    else
+                    {
+                        score = ComputeEarScore3D(vertices, workingHole[i], workingHole[nextIdx]);
+                    }
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -984,6 +1009,48 @@ namespace gte
             }
             
             return true;
+        }
+
+        static bool TriangulateClippedFan(
+            std::vector<Vector3<Real>>& vertices,
+            HoleBoundary const& hole,
+            std::vector<std::array<int32_t, 3>>& newTriangles,
+            std::unordered_map<int64_t, int32_t> const& edgeToThirdVert,
+            TriangleValidator const& validator)
+        {
+            // Try the normal ear order first. If a sharp fold blocks
+            // that path, prefer compact ears independent of scale.
+            for (auto priority : {EarPriority::Angle, EarPriority::Compact})
+            {
+                // A stalled triangulation still provides a prefix of
+                // validated ears. Try a fan on each smaller opening.
+                std::vector<std::array<int32_t, 3>> ears;
+                TriangulateHole3D(vertices, hole, ears, edgeToThirdVert, validator, priority);
+                newTriangles.clear();
+                HoleBoundary remainder = hole;
+                auto& rim = remainder.vertices;
+                for (auto const& ear : ears)
+                {
+                    if (rim.size() <= 3)
+                    {
+                        break;
+                    }
+                    auto tip = std::find(rim.begin(), rim.end(), ear[1]);
+                    if (tip == rim.end())
+                    {
+                        break;
+                    }
+                    rim.erase(tip);
+                    newTriangles.push_back(ear);
+                    if (TriangulateHoleSteinerFan(vertices, remainder,
+                        newTriangles, validator))
+                    {
+                        return true;
+                    }
+                }
+            }
+            newTriangles.clear();
+            return false;
         }
 
         // A non-planar boundary can have no collision-free triangulation using
@@ -1066,12 +1133,13 @@ namespace gte
                 }
             }
 
-            triangles.reserve(hole.vertices.size());
+            size_t const firstFanTriangle = triangles.size();
+            triangles.reserve(firstFanTriangle + hole.vertices.size());
             for (Real offset : offsets)
             {
                 vertices.resize(vertexStart);
                 vertices.push_back(center + offset * scale * normal);
-                triangles.clear();
+                triangles.resize(firstFanTriangle);
                 bool valid = true;
                 for (size_t index = 0; index < hole.vertices.size(); ++index)
                 {
@@ -1094,7 +1162,7 @@ namespace gte
                     return true;
                 }
             }
-            triangles.clear();
+            triangles.resize(firstFanTriangle);
             vertices.resize(vertexStart);
             return false;
         }

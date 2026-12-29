@@ -45,13 +45,12 @@
 #include <Mathematics/MeshRepair.h>
 #include <Mathematics/MeshHoleFilling.h>
 #include <Mathematics/MeshPreprocessing.h>
+#include <Mathematics/MeshValidation.h>
 
 #include "manifold/manifold.h"
 
 #include "vmath.h"
 #include "bu/malloc.h"
-#include "bg/tri_pt.h"
-#include "bg/tri_tri.h"
 #include "bg/trimesh.h"
 #include "RTree.h"
 
@@ -129,55 +128,6 @@ trimesh_remove_geometric_degenerate(
     return before - triangles.size();
 }
 
-static bool
-trimesh_repair_intersection(const point_t first[3],
-	const point_t second[3])
-{
-    int coplanar = 0;
-    point_t start = VINIT_ZERO;
-    point_t end = VINIT_ZERO;
-    if (!bg_tri_tri_isect_with_line(first[0], first[1], first[2],
-	    second[0], second[1], second[2], &coplanar, &start, &end))
-	return false;
-    if (coplanar)
-	return bg_tri_tri_isect_coplanar(first[0], first[1], first[2],
-	    second[0], second[1], second[2], 1) > 0;
-
-    double coordinate_scale = 1.0;
-    for (int triangle = 0; triangle < 2; ++triangle) {
-	const point_t *points = triangle ? second : first;
-	for (int corner = 0; corner < 3; ++corner) {
-	    for (int axis = 0; axis < 3; ++axis)
-		coordinate_scale = std::max(coordinate_scale,
-		    std::fabs((double)points[corner][axis]));
-	}
-    }
-    const double endpoint_tolerance = 1024.0 *
-	std::numeric_limits<double>::epsilon() * coordinate_scale;
-    const auto endpoint_on_both = [&](const point_t endpoint) {
-	const double first_distance = bg_tri_closest_pt(NULL, endpoint,
-	    first[0], first[1], first[2]);
-	const double second_distance = bg_tri_closest_pt(NULL, endpoint,
-	    second[0], second[1], second[2]);
-	return std::isfinite(first_distance) &&
-	    std::isfinite(second_distance) &&
-	    first_distance <= endpoint_tolerance &&
-	    second_distance <= endpoint_tolerance;
-    };
-    return endpoint_on_both(start) || endpoint_on_both(end);
-}
-
-static void
-trimesh_repair_triangle_points(point_t points[3],
-	const std::vector<gte::Vector3<double>> &vertices,
-	const std::array<int32_t, 3> &triangle)
-{
-    for (int corner = 0; corner < 3; ++corner) {
-	const gte::Vector3<double> &point = vertices[(size_t)triangle[corner]];
-	VSET(points[corner], point[0], point[1], point[2]);
-    }
-}
-
 static void
 trimesh_repair_triangle_bounds(double minimum[3], double maximum[3],
 	const std::vector<gte::Vector3<double>> &vertices,
@@ -194,25 +144,6 @@ trimesh_repair_triangle_bounds(double minimum[3], double maximum[3],
 	    maximum[axis] = std::max(maximum[axis], point[axis] + padding);
 	}
     }
-}
-
-/* Shared vertices are intentional adjacency, not self-intersection.  Apply
- * the same exclusion to hole candidates and duplicate-vertex separation. */
-static bool
-trimesh_repair_intersects_face(const point_t points[3],
-	const std::array<int32_t, 3> &triangle,
-	const std::vector<gte::Vector3<double>> &vertices,
-	const std::array<int32_t, 3> &other)
-{
-    for (int first_corner = 0; first_corner < 3; ++first_corner) {
-	for (int second_corner = 0; second_corner < 3; ++second_corner) {
-	    if (triangle[first_corner] == other[second_corner])
-		return false;
-	}
-    }
-    point_t other_points[3];
-    trimesh_repair_triangle_points(other_points, vertices, other);
-    return trimesh_repair_intersection(points, other_points);
 }
 
 static bool
@@ -280,15 +211,13 @@ trimesh_reject_intersecting_new_components(
     for (size_t face = 0; face < triangles.size(); ++face) {
 	double minimum[3], maximum[3];
 	trimesh_repair_triangle_bounds(minimum, maximum, vertices, triangles[face]);
-	point_t first_points[3];
-	trimesh_repair_triangle_points(first_points, vertices, triangles[face]);
 	if (face >= first_new_face) {
 	    std::vector<size_t> candidates;
 	    triangle_index.Search(minimum, maximum,
 		trimesh_repair_collect_candidate, &candidates);
 	    for (size_t candidate : candidates) {
-		if (!trimesh_repair_intersects_face(first_points, triangles[face],
-			vertices, triangles[candidate]))
+		if (!gte::MeshValidation<double>::IntersectBeyondSharedFeature(
+			vertices, triangles[face], triangles[candidate]))
 		    continue;
 		rejected_component[parent[face - first_new_face]] = true;
 		if (candidate >= first_new_face)
@@ -987,8 +916,6 @@ trimesh_separate_touching_vertices(
 		double minimum[3], maximum[3];
 		trimesh_repair_triangle_bounds(minimum, maximum, vertices,
 		    triangles[face]);
-		point_t first_points[3];
-		trimesh_repair_triangle_points(first_points, vertices, triangles[face]);
 		std::vector<size_t> candidates;
 		triangle_index.Search(minimum, maximum,
 		    trimesh_repair_collect_candidate, &candidates);
@@ -996,8 +923,8 @@ trimesh_separate_touching_vertices(
 		    if (candidate == face ||
 			(affected_faces.count(candidate) && candidate < face))
 			continue;
-		    if (trimesh_repair_intersects_face(first_points, triangles[face],
-			    vertices, triangles[candidate]))
+		    if (gte::MeshValidation<double>::IntersectBeyondSharedFeature(
+			    vertices, triangles[face], triangles[candidate]))
 			return true;
 		}
 	    }
@@ -1263,6 +1190,57 @@ trimesh_manifold_input(
     return manifold::Manifold(mesh);
 }
 
+/* An isolated triangle and its reverse enclose no volume.  Remove only
+ * such pairs, never a thin component with distinct faces. */
+static bool
+trimesh_remove_opposed_pairs(
+	std::vector<std::array<int32_t, 3>>& triangles,
+	struct bg_trimesh_repair_report *report)
+{
+    std::vector<int> faces;
+    faces.reserve(triangles.size() * 3);
+    for (const auto &triangle : triangles)
+	faces.insert(faces.end(), triangle.begin(), triangle.end());
+    int *indices = NULL;
+    int *offsets = NULL;
+    const int component_count = bg_trimesh_separate(&indices, &offsets,
+	faces.data(), (int)triangles.size());
+    const auto release = [](int *data) {
+	bu_free(data, "repair component topology");
+    };
+    std::unique_ptr<int, decltype(release)> owned_indices(indices, release);
+    std::unique_ptr<int, decltype(release)> owned_offsets(offsets, release);
+    if (component_count <= 0)
+	return false;
+
+    std::vector<std::array<int32_t, 3>> retained;
+    retained.reserve(triangles.size());
+    for (int component = 0; component < component_count; ++component) {
+	int begin = offsets[component];
+	if (offsets[component + 1] - begin == 2) {
+	    const auto &a = triangles[indices[begin]];
+	    const auto &b = triangles[indices[begin + 1]];
+	    auto corner = std::find(b.begin(), b.end(), a[0]);
+	    if (corner != b.end()) {
+		size_t k = (size_t)(corner - b.begin());
+		if (a[1] == b[(k+2)%3] && a[2] == b[(k+1)%3])
+		    continue;
+	    }
+	}
+	for (int face = offsets[component]; face < offsets[component + 1]; ++face) {
+	    retained.push_back(triangles[(size_t)indices[face]]);
+	}
+    }
+    if (retained.empty())
+	return false;
+    if (retained.size() != triangles.size()) {
+	report->removed_faces += (int)(triangles.size() - retained.size());
+	report->manifold_normalization_applied = 1;
+	triangles.swap(retained);
+    }
+    return true;
+}
+
 /* The caller has certified indexed edge incidence and vertex links.  Keep
  * that triangulation when the importer accepts but simplifies it.  Exporting
  * its normalized geometry can change source facets or remove thin components
@@ -1287,42 +1265,7 @@ trimesh_manifold_certify(
     if ((size_t)input.NumTri() == triangles.size())
 	return true;
 
-    std::vector<int> faces;
-    faces.reserve(triangles.size() * 3);
-    for (const auto &triangle : triangles)
-	faces.insert(faces.end(), triangle.begin(), triangle.end());
-    int *indices = NULL;
-    int *offsets = NULL;
-    const int component_count = bg_trimesh_separate(&indices, &offsets,
-	faces.data(), (int)triangles.size());
-    const auto release = [](int *data) {
-	bu_free(data, "repair component topology");
-    };
-    std::unique_ptr<int, decltype(release)> owned_indices(indices, release);
-    std::unique_ptr<int, decltype(release)> owned_offsets(offsets, release);
-    if (component_count <= 0)
-	return false;
-
-    std::vector<std::array<int32_t, 3>> retained;
-    retained.reserve(triangles.size());
-    for (int component = 0; component < component_count; ++component) {
-	/* A certified closed component with two triangles consists of one
-	 * facet and its reverse.  It encloses no volume.  The importer removes
-	 * it from larger inputs but rejects it when imported on its own. */
-	if (offsets[component + 1] - offsets[component] == 2)
-	    continue;
-	for (int face = offsets[component]; face < offsets[component + 1]; ++face) {
-	    retained.push_back(triangles[(size_t)indices[face]]);
-	}
-    }
-    if (retained.empty())
-	return false;
-    if (retained.size() != triangles.size()) {
-	report->removed_faces += (int)(triangles.size() - retained.size());
-	report->manifold_normalization_applied = 1;
-	triangles.swap(retained);
-    }
-    return true;
+    return trimesh_remove_opposed_pairs(triangles, report);
 }
 
 /* With perform_union false, round-trip an accepted Manifold input through its
@@ -1782,6 +1725,13 @@ bg_trimesh_repair_ex_impl(
 		verts, tris, settings, report);
     }
 
+    /* Duplicate removal would turn an opposed pair into one isolated
+     * facet.  A displaced hole fan could then create volume around it
+     * before Manifold certification sees the original component. */
+    if (settings->require_manifold && settings->fill_holes &&
+	    !trimesh_remove_opposed_pairs(tris, report))
+	return -1;
+
     /* --- Pass 1: initial colocate + degenerate removal ------------------- */
     const double bbox_diag = trimesh_gte_bbox_diag(verts);
     const double vertex_tolerance = settings->vertex_tolerance > 0.0 ?
@@ -1937,51 +1887,30 @@ bg_trimesh_repair_ex_impl(
 	     * better served by the bounded linear centroid fan; downstream solid,
 	     * link, and application-level fidelity checks remain mandatory. */
 	    fp.steinerAboveEdges = settings->allow_self_intersections ? 512 : 0;
-	    fp.method = gte::MeshHoleFilling<double>::
-		TriangulationMethod::PlanarProjection;
+	    using Filler = gte::MeshHoleFilling<double>;
+	    using Method = Filler::TriangulationMethod;
 	    fp.autoFallback = false;
-	    const size_t vertex_count_before_fill = verts.size();
-	    gte::MeshHoleFilling<double>::FillHoles(verts, tris, fp);
-	    /* A parameter-space-valid cap can still cut through the surrounding
-	     * mesh.  Keep independent safe caps, then retry remaining boundaries
-	     * with circle-mapped and direct 3-D triangulations. */
-	    const size_t planar_rejected =
-		trimesh_reject_intersecting_new_components(verts, tris,
-		    nf_before, settings->allow_self_intersections != 0);
-	    report->rejected_hole_faces += (int)planar_rejected;
-	    report->rejected_hole_faces +=
-		(int)trimesh_reject_invalid_added_faces(tris, nf_before);
-	    report->rejected_hole_faces += (int)
-		trimesh_reject_nonimproving_added_components(tris, nf_before,
-		    verts.size());
-	    if (planar_rejected && tris.size() == nf_before)
-		verts.resize(vertex_count_before_fill);
+	    const auto fill = [&](Method method) {
+		const size_t first = tris.size();
+		const size_t vertex_count = verts.size();
+		fp.method = method;
+		Filler::FillHoles(verts, tris, fp);
+		/* Reject an intersecting component before trying a different
+		 * triangulation of the same opening. */
+		report->rejected_hole_faces += (int)
+		    trimesh_reject_intersecting_new_components(verts, tris,
+			    first, settings->allow_self_intersections != 0);
+		report->rejected_hole_faces += (int)
+		    trimesh_reject_invalid_added_faces(tris, first);
+		report->rejected_hole_faces += (int)
+		    trimesh_reject_nonimproving_added_components(tris,
+			    first, verts.size());
+		if (tris.size() == first)
+		    verts.resize(vertex_count);
+	    };
+	    fill(Method::PlanarProjection);
+	    fill(Method::LSCM);
 
-	    const size_t lscm_face_start = tris.size();
-	    const size_t lscm_vertex_start = verts.size();
-	    fp.method = gte::MeshHoleFilling<double>::
-		TriangulationMethod::LSCM;
-	    fp.autoFallback = false;
-	    gte::MeshHoleFilling<double>::FillHoles(verts, tris, fp);
-	    const size_t lscm_rejected =
-		trimesh_reject_intersecting_new_components(verts, tris,
-		    lscm_face_start,
-		    settings->allow_self_intersections != 0);
-	    report->rejected_hole_faces += (int)lscm_rejected;
-	    report->rejected_hole_faces +=
-		(int)trimesh_reject_invalid_added_faces(tris,
-		    lscm_face_start);
-	    report->rejected_hole_faces += (int)
-		trimesh_reject_nonimproving_added_components(tris,
-		    lscm_face_start, verts.size());
-	    if (lscm_rejected && tris.size() == lscm_face_start)
-		verts.resize(lscm_vertex_start);
-
-	    const size_t ear_face_start = tris.size();
-	    const size_t ear_vertex_start = verts.size();
-	    fp.method = gte::MeshHoleFilling<double>::
-		TriangulationMethod::EarClipping3D;
-	    fp.autoFallback = false;
 	    fp.maxValidatedEdges = 2048;
 	    RTree<size_t, double, 3> ear_triangle_index;
 	    size_t indexed_ear_faces = 0;
@@ -1999,68 +1928,35 @@ bg_trimesh_repair_ex_impl(
 	    fp.triangleValidator = [&](const std::array<int32_t, 3> &candidate,
 		    const std::vector<std::array<int32_t, 3>> &accepted) {
 		index_ear_faces();
-		point_t candidate_points[3];
-		trimesh_repair_triangle_points(candidate_points, verts, candidate);
 		double minimum[3], maximum[3];
 		trimesh_repair_triangle_bounds(minimum, maximum, verts, candidate);
 		std::vector<size_t> candidates;
 		ear_triangle_index.Search(minimum, maximum,
 		    trimesh_repair_collect_candidate, &candidates);
 		for (size_t face : candidates) {
-		    if (trimesh_repair_intersects_face(candidate_points, candidate,
-			verts, tris[face]))
+		    if (gte::MeshValidation<double>::IntersectBeyondSharedFeature(
+			verts, candidate, tris[face]))
 			return false;
 		}
 		for (const std::array<int32_t, 3> &triangle : accepted) {
-		    if (trimesh_repair_intersects_face(candidate_points, candidate,
-			verts, triangle))
+		    if (gte::MeshValidation<double>::IntersectBeyondSharedFeature(
+			verts, candidate, triangle))
 			return false;
 		}
 		return true;
 	    };
 	    if (settings->allow_self_intersections)
 		fp.triangleValidator = {};
-	    gte::MeshHoleFilling<double>::FillHoles(verts, tris, fp);
-	    const size_t ear_rejected =
-		trimesh_reject_intersecting_new_components(verts, tris,
-		    ear_face_start, settings->allow_self_intersections != 0);
-	    report->rejected_hole_faces += (int)ear_rejected;
-	    report->rejected_hole_faces +=
-		(int)trimesh_reject_invalid_added_faces(tris,
-		    ear_face_start);
-	    report->rejected_hole_faces += (int)
-		trimesh_reject_nonimproving_added_components(tris,
-		    ear_face_start, verts.size());
-	    if (ear_rejected && tris.size() == ear_face_start)
-		verts.resize(ear_vertex_start);
+	    fill(Method::EarClipping3D);
 
 	    /* A non-planar hole can require an interior vertex when every
 	     * boundary diagonal intersects the surrounding mesh.  Rebuild the
-	     * collision index after the ear attempt, then try one bounded
-	     * centroid fan before leaving the boundary open. */
+	     * collision index after the ear attempt.  Try a centroid fan
+	     * on the full opening and, if needed, after clipping safe ears. */
 	    ear_triangle_index.RemoveAll();
 	    indexed_ear_faces = 0;
 	    index_ear_faces();
-	    const size_t steiner_face_start = tris.size();
-	    const size_t steiner_vertex_start = verts.size();
-	    fp.method = gte::MeshHoleFilling<double>::
-		TriangulationMethod::SteinerFan;
-	    gte::MeshHoleFilling<double>::FillHoles(verts, tris, fp);
-	    const size_t steiner_rejected =
-		trimesh_reject_intersecting_new_components(verts, tris,
-		    steiner_face_start,
-		    settings->allow_self_intersections != 0);
-	    report->rejected_hole_faces += (int)steiner_rejected;
-	    report->rejected_hole_faces +=
-		(int)trimesh_reject_invalid_added_faces(tris,
-		    steiner_face_start);
-	    report->rejected_hole_faces += (int)
-		trimesh_reject_nonimproving_added_components(tris,
-		    steiner_face_start, verts.size());
-	    if (steiner_rejected && tris.size() == steiner_face_start)
-		verts.resize(steiner_vertex_start);
-	    if (tris.size() == nf_before)
-		verts.resize(vertex_count_before_fill);
+	    fill(Method::SteinerFan);
 	    report->added_faces += (int)(tris.size() - nf_before);
 	}
 

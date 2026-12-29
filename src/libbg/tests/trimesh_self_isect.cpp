@@ -73,6 +73,17 @@ main(int UNUSED(argc), const char *argv[])
     const int crossing[] = {0, 1, 2, 0, 3, 4};
     failures += check_case("shared vertex with crossing", base, 5, crossing, 2, 1, 1);
 
+    // Translating a short intersection to a large coordinate must not
+    // turn it into legal vertex-only contact.
+    const double offset = 1.0e7;
+    const double step = 1.0e-7;
+    const point_t short_crossing[] = {
+	{offset, 0, 0}, {offset + 1, 0, 0}, {offset, 1, 0},
+	{offset + step, step, -1}, {offset + step, step, 1}
+    };
+    failures += check_case("translated short crossing", short_crossing, 5,
+	crossing, 2, 1, 1);
+
     const point_t large_extent_touch[] = {
 	{1.0e-11, 0, 0}, {1.0e7 + 1.0e-11, 0, 0},
 	{1.0e-11, 1.0e7, 0}, {-1.0e7 + 1.0e-11, 0, 1.0e7},
