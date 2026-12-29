@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -1667,6 +1668,75 @@ test_steiner_hole_fan(bool clip_ear)
     return 0;
 }
 
+/* An inward pyramid in the bottom of an open box blocks both diagonals
+ * of the saddle-shaped rim. Only a raised interior point clears its tip.
+ * A shallow rim cannot justify the same displacement, and a narrow slit
+ * folds back on itself when projected along the average normal. */
+static int
+test_compact_hole_search(void)
+{
+    const int faces[] = {
+	1, 0, 8, 2, 1, 8, 3, 2, 8, 0, 3, 8,
+	0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
+	2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7
+    };
+    const int nfaces = sizeof(faces) / (3 * sizeof(faces[0]));
+    const double tip = 1.2;
+    const struct {
+	double width;
+	double rise;
+	double area_limit;
+	bool fill;
+    } cases[] = {
+	{1, 0.125, 0, true},
+	{1, 0.01, 0, false},
+	{0.002, 0.125, 0, false},
+	{1, 0.125, 1, false}
+    };
+    for (const auto &c : cases) {
+	const double w = c.width;
+	const double h = c.rise;
+	const point_t pts[] = {
+	    {0, 0, 0}, {w, 0, 0}, {w, 1, 0}, {0, 1, 0},
+	    {0, 0, 1+h}, {w, 0, 1-h}, {w, 1, 1+h}, {0, 1, 1-h},
+	    {w/2, 0.5, tip}
+	};
+	const int npts = sizeof(pts) / sizeof(pts[0]);
+	struct bg_trimesh_repair_settings settings = BG_TRIMESH_REPAIR_SETTINGS_INIT;
+	settings.fill_holes = 1;
+	settings.max_hole_area = c.area_limit;
+	struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	int *ofaces = NULL;
+	point_t *opnts = NULL;
+	int nf = 0, nv = 0;
+	int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv, faces,
+		nfaces, pts, npts, &settings, &report);
+	bool valid = ret == -1 && !report.solid && !opnts && !ofaces && !nf && !nv;
+	if (c.fill) {
+	    valid = ret == 0 && report.solid && opnts && ofaces &&
+		nv == npts + 1 && nf == nfaces + 4 && report.added_faces == 4 &&
+		!bg_trimesh_self_isect(ofaces, nf, opnts, nv);
+	    if (valid) {
+		double height = 0;
+		for (int i = 0; i < nv; ++i)
+		    height = std::max(height, opnts[i][Z]);
+		valid = height > tip && height <= 1 + 3*h;
+	    }
+	}
+	if (ofaces)
+	    bu_free(ofaces, "compact cap faces");
+	if (opnts)
+	    bu_free(opnts, "compact cap points");
+	if (!valid) {
+	    bu_log("FAIL test_compact_hole_search: width=%g rise=%g limit=%g "
+		    "ret=%d added=%d\n", w, h, c.area_limit, ret, report.added_faces);
+	    return -1;
+	}
+    }
+    bu_log("PASS test_compact_hole_search\n");
+    return 0;
+}
+
 /* Normal orientation must handle many disconnected repair fragments without
  * rescanning the complete triangle array for every component. */
 static int
@@ -2275,6 +2345,7 @@ main(int UNUSED(argc), const char *argv[])
     failures += (test_validated_ear_alternative()    != 0) ? 1 : 0;
     failures += (test_steiner_hole_fan(false)        != 0) ? 1 : 0;
     failures += (test_steiner_hole_fan(true)         != 0) ? 1 : 0;
+    failures += (test_compact_hole_search()            != 0) ? 1 : 0;
     failures += (test_component_orientation()         != 0) ? 1 : 0;
     failures += (test_overlapping_component_union() != 0) ? 1 : 0;
     failures += (test_touching_component_separation() != 0) ? 1 : 0;

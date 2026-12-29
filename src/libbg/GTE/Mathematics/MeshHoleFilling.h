@@ -143,10 +143,6 @@ namespace gte
                     return static_cast<size_t>(k);
                 }
             };
-            auto encodeEdge = [](int32_t v0, int32_t v1) noexcept -> int64_t {
-                return (static_cast<int64_t>(v0) << 32) | static_cast<uint32_t>(v1);
-            };
-
             std::unordered_set<int64_t, DirectedEdgeHash> directedEdges;
             directedEdges.reserve(triangles.size() * 3);
             // Also build directed-edge → third-vertex map (matching geogram's trindex
@@ -160,7 +156,7 @@ namespace gte
             {
                 for (int j = 0; j < 3; ++j)
                 {
-                    int64_t key = encodeEdge(tri[j], tri[(j + 1) % 3]);
+                    int64_t key = EdgeKey(tri[j], tri[(j + 1) % 3]);
                     directedEdges.insert(key);
                     edgeToThirdVert[key] = tri[(j + 2) % 3];
                 }
@@ -174,7 +170,7 @@ namespace gte
             {
                 int32_t v0 = static_cast<int32_t>(de >> 32);
                 int32_t v1 = static_cast<int32_t>(static_cast<uint32_t>(de));
-                if (directedEdges.find(encodeEdge(v1, v0)) == directedEdges.end())
+                if (directedEdges.find(EdgeKey(v1, v0)) == directedEdges.end())
                 {
                     // (v0, v1) is a boundary directed edge
                     boundaryNext[v0].push_back(v1);
@@ -262,7 +258,8 @@ namespace gte
                     if (!success && validator && hole.vertices.size() > 3)
                     {
                         success = TriangulateClippedFan(vertices, hole, newTriangles,
-                            edgeToThirdVert, validator);
+                            edgeToThirdVert, validator) ||
+                            TriangulateCompact(vertices, hole, newTriangles, edgeToThirdVert, validator);
                     }
                 }
                 else
@@ -350,6 +347,17 @@ namespace gte
         }
 
     private:
+        static int64_t EdgeKey(int32_t a, int32_t b)
+        {
+            return (static_cast<int64_t>(a) << 32) | static_cast<uint32_t>(b);
+        }
+
+        static bool OccupiedEdge(std::unordered_map<int64_t, int32_t> const& edges,
+            int32_t a, int32_t b)
+        {
+            return edges.count(EdgeKey(a, b)) || edges.count(EdgeKey(b, a));
+        }
+
         // Detect boundary loops using a prebuilt boundary adjacency map.
         // Each entry boundaryNext[v] holds the list of vertices reachable from v
         // along a boundary directed edge.  Traversal is O(1) per step.
@@ -865,11 +873,6 @@ namespace gte
                 int32_t v0, v1, v2;
             };
 
-            // Helper: encode directed edge for use with edgeToThirdVert.
-            auto encodeEdge3D = [](int32_t va, int32_t vb) noexcept -> int64_t {
-                return (static_cast<int64_t>(va) << 32) | static_cast<uint32_t>(vb);
-            };
-
             // Mutable map tracking the adjacent-face third vertex for each current
             // boundary edge.  Initialised from the caller-supplied map (existing mesh
             // faces) and updated as new fill triangles are created.
@@ -888,7 +891,7 @@ namespace gte
                 // Fall back to the next boundary vertex when no adjacent face is
                 // recorded (should not occur for a well-formed manifold mesh, but
                 // provides a safe approximation when the map is absent).
-                auto it = adjThirdVert.find(encodeEdge3D(et.v0, et.v1));
+                auto it = adjThirdVert.find(EdgeKey(et.v0, et.v1));
                 if (it != adjThirdVert.end())
                 {
                     et.v2 = it->second;
@@ -917,8 +920,7 @@ namespace gte
                     };
                     // A new diagonal must have room for both cap faces.
                     // Indexed adjacency alone would allow an existing edge.
-                    if (edgeToThirdVert.count(encodeEdge3D(candidate[0], candidate[2])) ||
-                        edgeToThirdVert.count(encodeEdge3D(candidate[2], candidate[0])))
+                    if (OccupiedEdge(edgeToThirdVert, candidate[0], candidate[2]))
                     {
                         continue;
                     }
@@ -982,7 +984,7 @@ namespace gte
 
                 // Record new edge in the map so subsequent iterations see the
                 // updated adjacent face when scoring ears at this boundary edge.
-                adjThirdVert[encodeEdge3D(merged.v0, merged.v1)] = merged.v2;
+                adjThirdVert[EdgeKey(merged.v0, merged.v1)] = merged.v2;
                 
                 workingHole[bestIdx] = merged;
                 workingHole.erase(workingHole.begin() + static_cast<std::ptrdiff_t>(nextIdx));
@@ -1009,6 +1011,208 @@ namespace gte
             }
             
             return true;
+        }
+
+        struct CompactPatch
+        {
+            Real cost = std::numeric_limits<Real>::infinity();
+            std::vector<std::array<int32_t, 3>> faces;
+        };
+        using PatchTable = std::vector<std::vector<CompactPatch>>;
+
+        // The first spoke can be anywhere. Find the cheapest sequence of
+        // sectors covering the rim exactly once, then assemble its faces.
+        static CompactPatch BestSectorCycle(PatchTable const& sectors)
+        {
+            size_t const n = sectors.size();
+            CompactPatch best;
+            std::vector<Real> cost(n + 1);
+            std::vector<size_t> prev(n + 1);
+            for (size_t start = 0; start < n; ++start)
+            {
+                cost[0] = 0;
+                for (size_t b = 1; b <= n; ++b)
+                {
+                    cost[b] = std::numeric_limits<Real>::infinity();
+                    for (size_t a = 0; a < b; ++a)
+                    {
+                        Real const sum = cost[a] + sectors[(start + a) % n][(start + b) % n].cost;
+                        if (sum < cost[b])
+                        {
+                            cost[b] = sum;
+                            prev[b] = a;
+                        }
+                    }
+                }
+                if (cost[n] >= best.cost)
+                    continue;
+                best.cost = cost[n];
+                best.faces.clear();
+                for (size_t b = n; b > 0; b = prev[b])
+                {
+                    auto const& faces = sectors[(start + prev[b]) % n][(start + b) % n].faces;
+                    best.faces.insert(best.faces.end(), faces.begin(), faces.end());
+                }
+            }
+            return best;
+        }
+
+        // Greedy clipping can strand a valid opening behind an earlier ear.
+        // Bound the cubic search to small rims. It keeps one triangulation per
+        // interval and may decline a hole when those choices conflict.
+        static bool TriangulateCompact(
+            std::vector<Vector3<Real>>& vertices,
+            HoleBoundary const& hole,
+            std::vector<std::array<int32_t, 3>>& triangles,
+            std::unordered_map<int64_t, int32_t> const& edgeToThirdVert,
+            TriangleValidator const& validator)
+        {
+            using Triangle = std::array<int32_t, 3>;
+            auto const& rim = hole.vertices;
+            size_t const n = rim.size();
+            constexpr size_t maxSearchEdges = 48;
+            if (n > maxSearchEdges)
+                return false;
+
+            Vector3<Real> center{};
+            for (auto index : rim)
+                center += vertices[index];
+            center /= static_cast<Real>(n);
+
+            // A folded rim can trace two sides of a thin wall. A shortcut
+            // across it can be intersection-free yet lose most of the surface.
+            // Require at least half the fan and cap area to survive projection
+            // onto the plane perpendicular to the rim's net area vector.
+            Vector3<Real> normal{};
+            Real radius = 0, twiceFanArea = 0;
+            for (size_t i = 0; i < n; ++i)
+            {
+                auto const a = vertices[rim[i]] - center;
+                auto const b = vertices[rim[(i + 1) % n]] - center;
+                radius = std::max(radius, Length(a));
+                auto const cross = Cross(a, b);
+                normal += cross;
+                twiceFanArea += Length(cross);
+            }
+            Real const twiceProjectedArea = Normalize(normal);
+            constexpr Real minProjection = static_cast<Real>(0.5);
+            if (!(twiceProjectedArea > 0 && twiceProjectedArea >= minProjection * twiceFanArea))
+                return false;
+
+            using Patch = CompactPatch;
+            auto const extend = [&](Patch& best, Patch const& left, Patch const& right,
+                Triangle const& face)
+            {
+                Real cost = left.cost + right.cost;
+                if (!(cost < best.cost))
+                    return;
+
+                auto const a = vertices[face[1]] - vertices[face[0]];
+                auto const b = vertices[face[2]] - vertices[face[0]];
+                Real const aa = Dot(a, a), bb = Dot(b, b), cc = Dot(a - b, a - b);
+                Real const area = Length(Cross(a, b));
+                // The shortest altitude must be at least 1/64 of the longest
+                // edge. Minimize the scale-independent inverse shape quality.
+                constexpr Real maxAspect = 64;
+                if (!(maxAspect * area > std::max({ aa, bb, cc })))
+                    return;
+                cost += (aa + bb + cc) / area;
+                if (!(cost < best.cost) || !validator(face, {}))
+                    return;
+
+                best.cost = cost;
+                best.faces = left.faces;
+                best.faces.insert(best.faces.end(), right.faces.begin(), right.faces.end());
+                best.faces.push_back(face);
+            };
+            auto const accept = [&](Patch const& patch)
+            {
+                if (patch.faces.empty() ||
+                    minProjection * ComputeTriangulationArea(vertices, patch.faces) >
+                        twiceProjectedArea / 2)
+                    return false;
+                // The two subpatches were checked independently against the
+                // old surface. Recheck the assembled cap for internal contacts.
+                triangles.clear();
+                for (auto const& face : patch.faces)
+                {
+                    if (!validator(face, triangles))
+                    {
+                        triangles.clear();
+                        return false;
+                    }
+                    triangles.push_back(face);
+                }
+                return true;
+            };
+
+            // A directed interval i..j ends in a chord. Split it at the third
+            // vertex of the triangle incident to that chord. Both resulting
+            // intervals are shorter, including when the interval wraps.
+            PatchTable spans(n, std::vector<Patch>(n));
+            for (size_t i = 0; i < n; ++i)
+                spans[i][(i + 1) % n].cost = 0;
+            for (size_t length = 2; length < n; ++length)
+            {
+                for (size_t i = 0; i < n; ++i)
+                {
+                    size_t const j = (i + length) % n;
+                    if (length + 1 < n && OccupiedEdge(edgeToThirdVert, rim[i], rim[j]))
+                        continue;
+                    for (size_t offset = 1; offset < length; ++offset)
+                    {
+                        size_t const k = (i + offset) % n;
+                        extend(spans[i][j], spans[i][k], spans[k][j],
+                            { rim[i], rim[k], rim[j] });
+                    }
+                }
+            }
+            if (accept(spans[0][n - 1]))
+                return true;
+
+            // Connect a subset of the rim to a single interior point. Each
+            // sector consists of one spoke triangle and the previously solved
+            // interval outside its chord. Try the outward side first because
+            // FillHoles reverses the boundary winding on output.
+            if (vertices.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+                return false;
+            // A planar opening gives no reason to route a cap around an
+            // obstacle. Extrapolate at most one rim depth beyond either
+            // extreme and never more than half a radius from the centroid.
+            Real low = 0, high = 0;
+            for (auto index : rim)
+            {
+                Real const h = Dot(vertices[index] - center, normal);
+                low = std::min(low, h);
+                high = std::max(high, h);
+            }
+            Real const depth = high - low;
+            int32_t const apex = static_cast<int32_t>(vertices.size());
+            vertices.push_back(center);
+            constexpr double offsets[] = { 0, -0.02, 0.02, -0.05, 0.05, -0.1, 0.1,
+                -0.2, 0.2, -0.35, 0.35, -0.5, 0.5 };
+            for (double fraction : offsets)
+            {
+                Real const height = static_cast<Real>(fraction) * radius;
+                if (height < low - depth || height > high + depth)
+                    continue;
+                vertices.back() = center + height * normal;
+                PatchTable sectors(n, std::vector<Patch>(n));
+                Patch const empty{ 0, {} };
+                for (size_t i = 0; i < n; ++i)
+                {
+                    for (size_t length = 1; length + 1 < n; ++length)
+                    {
+                        size_t const j = (i + length) % n;
+                        extend(sectors[i][j], spans[i][j], empty, { rim[i], rim[j], apex });
+                    }
+                }
+
+                if (accept(BestSectorCycle(sectors)))
+                    return true;
+            }
+            vertices.pop_back();
+            return false;
         }
 
         static bool TriangulateClippedFan(

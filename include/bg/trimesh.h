@@ -720,8 +720,8 @@ struct bg_trimesh_repair_report {
  *
  * Unless separate_touching_vertices is enabled, current operations preserve
  * input vertex positions: welding selects an existing representative,
- * topology splitting duplicates an existing point, and hole filling
- * triangulates existing boundary vertices.  The report records the maximum
+ * topology splitting duplicates an existing point, and hole filling may
+ * add an interior vertex without moving the rim.  The report records the maximum
  * displacement when point-contact separation is requested.
  *
  * @return 1 if the input was already solid, 0 if repair produced an accepted
