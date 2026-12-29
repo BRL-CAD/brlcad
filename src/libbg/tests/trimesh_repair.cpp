@@ -1737,6 +1737,81 @@ test_compact_hole_search(void)
     return 0;
 }
 
+/* A pyramid beneath an octagonal rim protrudes above every centered
+ * cap. The shallow skirt supports a smooth lateral repair. A steep
+ * skirt would instead make the same repair meet the rim at a crease. */
+static int
+test_off_center_hole_search(void)
+{
+    constexpr int sides = 8;
+    constexpr int tip = 2 * sides;
+    constexpr int npts = tip + 1;
+    constexpr int nfaces = 3 * sides;
+    constexpr double rise = 0.1;
+    point_t pts[npts];
+    int faces[nfaces * 3];
+    for (int i = 0; i < sides; ++i) {
+	double angle = 2 * std::acos(-1.0) * i / sides;
+	double x = std::cos(angle), y = std::sin(angle);
+	VSET(pts[i], x, y, rise * (x*x - y*y));
+	VSET(pts[sides+i], 2*x, 2*y, 0);
+	int j = (i + 1) % sides;
+	int *f = &faces[9*i];
+	VSET(f, i, sides+i, sides+j);
+	VSET(&f[3], i, sides+j, j);
+	VSET(&f[6], sides+j, sides+i, tip);
+    }
+    VSET(pts[tip], 0.3, 0, 0.25);
+
+    struct bg_trimesh_repair_settings settings = BG_TRIMESH_REPAIR_SETTINGS_INIT;
+    settings.fill_holes = 1;
+    const struct {
+	double drop;
+	bool fill;
+    } cases[] = {{0.6, true}, {2.0, false}};
+    for (const auto &c : cases) {
+	for (int i = 0; i < sides; ++i)
+	    pts[sides+i][Z] = -c.drop;
+	if (bg_trimesh_self_isect(faces, nfaces, pts, npts)) {
+	    bu_log("FAIL test_off_center_hole_search: invalid input\n");
+	    return -1;
+	}
+	struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	int *ofaces = NULL;
+	point_t *opnts = NULL;
+	int nf = 0, nv = 0;
+	int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv, faces,
+		nfaces, pts, npts, &settings, &report);
+	bool valid = ret == -1 && !report.solid && !ofaces && !opnts && !nf && !nv;
+	if (c.fill) {
+	    valid = ret == 0 && report.solid && ofaces && opnts &&
+		nv == npts + 1 && nf == nfaces + sides && report.added_faces == sides &&
+		!bg_trimesh_self_isect(ofaces, nf, opnts, nv);
+	    if (valid) {
+		// Only the added point can be higher than the obstruction.
+		int highest = 0;
+		for (int i = 1; i < nv; ++i)
+		    if (opnts[i][Z] > opnts[highest][Z])
+			highest = i;
+		valid = opnts[highest][Z] > pts[tip][Z] &&
+		    opnts[highest][X] > 0 &&
+		    MAGNITUDE(opnts[highest]) <= 0.5 * std::hypot(1.0, rise);
+	    }
+	}
+	if (ofaces)
+	    bu_free(ofaces, "off-center cap faces");
+	if (opnts)
+	    bu_free(opnts, "off-center cap points");
+	if (!valid) {
+	    bu_log("FAIL test_off_center_hole_search: drop=%g ret=%d added=%d\n",
+		    c.drop, ret, report.added_faces);
+	    return -1;
+	}
+    }
+    bu_log("PASS test_off_center_hole_search\n");
+    return 0;
+}
+
 /* Normal orientation must handle many disconnected repair fragments without
  * rescanning the complete triangle array for every component. */
 static int
@@ -2346,6 +2421,7 @@ main(int UNUSED(argc), const char *argv[])
     failures += (test_steiner_hole_fan(false)        != 0) ? 1 : 0;
     failures += (test_steiner_hole_fan(true)         != 0) ? 1 : 0;
     failures += (test_compact_hole_search()            != 0) ? 1 : 0;
+    failures += (test_off_center_hole_search()         != 0) ? 1 : 0;
     failures += (test_component_orientation()         != 0) ? 1 : 0;
     failures += (test_overlapping_component_union() != 0) ? 1 : 0;
     failures += (test_touching_component_separation() != 0) ? 1 : 0;

@@ -259,7 +259,10 @@ namespace gte
                     {
                         success = TriangulateClippedFan(vertices, hole, newTriangles,
                             edgeToThirdVert, validator) ||
-                            TriangulateCompact(vertices, hole, newTriangles, edgeToThirdVert, validator);
+                            TriangulateCompact(vertices, hole, newTriangles, edgeToThirdVert,
+                                validator, CompactMode::Axial) ||
+                            TriangulateCompact(vertices, hole, newTriangles, edgeToThirdVert,
+                                validator, CompactMode::Smooth);
                     }
                 }
                 else
@@ -1057,6 +1060,175 @@ namespace gte
             return best;
         }
 
+        using Triangle = std::array<int32_t, 3>;
+        using EdgeMap = std::unordered_map<int64_t, int32_t>;
+        enum class CompactMode { Axial, Smooth };
+        enum class CapDecision { Retry, Accept, Decline };
+
+        static Vector3<Real> FaceNormal(std::vector<Vector3<Real>> const& vertices,
+            Triangle const& face)
+        {
+            auto const& a = vertices[face[0]];
+            auto normal = Cross(vertices[face[1]] - a, vertices[face[2]] - a);
+            Normalize(normal);
+            return normal;
+        }
+
+        // Reject folds before they displace a compatible interval in the table.
+        // Each child ends with the triangle incident to its closing chord.
+        static bool CompatibleExtension(std::vector<Vector3<Real>> const& vertices,
+            Triangle const& face, CompactPatch const& left, CompactPatch const& right,
+            EdgeMap const& edges)
+        {
+            auto const normal = FaceNormal(vertices, face);
+            for (auto child : { &left, &right })
+            {
+                if (!child->faces.empty() &&
+                    Dot(normal, FaceNormal(vertices, child->faces.back())) < 0)
+                    return false;
+            }
+            for (size_t i = 0; i < face.size(); ++i)
+            {
+                auto a = face[i], b = face[(i + 1) % face.size()];
+                auto adjacent = edges.find(EdgeKey(a, b));
+                // FillHoles reverses the cap on output. Reverse the existing
+                // face here so that both normals use the same convention.
+                if (adjacent != edges.end() &&
+                    Dot(normal, FaceNormal(vertices, { b, a, adjacent->second })) < 0)
+                    return false;
+            }
+            return true;
+        }
+
+        static CapDecision CheckSmoothCap(std::vector<Vector3<Real>> const& vertices,
+            std::vector<Triangle> const& faces, EdgeMap const& edges)
+        {
+            // Require a length-weighted mean rim alignment of cos(30 degrees).
+            // A coherent cap with a local bend over 60 degrees or an angle
+            // under 3 degrees is grounds to decline the opening. Searching
+            // past it can produce a smoother but more displaced surface.
+            Real const meanAlignment = std::sqrt(static_cast<Real>(0.75));
+            constexpr Real minAlignment = static_cast<Real>(0.5);
+            Real const minSine = std::sin(std::acos(static_cast<Real>(-1)) / 60);
+            Real perimeter = 0, alignment = 0;
+            bool poorShape = false;
+            std::unordered_map<int64_t, Vector3<Real>> normals;
+            for (auto const& face : faces)
+            {
+                auto const normal = FaceNormal(vertices, face);
+                for (size_t i = 0; i < face.size(); ++i)
+                {
+                    auto a = face[i], b = face[(i + 1) % face.size()];
+                    auto const u = vertices[b] - vertices[a];
+                    auto const v = vertices[face[(i + 2) % face.size()]] - vertices[a];
+                    Real const length = Length(u);
+                    if (Length(Cross(u, v)) < minSine * length * Length(v))
+                        poorShape = true;
+
+                    auto adjacent = edges.find(EdgeKey(a, b));
+                    if (adjacent != edges.end())
+                    {
+                        Real const cosine = Dot(normal, FaceNormal(vertices, { b, a, adjacent->second }));
+                        perimeter += length;
+                        alignment += length * cosine;
+                        if (cosine < minAlignment)
+                            poorShape = true;
+                        continue;
+                    }
+
+                    // Adjacent sectors meet only after selecting a full cycle.
+                    auto other = normals.find(EdgeKey(b, a));
+                    if (other == normals.end())
+                    {
+                        normals.emplace(EdgeKey(a, b), normal);
+                        continue;
+                    }
+                    Real const cosine = Dot(normal, other->second);
+                    if (cosine < 0)
+                        return CapDecision::Retry;
+                    if (cosine < minAlignment)
+                        poorShape = true;
+                    normals.erase(other);
+                }
+            }
+            if (!normals.empty() || !(perimeter > 0 && alignment >= meanAlignment * perimeter))
+                return CapDecision::Retry;
+            return poorShape ? CapDecision::Decline : CapDecision::Accept;
+        }
+
+        // Keep offsets in model units so the axial pass retains its original
+        // rounding. The smooth pass retries those positions, then
+        // samples three rings inside the same displacement and depth limits.
+        static std::vector<Vector3<Real>> CompactOffsets(CompactMode mode,
+            Vector3<Real> const& normal, Vector3<Real> const& reference,
+            Real radius, Real low, Real high)
+        {
+            Real const maxDistance = static_cast<Real>(0.5) * radius;
+            low = std::max(low, -maxDistance);
+            high = std::min(high, maxDistance);
+            std::vector<Vector3<Real>> offsets;
+            auto addHeight = [&](Real height)
+            {
+                if (height >= low && height <= high)
+                    offsets.push_back(height * normal);
+            };
+            constexpr double axial[] = { 0, -0.02, 0.02, -0.05, 0.05, -0.1, 0.1,
+                -0.2, 0.2, -0.35, 0.35, -0.5, 0.5 };
+            for (double height : axial)
+                addHeight(static_cast<Real>(height) * radius);
+            if (mode == CompactMode::Axial)
+                return offsets;
+
+            addHeight(low);
+            addHeight(high);
+            constexpr int halfSteps = 20;
+            for (int i = 1; i < halfSteps; ++i)
+            {
+                Real const h = maxDistance * i / halfSteps;
+                addHeight(-h);
+                addHeight(h);
+            }
+
+            auto x = Cross(normal, reference);
+            if (!(Normalize(x) > 0))
+                return offsets;
+            auto const y = Cross(normal, x);
+            constexpr size_t directions = 12;
+            Real const step = 2 * std::acos(static_cast<Real>(-1)) / directions;
+            std::array<Vector3<Real>, directions> spokes;
+            for (size_t i = 0; i < directions; ++i)
+            {
+                Real const angle = step * static_cast<Real>(i);
+                spokes[i] = std::cos(angle) * x + std::sin(angle) * y;
+            }
+
+            constexpr int rings = 3;
+            constexpr int levels = 3;
+            Real const spacing = static_cast<Real>(0.1) * radius;
+            for (int i = 1; i <= rings; ++i)
+            {
+                Real const r = maxDistance * i / (rings + 1);
+                Real const bound = std::sqrt(maxDistance * maxDistance - r * r);
+                Real const bottom = std::max(low, -bound);
+                Real const top = std::min(high, bound);
+                auto addRing = [&](Real h)
+                {
+                    for (auto const& spoke : spokes)
+                        offsets.push_back(h * normal + r * spoke);
+                };
+                addRing(bottom);
+                for (int level = -levels; level <= levels; ++level)
+                {
+                    Real const h = spacing * level;
+                    if (h > bottom && h < top)
+                        addRing(h);
+                }
+                if (top > bottom)
+                    addRing(top);
+            }
+            return offsets;
+        }
+
         // Greedy clipping can strand a valid opening behind an earlier ear.
         // Bound the cubic search to small rims. It keeps one triangulation per
         // interval and may decline a hole when those choices conflict.
@@ -1065,9 +1237,8 @@ namespace gte
             HoleBoundary const& hole,
             std::vector<std::array<int32_t, 3>>& triangles,
             std::unordered_map<int64_t, int32_t> const& edgeToThirdVert,
-            TriangleValidator const& validator)
+            TriangleValidator const& validator, CompactMode mode)
         {
-            using Triangle = std::array<int32_t, 3>;
             auto const& rim = hole.vertices;
             size_t const n = rim.size();
             constexpr size_t maxSearchEdges = 48;
@@ -1117,7 +1288,12 @@ namespace gte
                 if (!(maxAspect * area > std::max({ aa, bb, cc })))
                     return;
                 cost += (aa + bb + cc) / area;
-                if (!(cost < best.cost) || !validator(face, {}))
+                if (!(cost < best.cost))
+                    return;
+                if (mode == CompactMode::Smooth &&
+                    !CompatibleExtension(vertices, face, left, right, edgeToThirdVert))
+                    return;
+                if (!validator(face, {}))
                     return;
 
                 best.cost = cost;
@@ -1130,7 +1306,7 @@ namespace gte
                 if (patch.faces.empty() ||
                     minProjection * ComputeTriangulationArea(vertices, patch.faces) >
                         twiceProjectedArea / 2)
-                    return false;
+                    return CapDecision::Retry;
                 // The two subpatches were checked independently against the
                 // old surface. Recheck the assembled cap for internal contacts.
                 triangles.clear();
@@ -1139,11 +1315,16 @@ namespace gte
                     if (!validator(face, triangles))
                     {
                         triangles.clear();
-                        return false;
+                        return CapDecision::Retry;
                     }
                     triangles.push_back(face);
                 }
-                return true;
+                if (mode == CompactMode::Axial)
+                    return CapDecision::Accept;
+                auto const decision = CheckSmoothCap(vertices, triangles, edgeToThirdVert);
+                if (decision != CapDecision::Accept)
+                    triangles.clear();
+                return decision;
             };
 
             // A directed interval i..j ends in a chord. Split it at the third
@@ -1167,8 +1348,9 @@ namespace gte
                     }
                 }
             }
-            if (accept(spans[0][n - 1]))
-                return true;
+            auto const boundary = accept(spans[0][n - 1]);
+            if (boundary != CapDecision::Retry)
+                return boundary == CapDecision::Accept;
 
             // Connect a subset of the rim to a single interior point. Each
             // sector consists of one spoke triangle and the previously solved
@@ -1188,28 +1370,31 @@ namespace gte
             }
             Real const depth = high - low;
             int32_t const apex = static_cast<int32_t>(vertices.size());
+            auto const offsets = CompactOffsets(mode, normal, vertices[rim.front()] - center,
+                radius, low - depth, high + depth);
             vertices.push_back(center);
-            constexpr double offsets[] = { 0, -0.02, 0.02, -0.05, 0.05, -0.1, 0.1,
-                -0.2, 0.2, -0.35, 0.35, -0.5, 0.5 };
-            for (double fraction : offsets)
+            PatchTable sectors(n, std::vector<Patch>(n));
+            for (auto const& offset : offsets)
             {
-                Real const height = static_cast<Real>(fraction) * radius;
-                if (height < low - depth || height > high + depth)
-                    continue;
-                vertices.back() = center + height * normal;
-                PatchTable sectors(n, std::vector<Patch>(n));
+                vertices.back() = center + offset;
                 Patch const empty{ 0, {} };
                 for (size_t i = 0; i < n; ++i)
                 {
                     for (size_t length = 1; length + 1 < n; ++length)
                     {
                         size_t const j = (i + length) % n;
-                        extend(sectors[i][j], spans[i][j], empty, { rim[i], rim[j], apex });
+                        auto& sector = sectors[i][j];
+                        sector.cost = std::numeric_limits<Real>::infinity();
+                        sector.faces.clear();
+                        extend(sector, spans[i][j], empty, { rim[i], rim[j], apex });
                     }
                 }
 
-                if (accept(BestSectorCycle(sectors)))
+                auto const decision = accept(BestSectorCycle(sectors));
+                if (decision == CapDecision::Accept)
                     return true;
+                if (decision == CapDecision::Decline)
+                    break;
             }
             vertices.pop_back();
             return false;
