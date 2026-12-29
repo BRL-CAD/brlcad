@@ -9,6 +9,49 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER DIRECTIONAL RESTRICTION AND JACOBIAN PROFILING
+
+* Try opt-in reuse of expanded coefficient intervals within one
+  directional box. Construct the two interval grids once after
+  scalar hull rejection. Use the same rounded endpoints in the
+  derivative differences and the existing interval linear hull
+  routine. Preserve outward rounding including the negative scale,
+  finite checks, invalid input behavior and terminal fallback.
+  Keep storage bounded and local. Avoid clearing a maximum-order
+  buffer for the common 3x2 and 3x3 cases.
+* Compare exact derivative bounds, rotated classifications and
+  route decisions with the current selective-proof policy. Cover
+  the wheel's 9x2 spans, tiny budgets and short chords. Benchmark
+  the cage, wheel and TSD02973.s with profiling disabled. Expand
+  to the seven-part suite if promising. Keep default routing and
+  proof cache policy unchanged.
+* Skipping the second scalar restriction is lower priority. It
+  represents under 0.7% of profiled shot time on each part here.
+  If tried, require a successful first restriction and exclusion,
+  valid second input error and an available uniform bound. Always
+  run the second call on tighter interval paths. Preserve the
+  unsupported outcome even if the first equation clears.
+
+2026-12-29 AFTER DIRECTIONAL PROOF REUSE
+
+Keep the four-entry cache opt-in. At 512 the two focused parts
+together used about 80% of the previous SHOT wall time. All seven
+used 90%, still 1.31 times fast. Three of the other parts had no
+hits. Increasing the number of entries has little support from
+the earlier reuse-distance measurements.
+
+* Profile the remaining directional work on the cage, wheel and
+  TSD02973.s. Split box exclusions, rotated hull and determinant
+  work by surface order. Measure how often the first restricted
+  equation alone excludes a box and whether the second restriction
+  could be avoided without changing the unsupported path. Compare
+  against the four-entry policy with the same budgets and decision
+  checks. Keep the microphone's first-build cost separate.
+* Before promotion repeat on a quieter Linux host. Include mixed
+  assemblies, cache pressure, non-coherent rays, multiple instances
+  and a race detector. Keep the aggregate 1.20 target and the
+  independent geometry checks separate from image equivalence.
+
 2026-12-29 AFTER CELL AND SPAN PROFILING
 
 Try an opt-in four-entry per-ray memo of completed directional

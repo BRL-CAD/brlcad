@@ -11,6 +11,208 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 DIRECTIONAL RESTRICTION AND JACOBIAN PROFILE
+
+LIBRT_BREP_PROFILE=directional extends cells with per-worker counts
+and timers by U x V Bezier order. It observes boxes actually visited
+after proof reuse. The solver still restricts both equations and uses
+the original hull, derivative, rotation and determinant tests. The
+extra test of the second hull when the first clears runs only in
+this profile and outside the measured hull interval.
+
+First and second time each scalar restriction. First-clear counts
+restricted boxes excluded by the first hull, second-clear counts
+additional boxes excluded by the second, and both-clear is a subset
+of first-clear. Whole-span projection exclusions precede these tests.
+Eligible counts the first-clear cases where the second restriction
+could be omitted and sums the time spent computing it. Do not add
+eligible time to second time or add child times to the cells totals.
+Tight records terminal and budget-bound restrictions.
+
+The first successful restriction has already checked both orders
+and the UV ranges shared by both scalar calls. Both coefficient
+arrays are present. Require a finite nonnegative second input error
+and a finite uniform error bound, with tightening disabled. Otherwise
+the second call can still reject the input or require an interval
+retry. Count any second failure behind a clear first hull separately
+as masked-failure. No restriction or derivative failures occurred
+in the three measured views. Retain the guards even with zero observed
+failures.
+
+Windows Release, selective-proof with the four-entry cache, same
+four workers, depth 2, zero pack budget, default box limits and
+35/25 view as below. Three fresh processes per part and size with
+rotating part order. Capture disabled for timing. Median sums over
+orders within each run, in milliseconds accumulated across workers.
+Restrict includes both scalar restrictions. Jacobian includes the
+four derivative bounds, rotated hull and determinant test including
+its rational weight and grazing threshold. Small timers include
+clock overhead. The two percentage columns give the eligible subset
+of restriction time and of total profiled shot time respectively.
+
+    size  part     pairs   eligible   restrict  Jacobian  %pair  %shot
+     256  cage     82607      20410      30.3      41.8   12.6   0.52
+          wheel    31232       9433      20.3      26.5   16.1   0.61
+          02973    66916      15658      24.6      28.7   12.0   0.65
+     512  cage    331898      81958     131.8     177.3   12.6   0.57
+          wheel   125748      38112      82.9     107.6   16.1   0.67
+          02973   265879      61990      98.5     114.7   12.0   0.69
+
+At 512 the first and second hulls independently exclude 82003
+and 82789 restricted boxes on the cage, 38120 and 36657 on the
+wheel, 62008 and 71765 on TSD02973.s. No consistent advantage
+to reversing them. Tightening rules out 45, 8 and 18 first-clear
+boxes respectively. The potential savings above exclude these.
+
+    512   order   Jacobians  rotated clear  transverse   Jacobian ms
+    cage   3x2       141674          44972        8172         91.5
+           3x3        91323          17200       19824         85.8
+    wheel  3x2        20516          10819        1224         12.7
+           9x2        59331           8889        5931         94.8
+    02973  3x2       165366          47195       10365        102.4
+           3x3        14248           7250        2462         12.3
+
+Derivative intervals used 41-42% of Jacobian time, rotated hulls
+54-56% and determinant testing 3-5% at 512. The first two combined
+used 5.2-6.4% of profiled shot time. Each derivative pair expands
+both coefficient intervals again, then the rotated hull expands the
+same inputs. For orders U,V count 4*((U-1)*V+U*(V-1)) expansions
+for derivatives and 2*U*V for rotation when both complete. All
+frames completed here. A shared table needs 2*U*V per box. Across
+the three views at 512 this gives 28138942 source-level expansions
+versus 7966866 distinct per-box entries. This estimates duplicated
+operations. Memory traffic and actual render savings need measurement.
+
+All 18 images matched the earlier selective-proof controls exactly.
+Shot, decision, request, publication, refinement, hull, restriction,
+tightening, Jacobian, proof and continuation counts matched the cells
+profiles. A separate diagnostic build with a 65536 capture limit
+matched all 90577 calls at 256, including route fields, outcomes,
+event stops and exact endpoints. This includes 229 chords at or
+below 0.032 model units. These are equivalence checks against the
+existing solver. Geometric qualification remains separate.
+
+2026-12-29 FOUR-ENTRY PER-RAY DIRECTIONAL PROOF CACHE
+
+Committed the preceding cell and span profiler as 49bb89a5a2.
+Set LIBRT_BREP_DIRECTIONAL_PROOF_CACHE=1 to enable the cache.
+The selective-proof policy in bench/brep_capture.py adds this switch
+to selective-topology. Neither default preparation nor default routing
+changes. The cache belongs to the directional probe for one ray and
+one prepared object. All four slots and their recency order are local
+to that probe. No heap allocation or inter-thread coordination is
+required for reuse.
+
+Match the prepared span address, exact normalized lower and upper
+bounds, subdivision depth and exact depth. UV bounds are compared
+byte for byte. Only a successful transverse proof is eligible,
+including a successful exclusion. Store the deltas in refined,
+excluded and transverse box counts. Replay those deltas, including
+continuation accounting if already past the initial budget. Leave
+the resident coefficient array associated with its real source.
+A cache hit does not materialize that span's coefficients.
+
+A hit that would straddle the initial budget or reach the hard
+limit recomputes normally. This preserves the transition into
+continuation, tighter arithmetic on the last box and exhaustion.
+A whole-span exclusion needs no refinement boxes. Failure and
+ambiguity still abort this probe. Nothing about the memo authorizes
+publishing the fast transaction or discarding a root independently.
+
+LIBRT_BREP_PROFILE=cells reports proof-hit for completed reuses,
+proof-boxes for skipped refinement boxes and proof-budget for
+matches sent back to the solver by the budget checks. Refine,
+hull-bound and continuation-box count work actually performed.
+The decision ledger includes the reused work. Compare refine plus
+proof-hit and hull-bound plus proof-boxes with their uncached totals.
+
+Measured individual part views at 256 and 512 square in Windows
+Release with rt -v -B -R -P 4 -a 35 -e 25 -l 2, tree depth 2, default
+directional bounds, shared instances, zero pack budget, disk cache
+off. Three rounds per size, fresh processes and outputs. Rotate
+the order of selective-topology, selective-proof and fast per part
+and round. Profiling and capture were disabled for timing. Sum times
+within each round before taking paired ratios. Deferred preparation
+is inside SHOT. Combined wall adds GETTREE and PREP.
+
+    SHOT time ratios          256 square                 512 square
+                          on/off     on/fast        on/off     on/fast
+    part                 CPU   wall    wall        CPU   wall    wall
+    TSD01695           0.823  0.827   1.236      0.786  0.763   1.179
+    cage               0.979  0.902   1.462      0.857  0.934   1.454
+    nut                0.941  1.011   0.990      0.987  0.963   1.150
+    wheel              1.111  0.892   1.148      0.993  0.914   1.183
+    TSD03032           0.956  1.001   1.221      1.012  1.016   1.193
+    TSD02973           1.196  0.993   1.366      0.984  1.020   1.505
+    microphone         0.971  0.953   3.174      1.000  1.006   1.881
+    first two          0.851  0.841   1.277      0.798  0.798   1.225
+    all seven          0.898  0.880   1.253      0.881  0.896   1.311
+
+On means selective-proof, off means selective-topology. The first
+two parts improved together in every SHOT round at both resolutions,
+so the other five were run separately with the same protocol. The
+seven-part figures combine the corresponding rounds across those
+two batches. All ratios above are medians of paired ratios.
+
+    All seven, median seconds   SHOT CPU  SHOT wall  combined wall  process
+    256 fast                      11.531      3.803          4.676   33.658
+        off                       16.469      5.537          6.085   34.517
+        on                        14.922      4.767          5.270   31.516
+    512 fast                      47.188     14.066         14.750   43.829
+        off                       65.703     20.076         20.734   48.018
+        on                        57.875     18.120         18.580   46.948
+
+All seven on/off SHOT wall ratios were 0.980, 0.880, 0.846 at 256
+and 0.964, 0.896, 0.870 at 512. The combined wall ratios including
+GETTREE and PREP were 0.873 and 0.902. Full process ratios were
+0.932 and 1.008. Startup and database loading varied considerably.
+Small differences on individual parts are inconclusive. On/fast
+SHOT CPU ratios were 1.294 and 1.227. Both aggregate SHOT wall
+medians remain above the 1.20 target.
+
+All 126 timed images repeated exactly by part, size and mode.
+Cache on and off agreed byte for byte. Only TSD01695 differed from
+fast. A separate copy with the sample cap raised to 65536 matched
+all 188800 prior selective-topology calls at 256, including instances,
+rays, route fields, outcomes, fallback reasons, event stops and exact
+endpoint values. All 350 short chords and all six source-confirmed
+recoveries survived. At 512 compared images and profile counts.
+
+Separate cells profiles, measured counts
+
+    part/size       reused    rechecks  skipped boxes   restriction pairs
+                                                        before     after
+    TSD01695 256     55959         998         698631    908819    266147
+             512    222271        3991        2770027   3603940   1056184
+    cage     256      7243          98          80448    155933     82607
+             512     29110         398         325503    628750    331898
+
+The nut had 265 and 1066 hits and the microphone 62 and 280.
+The wheel, TSD03032 and TSD02973 had none at either size.
+Their per-part timings give no evidence of saved proofs. At 512,
+TSD01695 Jacobian tests decreased from 2515342 to 730467. Cage
+tests decreased from 440319 to 232997. The detailed tighten count
+on TSD01695 fell from 152 to 96 because successful subtrees can
+include tight terminal boxes. This count measures physical work.
+The logical box counts include those boxes even on a cache hit.
+
+A separate LIBRT_BREP_ROUTE_PROFILE audit verified equality of
+all non-timing directional counters before and after caching. The
+512 TSD01695 view charged 3898656 boxes including 709072 continuation
+boxes. The cage charged 669872 including 67104 in continuation. Both
+128 views agreed too. The sphere_001.s fixture from nurbs_csg.g at
+32 square exercised budgets of 1, 31, 256, 257 and 1024. At 257
+there were 31 continuation boxes, 35 budget rechecks and 11375
+skipped evaluations. The capture regression checks the one-box,
+257-box and default limits as well as exact decisions and endpoints.
+
+Selected 284 TSD01695 and 374 cage calls from the 256 captures,
+including short chords and prepared publications. Replayed both
+directions at each origin, comparing cache off to on at the default
+settings, budgets of 1, 31, 256 and 257, and directional cache depth
+2. All 7896 comparisons agreed. These check equivalence under each
+configuration. They do not independently certify every intersection.
+
 2026-12-29 CELL AND SPAN COSTS ON TSD01695 AND THE BEARING CAGE
 
 Committed on-demand topology as dde1c47b47. Use LIBRT_BREP_PROFILE=cells

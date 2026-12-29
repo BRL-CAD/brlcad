@@ -5447,7 +5447,8 @@ enum stage {
     repeat_binding, binding_clear, grid_clear, patch_bound, patch_clear,
     box_bound, box_clear, refine, project, reproject, project_clear,
     hull_bound, hull_clear, restrict_pair, tighten, jacobian, terminal,
-    continuation_box, probe_trigger, route_trigger, stage_count
+    continuation_box, probe_trigger, route_trigger, proof_hit, proof_boxes,
+    proof_budget, stage_count
 };
 
 struct counter {
@@ -5463,17 +5464,56 @@ struct span_history {
     uint64_t projected = 0;
 };
 
+// Only the directional profile allocates rows. Different U/V orders
+// have different restriction and derivative costs, even on the same ray.
+struct order_work {
+    enum step {
+	first, second, hull, derivatives, rotated, determinant,
+	first_clear, second_clear, both_clear, eligible, tight,
+	first_failed, second_failed, masked_failure, derivative_failed,
+	rotated_clear, rotated_inconclusive, transverse, step_count
+    };
+    counter data[step_count];
+
+    void record(step id, uint64_t elapsed = 0)
+    {
+	++data[id].calls;
+	data[id].ns += elapsed;
+    }
+};
+
+using order_table = std::map<std::pair<int, int>, order_work>;
+
+
+template <typename Operation>
+static auto
+measure_order(order_work *row, order_work::step id, Operation operation,
+    uint64_t *duration = nullptr)
+{
+    if (!row)
+	return operation();
+    const uint64_t start = brep_shot_profile_now();
+    const auto result = operation();
+    const uint64_t elapsed = brep_shot_profile_now() - start;
+    row->record(id, elapsed);
+    if (duration)
+	*duration = elapsed;
+    return result;
+}
+
+
 struct counters {
     counter data[stage_count];
     uint64_t phases[RT_BREP_ROUTE_PHASE_COUNT] = {};
     std::vector<span_history> spans;
+    order_table orders;
 };
 
 static thread_local counters *active = nullptr;
 static counters *worker(const struct application *ap);
 
 
-enum class mode { off, selective, cells };
+enum class mode { off, selective, cells, directional };
 
 
 static mode
@@ -5481,6 +5521,8 @@ selected_mode()
 {
     static const mode selected = []() {
 	const char *setting = getenv("LIBRT_BREP_PROFILE");
+	if (setting && BU_STR_EQUAL(setting, "directional"))
+	    return mode::directional;
 	if (setting && BU_STR_EQUAL(setting, "cells"))
 	    return mode::cells;
 	return setting && BU_STR_EQUAL(setting, "selective") ? mode::selective : mode::off;
@@ -5496,10 +5538,18 @@ enabled()
 }
 
 
+static bool
+measure_cells()
+{
+    const mode selected = selected_mode();
+    return selected == mode::cells || selected == mode::directional;
+}
+
+
 static counters *
 cell_data()
 {
-    return active && selected_mode() == mode::cells ? active : nullptr;
+    return active && measure_cells() ? active : nullptr;
 }
 
 
@@ -36645,10 +36695,58 @@ private:
 };
 
 
+// One instance per directional probe. The ray, coefficient frame and
+// prepared geometry are fixed for its lifetime. Cell identity alone does
+// not identify a restricted domain, and nearby boxes cannot share proofs.
+struct brep_directional_proof {
+    const brep_surface_span *span;
+    brep_subdivision_box box;
+    size_t refined;
+    size_t excluded;
+    size_t transverse;
+
+    bool matches(const brep_surface_span &candidate, const brep_subdivision_box &domain) const
+    {
+	return span == &candidate && box.depth == domain.depth &&
+	    box.exact_depth == domain.exact_depth &&
+	    !memcmp(box.minimum, domain.minimum, sizeof(box.minimum)) &&
+	    !memcmp(box.maximum, domain.maximum, sizeof(box.maximum));
+    }
+};
+
+
+struct brep_directional_proof_cache {
+    static constexpr size_t capacity = 4;
+    brep_directional_proof recent[capacity];
+    size_t count = 0;
+
+    const brep_directional_proof *find(const brep_surface_span &span,
+	const brep_subdivision_box &box)
+    {
+	for (size_t i = 0; i < count; ++i) {
+	    if (!recent[i].matches(span, box))
+		continue;
+	    std::rotate(recent, recent + i, recent + i + 1);
+	    return recent;
+	}
+	return nullptr;
+    }
+
+    void insert(const brep_directional_proof &proof)
+    {
+	if (count < capacity)
+	    ++count;
+	std::copy_backward(recent, recent + count - 1, recent + count);
+	recent[0] = proof;
+    }
+};
+
+
 // Cells and their subpatches can refer to the same complete span.
 // Keep the last projection local to this ray, independent of the
 // restricted parameter box and of any shared direction cache.
 struct brep_directional_projection {
+    brep_directional_proof_cache proofs;
     brep_selective_profile::counters *detail = nullptr;
     brep_selective_profile::span_history *history = nullptr;
     const brep_surface_span *source = nullptr;
@@ -36665,7 +36763,7 @@ struct brep_directional_projection {
  * coefficient hulls.  Exhaustion is a routing signal, never permission to
  * accept the fast result. */
 static bool
-brep_route_directional_span_transverse(
+brep_compute_directional_span_transverse(
     struct rt_brep_route_decision &decision,
     const brep_surface_span &span,
     const brep_ray_coefficient_context &coefficient_context,
@@ -36717,6 +36815,9 @@ brep_route_directional_span_transverse(
     double restricted_error[2] = {0.0, 0.0};
     const size_t coefficient_count = (size_t)coefficients.order[0] *
 	coefficients.order[1];
+    using work = sp::order_work;
+    work *row = detail && sp::selected_mode() == sp::mode::directional ?
+	&detail->orders[{coefficients.order[0], coefficients.order[1]}] : nullptr;
     const size_t box_budget = brep_directional_grazing_box_budget();
     const size_t initial_box_budget = std::min(box_budget,
 	BREP_DIRECTIONAL_GRAZING_BOX_INITIAL_BUDGET);
@@ -36763,22 +36864,36 @@ brep_route_directional_span_transverse(
 	const bool terminal = box.depth >= BREP_DIRECTIONAL_GRAZING_MAX_DEPTH;
 	const double (*values)[BREP_DIRECT_BEZIER_MAX_CVS] = coefficients.value;
 	const double *error = coefficients.error;
-	if (box.minimum[0] > 0.0 || box.maximum[0] < 1.0 ||
-		box.minimum[1] > 0.0 || box.maximum[1] < 1.0) {
+	uint64_t second_ns = 0;
+	const bool restrict_box = box.minimum[0] > 0.0 || box.maximum[0] < 1.0 ||
+	    box.minimum[1] > 0.0 || box.maximum[1] < 1.0;
+	const bool tighten = terminal || decision.directional_refined_boxes >= box_budget;
+	if (restrict_box) {
 	    // A loose hull may require more subdivision. Use full interval
 	    // arithmetic before declaring a terminal box ambiguous.
 	    sp::cell_timer restriction_timer(detail, sp::restrict_pair);
-	    const bool tighten = terminal ||
-		decision.directional_refined_boxes >= box_budget;
-	    if (tighten)
+	    if (tighten) {
 		sp::count(detail, sp::tighten);
+		if (row)
+		    row->record(work::tight);
+	    }
 	    for (int eq = 0; eq < 2; ++eq) {
-		if (!brep_scalar_surface_restrict_bounded(coefficients.value[eq],
-			coefficients.order[0], coefficients.order[1],
-			coefficients.error[eq], box.minimum[0], box.maximum[0],
-			box.minimum[1], box.maximum[1], restricted[eq],
-			restricted_error[eq],
-			tighten ? nullptr : &projection.restriction_error[eq])) {
+		const bool success = sp::measure_order(row, eq ? work::second : work::first,
+		    [&]() {
+			return brep_scalar_surface_restrict_bounded(coefficients.value[eq],
+			    coefficients.order[0], coefficients.order[1],
+			    coefficients.error[eq], box.minimum[0], box.maximum[0],
+			    box.minimum[1], box.maximum[1], restricted[eq],
+			    restricted_error[eq],
+			    tighten ? nullptr : &projection.restriction_error[eq]);
+		    }, eq ? &second_ns : nullptr);
+		if (!success) {
+		    if (row) {
+			row->record(eq ? work::second_failed : work::first_failed);
+			if (eq && brep_coefficient_hull_excluded(restricted[0],
+				coefficient_count, restricted_error[0]))
+			    row->record(work::masked_failure);
+		    }
 		    if (getenv("LIBRT_BREP_DIRECTIONAL_DETAIL"))
 			bu_log("BREP directional unsupported: reason=restriction "
 			    "face=%d span=%d depth=%d\n", span.face_index,
@@ -36791,8 +36906,28 @@ brep_route_directional_span_transverse(
 	    error = restricted_error;
 	}
 	sp::count(detail, sp::hull_bound);
-	if (brep_coefficient_hull_excluded(values[0], coefficient_count, error[0]) ||
-		brep_coefficient_hull_excluded(values[1], coefficient_count, error[1])) {
+	bool first_clear = false;
+	const bool excluded = sp::measure_order(row, work::hull, [&]() {
+	    first_clear = brep_coefficient_hull_excluded(values[0], coefficient_count, error[0]);
+	    return first_clear || brep_coefficient_hull_excluded(values[1],
+		coefficient_count, error[1]);
+	});
+	if (row) {
+	    if (restrict_box && first_clear) {
+		row->record(work::first_clear);
+		// The second scalar restriction shares all domain and order
+		// checks with the first. An interval retry can still fail.
+		if (!tighten && std::isfinite(projection.restriction_error[1]) &&
+			std::isfinite(coefficients.error[1]) && coefficients.error[1] >= 0.0)
+		    row->record(work::eligible, second_ns);
+		// Test the alternate order outside the timed production check.
+		if (brep_coefficient_hull_excluded(values[1], coefficient_count, error[1]))
+		    row->record(work::both_clear);
+	    } else if (restrict_box && excluded) {
+		row->record(work::second_clear);
+	    }
+	}
+	if (excluded) {
 	    sp::count(detail, sp::hull_clear);
 	    decision.directional_ray_excluded_boxes++;
 	    continue;
@@ -36800,15 +36935,32 @@ brep_route_directional_span_transverse(
 	{
 	    sp::cell_timer jacobian_timer(detail, sp::jacobian);
 	    brep_interval jacobian[2][2];
-	    if (brep_surface_jacobian_intervals(values, coefficients.order[0],
-		    coefficients.order[1], error, jacobian)) {
-		if (brep_rotated_surface_hull_status(values, coefficients.order,
-			error, jacobian) == BREP_ROTATED_HULL_EXCLUDED) {
+	    const bool valid = sp::measure_order(row, work::derivatives, [&]() {
+		return brep_surface_jacobian_intervals(values, coefficients.order[0],
+		    coefficients.order[1], error, jacobian);
+	    });
+	    if (row && !valid)
+		row->record(work::derivative_failed);
+	    if (valid) {
+		const auto status = sp::measure_order(row, work::rotated, [&]() {
+		    return brep_rotated_surface_hull_status(values,
+			coefficients.order, error, jacobian);
+		});
+		if (row && status == BREP_ROTATED_HULL_INCONCLUSIVE)
+		    row->record(work::rotated_inconclusive);
+		if (status == BREP_ROTATED_HULL_EXCLUDED) {
+		    if (row)
+			row->record(work::rotated_clear);
 		    decision.directional_ray_excluded_boxes++;
 		    continue;
 		}
-		if (brep_directional_root_jacobian_transverse(jacobian, coefficients,
-			span, box)) {
+		const bool transverse = sp::measure_order(row, work::determinant, [&]() {
+		    return brep_directional_root_jacobian_transverse(jacobian,
+			coefficients, span, box);
+		});
+		if (transverse) {
+		    if (row)
+			row->record(work::transverse);
 		    decision.directional_refined_transverse_boxes++;
 		    continue;
 		}
@@ -36882,6 +37034,68 @@ brep_route_directional_span_transverse(
     }
     if (used_continuation)
 	decision.directional_continuation_resolved_spans++;
+    return true;
+}
+
+
+static bool
+brep_route_directional_span_transverse(
+    struct rt_brep_route_decision &decision,
+    const brep_surface_span &span,
+    const brep_ray_coefficient_context &coefficient_context,
+    brep_directional_projection &projection,
+    const brep_subdivision_box &initial_box,
+    brep_route_phase_profile *route_profile)
+{
+    const auto compute = [&]() {
+	return brep_compute_directional_span_transverse(decision, span,
+	    coefficient_context, projection, initial_box, route_profile);
+    };
+    static const bool enabled = []() {
+	const char *setting = getenv("LIBRT_BREP_DIRECTIONAL_PROOF_CACHE");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
+    if (!enabled)
+	return compute();
+
+    namespace sp = brep_selective_profile;
+    const size_t used = decision.directional_refined_boxes;
+    const size_t budget = brep_directional_grazing_box_budget();
+    auto &proofs = projection.proofs;
+    if (const auto *proof = proofs.find(span, initial_box)) {
+	// The last allowed box uses tighter bounds. Let the original walk
+	// handle that retry, exhaustion and the transition into continuation.
+	const size_t threshold = BREP_DIRECTIONAL_GRAZING_BOX_INITIAL_BUDGET;
+	if (proof->refined && (used >= budget || proof->refined >= budget - used ||
+		(used < threshold && proof->refined > threshold - used))) {
+	    sp::count(projection.detail, sp::proof_budget);
+	    return compute();
+	}
+	if (proof->refined && used >= threshold) {
+	    decision.directional_continuation_attempts = 1;
+	    decision.directional_continuation_boxes += proof->refined;
+	    decision.directional_continuation_resolved_spans++;
+	}
+	decision.directional_refined_boxes += proof->refined;
+	decision.directional_ray_excluded_boxes += proof->excluded;
+	decision.directional_refined_transverse_boxes += proof->transverse;
+	if (projection.detail) {
+	    sp::count(projection.detail, sp::proof_hit);
+	    projection.detail->data[sp::proof_boxes].calls += proof->refined;
+	}
+	// Leave source paired with the coefficients actually resident in
+	// projection. A proof hit supplies no replacement coefficient array.
+	return true;
+    }
+
+    const size_t excluded = decision.directional_ray_excluded_boxes;
+    const size_t transverse = decision.directional_refined_transverse_boxes;
+    if (!compute())
+	return false;
+    if (decision.directional_refined_boxes < budget)
+	proofs.insert({&span, initial_box, decision.directional_refined_boxes - used,
+	    decision.directional_ray_excluded_boxes - excluded,
+	    decision.directional_refined_transverse_boxes - transverse});
     return true;
 }
 
@@ -48944,6 +49158,38 @@ static const char * const brep_route_phase_names[RT_BREP_ROUTE_PHASE_COUNT] = {
 
 namespace brep_selective_profile {
 static void
+report_orders()
+{
+    static const char *names[] = {
+	"first", "second", "hull", "derivatives", "rotated", "determinant",
+	"first-clear", "second-clear", "both-clear", "eligible", "tight",
+	"first-failed", "second-failed", "masked-failure", "derivative-failed",
+	"rotated-clear", "rotated-inconclusive", "transverse"
+    };
+    static_assert(sizeof(names) / sizeof(names[0]) == order_work::step_count,
+	"missing directional profile step");
+    order_table totals;
+    for (const auto &slot : brep_route_profile_workers) {
+	for (const auto &entry : slot.selective.orders) {
+	    auto &sum = totals[entry.first];
+	    for (size_t i = 0; i < order_work::step_count; ++i) {
+		sum.data[i].calls += entry.second.data[i].calls;
+		sum.data[i].ns += entry.second.data[i].ns;
+	    }
+	}
+    }
+    for (const auto &entry : totals) {
+	for (size_t i = 0; i < order_work::step_count; ++i) {
+	    const auto &value = entry.second.data[i];
+	    bu_log("BREP directional order=%dx%d step=%s calls=%llu total-ns=%llu\n",
+		entry.first.first, entry.first.second, names[i],
+		(unsigned long long)value.calls, (unsigned long long)value.ns);
+	}
+    }
+}
+
+
+static void
 report()
 {
     static const char *names[] = {
@@ -48957,11 +49203,12 @@ report()
 	"binding", "repeat-binding", "binding-clear", "grid-clear", "patch-bound",
 	"patch-clear", "box-bound", "box-clear", "refine", "project", "reproject",
 	"project-clear", "hull-bound", "hull-clear", "restrict-pair", "tighten",
-	"jacobian", "terminal", "continuation-box", "probe-trigger", "route-trigger"
+	"jacobian", "terminal", "continuation-box", "probe-trigger", "route-trigger",
+	"proof-hit", "proof-boxes", "proof-budget"
     };
     static_assert(sizeof(names) / sizeof(names[0]) == stage_count,
 	"missing selective profile stage");
-    const size_t count = selected_mode() == mode::cells ? stage_count : cache_shortcut;
+    const size_t count = measure_cells() ? stage_count : cache_shortcut;
     for (size_t i = 0; i < count; ++i) {
 	counter sum;
 	for (const auto &slot : brep_route_profile_workers) {
@@ -48978,6 +49225,8 @@ report()
 	bu_log("BREP selective phase=%s total-ns=%llu\n",
 	    brep_route_phase_names[i], (unsigned long long)ns);
     }
+    if (selected_mode() == mode::directional)
+	report_orders();
 }
 
 

@@ -8,6 +8,7 @@
 
 """Run with rt and rt_brep_ray from the same build on PATH."""
 
+from collections import Counter
 import json
 import os
 import re
@@ -62,33 +63,32 @@ class CaptureTest(unittest.TestCase):
             for field in (*brep_capture.DECISIONS, "event_stop", "endpoints"):
                 self.assertEqual(before[field], after[field], (key, field))
 
+    def render_shots(self, component, size, policy, profile=None, budget=None):
+        limit = size * size
+        env = brep_capture.environment(policy, 2, limit)
+        if profile:
+            env["LIBRT_BREP_PROFILE"] = profile
+        if budget is not None:
+            env["LIBRT_BREP_DIRECTIONAL_GRAZING_BOX_BUDGET"] = str(budget)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "render.pix"
+            log, _ = brep_capture.run([self.rt, "-B", "-R", "-P", "2", "-s", str(size),
+                                       "-l", "2", "-o", path, self.db, component], env)
+            return self.index_shots(*brep_capture.parse(log, limit)), path.read_bytes(), log
+
+    @staticmethod
+    def counts_by_stage(output):
+        return {k: int(v) for k, v in re.findall(r"BREP selective stage=(\S+) calls=(\d+)", output)}
+
     def test_selective_profile(self):
         size = 16
-        limit = size * size
-
-        def render(path, profile=None, policy="selective"):
-            env = brep_capture.environment(policy, 2, limit)
-            if profile:
-                env["LIBRT_BREP_PROFILE"] = profile
-            log, _ = brep_capture.run([self.rt, "-B", "-R", "-P", "2", "-s", str(size),
-                                       "-l", "2", "-o", path, self.db, self.component], env)
-            return self.index_shots(*brep_capture.parse(log, limit)), log
-
-        with tempfile.TemporaryDirectory() as folder:
-            control = Path(folder) / "control.pix"
-            profiled = Path(folder) / "profiled.pix"
-            base, quiet = render(control)
-            actual, log = render(profiled, "selective")
-            self.assertEqual(control.read_bytes(), profiled.read_bytes())
-            lazy = Path(folder) / "lazy.pix"
-            staged, stages = render(lazy, "cells", "selective-topology")
-            self.assertEqual(control.read_bytes(), lazy.read_bytes())
+        base, control, quiet = self.render_shots(self.component, size, "selective")
+        actual, profiled, log = self.render_shots(self.component, size, "selective", "selective")
+        staged, lazy, stages = self.render_shots(self.component, size, "selective-topology", "cells")
+        self.assertEqual(control, profiled)
+        self.assertEqual(control, lazy)
         self.assert_same_shots(base, staged)
-
-        def counts_by_stage(output):
-            return {k: int(v) for k, v in re.findall(r"BREP selective stage=(\S+) calls=(\d+)", output)}
-
-        cells = counts_by_stage(stages)
+        cells = self.counts_by_stage(stages)
         self.assertEqual(cells["build"], 1)
         self.assertEqual(cells["topology-build"], 0)
         self.assertEqual(cells["edges"], 0)
@@ -102,7 +102,7 @@ class CaptureTest(unittest.TestCase):
         self.assertLessEqual(cells["probe-trigger"], cells["route-trigger"])
         self.assert_same_shots(base, actual)
         self.assertNotIn("BREP selective stage=", quiet)
-        counts = counts_by_stage(log)
+        counts = self.counts_by_stage(log)
         self.assertNotIn("probe", counts)
         for name in ("shot", "pin", "decision", "requested", "published"):
             self.assertEqual(cells[name], counts[name], name)
@@ -114,6 +114,56 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(counts["pin"], counts["release"])
         self.assertEqual(counts["decision"], sum(s["routed"] for s, _ in base.values()))
         self.assertEqual(counts["published"], sum(g["published"] != "fast" for _, g in base.values()))
+
+    def check_directional_profile(self, log, stages):
+        steps = Counter()
+        for name, count in re.findall(r"BREP directional order=\d+x\d+ step=(\S+) calls=(\d+)", log):
+            steps[name] += int(count)
+        self.assertEqual(steps["first"], stages["restrict-pair"])
+        self.assertEqual(steps["second"] + steps["first-failed"], steps["first"])
+        self.assertEqual(steps["tight"], stages["tighten"])
+        self.assertEqual(steps["hull"], stages["hull-bound"])
+        self.assertEqual(steps["first-clear"] + steps["second-clear"], stages["hull-clear"])
+        self.assertLessEqual(steps["eligible"], steps["first-clear"])
+        self.assertLessEqual(steps["both-clear"], steps["first-clear"])
+        self.assertLessEqual(steps["masked-failure"], steps["second-failed"])
+        self.assertEqual(steps["derivatives"], stages["jacobian"])
+        self.assertEqual(steps["rotated"] + steps["derivative-failed"], steps["derivatives"])
+        self.assertEqual(steps["determinant"] + steps["rotated-clear"], steps["rotated"])
+        self.assertLessEqual(steps["transverse"], steps["determinant"])
+        return steps
+
+    def test_directional_proof_cache(self):
+        # This sphere revisits spans in both identical and distinct UV boxes.
+        # Exercise exhaustion and the first box past the continuation threshold.
+        component = "sphere_001.s"
+        size = 32
+        for budget in (None, 1, 257):
+            with self.subTest(budget=budget):
+                base, control, before = self.render_shots(
+                    component, size, "selective-topology", "cells", budget)
+                actual, cached, after = self.render_shots(
+                    component, size, "selective-proof", "directional", budget)
+                self.assertNotIn("BREP directional order=", before)
+                self.assertEqual(control, cached)
+                self.assert_same_shots(base, actual)
+                old = self.counts_by_stage(before)
+                new = self.counts_by_stage(after)
+                steps = self.check_directional_profile(after, new)
+                self.assertEqual(old["proof-hit"], 0)
+                self.assertEqual(old["refine"], new["refine"] + new["proof-hit"])
+                self.assertEqual(old["hull-bound"], new["hull-bound"] + new["proof-boxes"])
+                # A reused subtree can contain tight terminal restrictions.
+                self.assertLessEqual(new["tighten"], old["tighten"])
+                self.assertLessEqual(old["tighten"] - new["tighten"], new["proof-boxes"])
+                for name in ("cell", "binding", "probe-trigger", "route-trigger",
+                             "requested", "published"):
+                    self.assertEqual(old[name], new[name], name)
+                if budget is None:
+                    self.assertGreater(steps["eligible"], 0)
+                    self.assertGreater(new["proof-boxes"], 0)
+                    self.assertGreater(new["proof-budget"], 0)
+                    self.assertLess(new["restrict-pair"], old["restrict-pair"])
 
     def test_deferred_topology(self):
         for evict in (False, True):
