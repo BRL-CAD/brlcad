@@ -9,6 +9,30 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER FIRST EVENT ATTRIBUTION
+
+Prioritize TSD01980.s face 77 over interval tightening. Start
+with render64-30-35 (prepared false join), render64-30-37
+(fallback false join) and render64-27-24 (lost short chord).
+Reproduce from bench/brep_m1917_events.csv and the production
+view in brep_current_state.txt. Keep the original captured call
+distinct from offset, reversed and diagnostic replays.
+
+* Compare original face membership, converted face loops and
+  lifted trims at the 40 source crossings with the production
+  UV mapping and trim tree. Establish whether the converted
+  topology represents the same material before changing the
+  raytracer. Verify seam handling and loop orientation. A
+  certified support root cannot override a trim decision.
+* Include successful prepared transactions in independent
+  checks. Account for discarded roots as well as emitted events.
+  Recheck all 1826 rays, including empty intervals, and preserve
+  all seven source chords at most 0.032 mm in this view.
+* Then test bounded contraction of regular root enclosures for
+  ambiguous gaps, overlaps and apparent order inversions. Sort
+  the resulting bounds and reapply the existing certification
+  checks. Preserve fallback wherever separation remains unproved.
+
 2026-12-28 AFTER PRODUCTION CAPTURE AND REPLAY
 
 Use the existing production archive as the source of replay shots.

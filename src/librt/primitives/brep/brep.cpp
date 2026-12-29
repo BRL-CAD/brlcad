@@ -53,6 +53,7 @@
 #include <set>
 #include <utility>
 #include <condition_variable>
+#include <type_traits>
 
 #include "assert.h"
 
@@ -16467,6 +16468,8 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 	     * before fold/event construction and preserve the fast transaction;
 	     * this is a semantic rejection, not a statistical work cap. */
 	    if (trace->prepared_require_surface_box_free) {
+		trace->event_stop = {"selective-retained-box", -1, -1, -1, 0,
+		    span.face_index, span.span_index};
 		trace->surface_isolated_boxes++;
 		trace->prepared_selective_class_rejections++;
 		return;
@@ -21156,6 +21159,7 @@ brep_trace_isolated_roots(struct rt_brep_shot_trace *trace,
 	    root.face_index = box.face_index;
 	    root.span_index = box.span_index;
 	    root.trim_distance = trim_distance;
+	    root.trim_index = trim_node ? trim_node->trimIndex() : -1;
 	    root.adjacent_face_index = trim_node ?
 		trim_node->m_adj_face_index : -99;
 	    root.trim_status = trim_status;
@@ -23624,6 +23628,57 @@ brep_fold_root_matches_local(const struct rt_brep_trace_fold_root &fold,
 }
 
 
+// Preserve the first failure in certification order. A box rejected
+// before event construction has no event index. State checks, in
+// contrast, run on the sorted stream. Never guess a missing owner.
+static int
+brep_stop_event_class(rt_brep_shot_trace *trace, const char *reason)
+{
+    if (trace && !trace->event_stop.reason)
+	trace->event_stop = {reason, -1, -1, -1, 0, -1, -1};
+    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+}
+
+
+static int
+brep_stop_box(rt_brep_shot_trace *trace, const char *reason, size_t index)
+{
+    const auto &box = trace->surface_boxes[index];
+    if (!trace->event_stop.reason)
+	trace->event_stop = {reason, (int)index, -1, -1, 0, box.face_index, box.span_index};
+    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+}
+
+
+template <typename Root>
+static int
+brep_stop_root(rt_brep_shot_trace *trace, const char *reason, const Root &root,
+    size_t index, int box = -1)
+{
+    if (!trace->event_stop.reason) {
+	constexpr int kind = std::is_same_v<Root, rt_brep_trace_local_root> ?
+	    RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT : RT_BREP_TRACE_EVENT_SOURCE_FOLD_ROOT;
+	trace->event_stop = {reason, box, (int)index, -1, kind, root.face_index, root.span_index};
+    }
+    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+}
+
+
+static int
+brep_stop_event(rt_brep_shot_trace *trace, const char *reason, size_t index)
+{
+    if (!trace->event_stop.reason) {
+	const auto &event = trace->physical_events[index];
+	const bool single = event.source_box_count == 1 &&
+	    event.source_kind != RT_BREP_TRACE_EVENT_SOURCE_SINGULAR_POLE;
+	trace->event_stop = {reason, single ? (int)event.source_box : -1,
+	    (int)event.source_root, (int)index, event.source_kind,
+	    event.face_index, event.span_index};
+    }
+    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+}
+
+
 static void
 brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
     const ON_Ray &ray, const struct bn_tol *tol, bool complete)
@@ -23643,6 +23698,7 @@ brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
 
     brep_interval minimum_t;
     if (complete && !brep_fold_minimum_t_interval(ray, tol, minimum_t)) {
+	brep_stop_event_class(trace, "minimum-gap-unavailable");
 	trace->physical_event_state_failures++;
 	complete = false;
     }
@@ -23656,12 +23712,14 @@ brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
 	if (!std::isfinite(event.dist) || !std::isfinite(event.t_min) ||
 		!std::isfinite(event.t_max) || event.t_min > event.t_max ||
 		event.t_min > event.dist || event.dist > event.t_max) {
+	    brep_stop_event(trace, "invalid-event-interval", event_index);
 	    trace->physical_event_state_failures++;
 	    complete = false;
 	    break;
 	}
 	if (event_index && state == 0 &&
 		trace->physical_events[event_index - 1].t_max >= event.t_min) {
+	    brep_stop_event(trace, "overlapping-intervals", event_index);
 	    trace->physical_event_state_failures++;
 	    complete = false;
 	    break;
@@ -23672,6 +23730,7 @@ brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
 	    continue;
 	}
 	if (event.direction != brep_hit::LEAVING || state != 1) {
+	    brep_stop_event(trace, state ? "expected-exit" : "expected-entry", event_index);
 	    trace->physical_event_state_failures++;
 	    complete = false;
 	    break;
@@ -23688,6 +23747,8 @@ brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
 	    trace->physical_event_subminimum_contacts++;
 	} else {
 	    trace->physical_event_tolerance_ambiguous++;
+	    brep_stop_event(trace, gap_class == RT_BREP_FOLD_GAP_AMBIGUOUS ?
+		"ambiguous-material-gap" : "invalid-material-gap", event_index);
 	    trace->physical_event_state_failures++;
 	    complete = false;
 	    break;
@@ -23695,6 +23756,7 @@ brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
 	state = 0;
     }
     if (complete && state != 0) {
+	brep_stop_event(trace, "missing-exit", entering_index);
 	trace->physical_event_state_failures++;
 	complete = false;
     }
@@ -23706,15 +23768,23 @@ brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
 static bool
 brep_trace_regular_near_trim_cell_certified(
     const struct brep_specific *bs,
-    const struct rt_brep_trace_local_root &root)
+    const struct rt_brep_trace_local_root &root, const char **failure = nullptr)
 {
+    const auto reject = [&](const char *reason) {
+	if (failure)
+	    *failure = reason;
+	return false;
+    };
+    if (root.hit_class == brep_hit::NEAR_MISS)
+	return reject("near-miss-outside-trim");
+    if (root.trim_status != 0 || root.hit_class != brep_hit::NEAR_HIT)
+	return reject("ineligible-trim-class");
     if (!bs || !bs->brep || root.face_index < 0 ||
 	root.face_index >= bs->brep->m_F.Count() || root.span_index < 0 ||
 	(size_t)root.span_index >= bs->surface_spans.size() ||
-	root.trim_status != 0 || root.hit_class != brep_hit::NEAR_HIT ||
 	(size_t)root.face_index >= bs->ctrees.size() ||
 	!bs->ctrees[root.face_index])
-	return false;
+	return reject("missing-trim-data");
     const brep_face_record *record = brep_face_surface_record(bs,
 	root.face_index);
     const brep_surface_span &span = bs->surface_spans[root.span_index];
@@ -23725,15 +23795,15 @@ brep_trace_regular_near_trim_cell_certified(
 	(record->nurb_form_status != 1 &&
 	 (record->nurb_form_status != 2 ||
 	  (!surface->IsClosed(0) && !surface->IsClosed(1)))))
-	return false;
+	return reject("unsupported-trim-chart");
     if (root.adjacent_face_index != root.face_index &&
 	record->nurb_form_status != 1)
-	return false;
+	return reject("mapped-nonself-trim");
     const double nurbs_uv[2] = {root.uv[0], root.uv[1]};
     ON_2dPoint surface_uv;
     if (!brep_surface_parameter_from_nurbs(bs, root.face_index, nurbs_uv,
 	surface_uv))
-	return false;
+	return reject("trim-map-failed");
     ON_Interval cell[2];
     for (int direction = 0; direction < 2; ++direction) {
 	const ON_Interval domain = surface->Domain(direction);
@@ -23743,24 +23813,27 @@ brep_trace_regular_near_trim_cell_certified(
 	    scale;
 	if (!domain.IsIncreasing() || !std::isfinite(surface_uv[direction]) ||
 	    !(padding > 0.0))
-	    return false;
+	    return reject("invalid-trim-domain");
 	/* An identity NURBS form needs a two-sided cell.  A chart endpoint is
 	 * a topological boundary event, not a regular near-trim crossing. */
 	if (record->nurb_form_status == 1 &&
 	    (surface_uv[direction] <= domain.Min() + padding ||
 	     surface_uv[direction] >= domain.Max() - padding))
-	    return false;
+	    return reject("trim-chart-boundary");
 	const double minimum = std::max(domain.Min(), std::nextafter(
 	    surface_uv[direction] - padding, -INFINITY));
 	const double maximum = std::min(domain.Max(), std::nextafter(
 	    surface_uv[direction] + padding, INFINITY));
 	if (!(minimum < maximum))
-	    return false;
+	    return reject("empty-trim-cell");
 	cell[direction] = ON_Interval(minimum, maximum);
     }
     bool trimmed = true;
-    return bs->ctrees[root.face_index]->classifyCell(cell[0], cell[1], 0.0,
-	trimmed) && !trimmed;
+    if (!bs->ctrees[root.face_index]->classifyCell(cell[0], cell[1], 0.0, trimmed))
+	return reject("indeterminate-trim-cell");
+    if (trimmed)
+	return reject("outside-trim-cell");
+    return true;
 }
 
 
@@ -24584,6 +24657,9 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 	if (box.disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR ||
 		!box.determinant_sign || box.face_index < 0 ||
 		box.face_index >= bs->brep->m_F.Count()) {
+	    const char *reason = box.disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR ?
+		"nonregular-box" : !box.determinant_sign ? "unsigned-box" : "invalid-face";
+	    brep_stop_box(trace, reason, box_index);
 	    trace->physical_event_unresolved++;
 	    complete = false;
 	    continue;
@@ -24600,6 +24676,11 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 	    matches++;
 	}
 	if (matches != 1 || root_owned[matching_root]) {
+	    if (matches == 1)
+		brep_stop_root(trace, "reused-regular-root", trace->local_roots[matching_root],
+		    matching_root, (int)box_index);
+	    else
+		brep_stop_box(trace, matches ? "multiple-regular-roots" : "no-regular-root", box_index);
 	    trace->physical_event_unresolved++;
 	    complete = false;
 	    continue;
@@ -24614,6 +24695,7 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 	    brep_hit::LEAVING;
 	trace->physical_event_direction_checks++;
 	if (!std::isfinite(root.normal_dot) || root.direction != direction) {
+	    brep_stop_root(trace, "orientation-mismatch", root, matching_root, (int)box_index);
 	    trace->physical_event_direction_mismatches++;
 	    trace->physical_event_unresolved++;
 	    complete = false;
@@ -24625,10 +24707,12 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 	    trace->physical_event_clean_outside++;
 	    continue;
 	}
+	const char *failure = nullptr;
 	const bool near_trim = brep_trace_regular_near_trim_cell_certified(bs,
-	    root);
+	    root, &failure);
 	if ((root.hit_class != brep_hit::CLEAN_HIT && !near_trim) ||
 		root.trim_status == 1) {
+	    brep_stop_root(trace, failure, root, matching_root, (int)box_index);
 	    trace->physical_event_near_trim++;
 	    trace->physical_event_unresolved++;
 	    complete = false;
@@ -24637,6 +24721,7 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 
 	if (trace->stored_physical_events >=
 		RT_BREP_TRACE_MAX_PHYSICAL_EVENTS) {
+	    brep_stop_root(trace, "event-capacity", root, matching_root, (int)box_index);
 	    trace->physical_event_overflow++;
 	    complete = false;
 	    continue;
@@ -24674,6 +24759,7 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 	for (size_t root_index = 0;
 		root_index < trace->stored_local_roots; ++root_index) {
 	    if (!root_owned[root_index]) {
+		brep_stop_root(trace, "unowned-root", trace->local_roots[root_index], root_index);
 		trace->physical_event_unresolved++;
 		complete = false;
 	    }
@@ -24854,6 +24940,7 @@ brep_trace_mixed_periodic_regular_subset_init(
     subset.physical_event_regular = 0;
     subset.physical_event_clean_outside = 0;
     subset.physical_event_near_trim = 0;
+    subset.event_stop = {};
     subset.physical_event_unresolved = 0;
     subset.physical_event_direction_checks = 0;
     subset.physical_event_direction_mismatches = 0;
@@ -32821,6 +32908,11 @@ brep_trace_fold_physical_events(struct rt_brep_shot_trace *trace,
 	    matches++;
 	}
 	if (matches != 1 || root_owned[matching_root]) {
+	    if (matches == 1)
+		brep_stop_root(trace, "reused-fold-root", trace->surface_fold_roots_data[matching_root],
+		    matching_root, (int)box_index);
+	    else
+		brep_stop_box(trace, matches ? "multiple-fold-roots" : "no-fold-root", box_index);
 	    trace->physical_event_unresolved++;
 	    complete = false;
 	    continue;
@@ -32832,6 +32924,10 @@ brep_trace_fold_physical_events(struct rt_brep_shot_trace *trace,
 		root.face_index >= bs->brep->m_F.Count() ||
 		root.hit_class != brep_hit::CLEAN_HIT ||
 		root.trim_status == 1) {
+	    const char *reason = !root.determinant_sign ? "unsigned-fold" :
+		(root.face_index < 0 || root.face_index >= bs->brep->m_F.Count()) ?
+		"invalid-fold-face" : "fold-trim-class";
+	    brep_stop_root(trace, reason, root, matching_root, (int)box_index);
 	    trace->physical_event_unresolved++;
 	    complete = false;
 	    continue;
@@ -32843,6 +32939,7 @@ brep_trace_fold_physical_events(struct rt_brep_shot_trace *trace,
 	    brep_hit::LEAVING;
 	trace->physical_event_direction_checks++;
 	if (root.direction != direction) {
+	    brep_stop_root(trace, "orientation-mismatch", root, matching_root, (int)box_index);
 	    trace->physical_event_direction_mismatches++;
 	    trace->physical_event_unresolved++;
 	    complete = false;
@@ -32853,6 +32950,7 @@ brep_trace_fold_physical_events(struct rt_brep_shot_trace *trace,
 	box.determinant_sign = root.determinant_sign;
 	if (trace->stored_physical_events >=
 		RT_BREP_TRACE_MAX_PHYSICAL_EVENTS) {
+	    brep_stop_root(trace, "event-capacity", root, matching_root, (int)box_index);
 	    trace->physical_event_overflow++;
 	    complete = false;
 	    continue;
@@ -32886,6 +32984,8 @@ brep_trace_fold_physical_events(struct rt_brep_shot_trace *trace,
 	    complete && root_index < trace->stored_surface_fold_roots;
 	    ++root_index) {
 	if (!root_owned[root_index]) {
+	    brep_stop_root(trace, "unowned-fold-root", trace->surface_fold_roots_data[root_index],
+		root_index);
 	    trace->physical_event_unresolved++;
 	    complete = false;
 	}
@@ -33088,6 +33188,8 @@ brep_trace_mixed_fold_physical_events(struct rt_brep_shot_trace *trace,
 	brep_hit::ENTERING : brep_hit::LEAVING;
     trace->physical_event_direction_checks += 2;
     if (regular.direction != regular_direction) {
+	brep_stop_root(trace, "mixed-fold-orientation", regular, regular_local_index,
+	    (int)regular_box_index);
 	trace->physical_event_direction_mismatches++;
 	return;
     }
@@ -33561,6 +33663,15 @@ brep_trace_singular_physical_events(struct rt_brep_shot_trace *trace,
 	!trace->local_root_overflow && !trace->local_trim_failures &&
 	!trace->stored_physical_events;
 
+    if (!complete)
+	brep_stop_event_class(trace, trace->stored_surface_boxes ?
+	    "mixed-singular-coverage" : "singular-coverage");
+    const auto reject_span = [&](const char *reason, size_t index) {
+	const auto &source = trace->surface_singular_spans[index];
+	trace->event_stop = {reason, -1, (int)index, -1, RT_BREP_TRACE_EVENT_SOURCE_SINGULAR_POLE,
+	    source.face_index, source.span_index};
+	complete = false;
+    };
     bool owned[RT_BREP_TRACE_MAX_SINGULAR_SPANS] = {};
     struct rt_brep_trace_physical_event
 	candidate[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS] = {};
@@ -33570,14 +33681,14 @@ brep_trace_singular_physical_events(struct rt_brep_shot_trace *trace,
 	if (owned[first_index])
 	    continue;
 	if (candidate_count >= RT_BREP_TRACE_MAX_PHYSICAL_EVENTS) {
-	    complete = false;
+	    reject_span("singular-event-capacity", first_index);
 	    break;
 	}
 	trace->physical_event_singular_candidates++;
 	size_t group_count = 0;
 	if (!brep_trace_singular_event_group(trace, bs, first_index, true,
 		owned, candidate[candidate_count], group_count)) {
-	    complete = false;
+	    reject_span("singular-group", first_index);
 	    break;
 	}
 	candidate_count++;
@@ -33585,10 +33696,11 @@ brep_trace_singular_physical_events(struct rt_brep_shot_trace *trace,
     for (size_t i = 0; complete && i <
 	trace->stored_surface_singular_spans; ++i)
 	if (!owned[i])
-	    complete = false;
+	    reject_span("unowned-singular-span", i);
     if (!candidate_count || candidate_count % 2)
 	complete = false;
     if (!complete) {
+	brep_stop_event_class(trace, candidate_count ? "odd-singular-stream" : "empty-singular-stream");
 	trace->physical_event_singular_failures++;
 	return;
     }
@@ -43318,7 +43430,8 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 	    trace->physical_event_tolerance_ambiguous ||
 	    trace->stored_physical_events !=
 	    2 * trace->physical_event_material_segments)
-	return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	return brep_stop_event_class(trace, trace && trace->physical_event_subminimum_contacts ?
+	    "subminimum-contact" : "event-count");
 
     size_t fold_events = 0;
     size_t seam_existing_events = 0;
@@ -43338,28 +43451,28 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 		!std::isfinite(event.t_min) ||
 		!std::isfinite(event.t_max) ||
 		event.t_min > event.dist || event.dist > event.t_max)
-	    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	    return brep_stop_event(trace, "event-interval-or-direction", event_index);
 	if (event.certificate == RT_BREP_TRACE_EVENT_SINGULAR_POLE) {
 	    if (event.hit_class != brep_hit::CLEAN_HIT ||
 		    event.trim_status != 0 || event.edge_index != -1 ||
 		    event.vertex_index != -1 || !event.source_box_count ||
 		    event.source_kind !=
 			RT_BREP_TRACE_EVENT_SOURCE_SINGULAR_POLE)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "singular-certificate", event_index);
 	    singular_events++;
 	} else if (event.certificate == RT_BREP_TRACE_EVENT_REGULAR_INTERIOR ||
 		event.certificate == RT_BREP_TRACE_EVENT_BOUNDARY_FOLD) {
 	    if (event.hit_class != brep_hit::CLEAN_HIT ||
 		    event.trim_status == 1 || event.edge_index != -1 ||
 		    event.vertex_index != -1)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "interior-certificate", event_index);
 	} else if (event.certificate ==
 		RT_BREP_TRACE_EVENT_REGULAR_NEAR_TRIM) {
 	    if (event.hit_class != brep_hit::NEAR_HIT ||
 		    event.trim_status == 1 || event.edge_index != -1 ||
 		    event.vertex_index != -1 || !event.source_box_count ||
 		    event.source_kind != RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "near-trim-certificate", event_index);
 	} else if (event.certificate ==
 		RT_BREP_TRACE_EVENT_PERIODIC_SELF_SEAM) {
 	    if ((event.hit_class != brep_hit::CLEAN_HIT &&
@@ -43369,7 +43482,7 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 		    event.source_kind != RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT ||
 		    event.determinant_sign ||
 		    event.adjacent_face_index != event.face_index)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "periodic-certificate", event_index);
 	    periodic_self_seam_events++;
 	} else if (event.certificate ==
 		RT_BREP_TRACE_EVENT_REPARAMETERIZED_REGULAR) {
@@ -43379,7 +43492,7 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 		    event.source_kind != RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT ||
 		    !event.determinant_sign ||
 		    event.adjacent_face_index != event.face_index)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "mapped-regular-certificate", event_index);
 	    reparameterized_regular_events++;
 	} else if (event.certificate ==
 		RT_BREP_TRACE_EVENT_SEAM_EXISTING ||
@@ -43389,7 +43502,7 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 		    event.hit_class != brep_hit::NEAR_HIT) ||
 		    event.trim_status == 1 || event.edge_index < 0 ||
 		    event.vertex_index != -1 || !event.source_box_count)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "seam-existing-certificate", event_index);
 	    seam_existing_events++;
 	} else if (event.certificate ==
 		RT_BREP_TRACE_EVENT_SEAM_CONTINUATION ||
@@ -43398,7 +43511,7 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 	    if (event.hit_class != brep_hit::CRACK_HIT ||
 		    event.trim_status != 1 || event.edge_index < 0 ||
 		    event.vertex_index != -1 || event.source_box_count)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "seam-continuation-certificate", event_index);
 	    seam_continuation_events++;
 	} else if (event.certificate == RT_BREP_TRACE_EVENT_VERTEX_FAN) {
 	    if (event.hit_class != brep_hit::CRACK_HIT ||
@@ -43406,7 +43519,7 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 		    event.source_kind !=
 		    RT_BREP_TRACE_EVENT_SOURCE_VERTEX_FAN ||
 		    !event.source_box_count)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "vertex-certificate", event_index);
 	    vertex_events++;
 	} else if (event.certificate ==
 		RT_BREP_TRACE_EVENT_MANIFOLD_EDGE) {
@@ -43415,10 +43528,10 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 		    event.source_kind !=
 			RT_BREP_TRACE_EVENT_SOURCE_MANIFOLD_EDGE ||
 		    !event.source_box_count)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "edge-certificate", event_index);
 	    edge_events++;
 	} else {
-	    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	    return brep_stop_event(trace, "unknown-certificate", event_index);
 	}
 	brep_hit hit;
 	const struct rt_brep_trace_local_root *cached_root =
@@ -43475,14 +43588,14 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 	    !mixed_periodic_self_seam_fold_pair && !mixed_singular_fold_pair &&
 	    !mixed_singular_periodic_self_seam_fold_pair &&
 	    !mixed_fold_regular_stream)
-	    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	    return brep_stop_event_class(trace, "fold-stream");
 	if (full_fold_pair || mixed_fold_pair)
 	    trace->surface_fold_promoted_pairs++;
     }
     if (seam_existing_events || seam_continuation_events) {
 	if (seam_existing_events != 1 || seam_continuation_events != 1 ||
 		hits.size() != 2 || !brep_prepared_seam_pair_eligible(trace))
-	    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	    return brep_stop_event_class(trace, "seam-pair");
     }
     if (periodic_self_seam_events) {
         const bool pure_periodic = periodic_self_seam_events ==
@@ -43501,19 +43614,19 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
 	    !brep_prepared_mixed_periodic_self_seam_regular_events_eligible(
 		trace) && !mixed_singular_periodic && !mixed_periodic_fold_pair &&
 	    !mixed_singular_periodic_fold_pair)
-	    return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	    return brep_stop_event_class(trace, "periodic-stream");
     }
     if (reparameterized_regular_events &&
 	(reparameterized_regular_events != trace->stored_physical_events ||
 	 !brep_prepared_reparameterized_regular_events_eligible(trace)))
-	return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	return brep_stop_event_class(trace, "mapped-regular-stream");
     if (vertex_events && (vertex_events != trace->physical_event_vertex ||
 	    !brep_prepared_vertex_events_eligible(trace)))
-	return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	return brep_stop_event_class(trace, "vertex-stream");
     if ((edge_events || trace->physical_event_edge_contacts) &&
 	    (edge_events != trace->physical_event_edge ||
 	     !brep_prepared_edge_events_eligible(trace)))
-	return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	return brep_stop_event_class(trace, "edge-stream");
     if (singular_events) {
         const bool pure_singular = singular_events ==
             trace->stored_physical_events &&
@@ -43531,7 +43644,7 @@ brep_build_prepared_event_partition(struct rt_brep_shot_trace *trace,
         !brep_prepared_mixed_singular_regular_stream_events_eligible(trace, bs,
 	    ray, tol) && !mixed_singular_periodic && !mixed_singular_fold_pair &&
 	    !mixed_singular_periodic_fold_pair)
-            return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+            return brep_stop_event_class(trace, "singular-stream");
     }
     return RT_BREP_PREPARED_FALLBACK_NONE;
 }
@@ -43617,7 +43730,8 @@ brep_build_prepared_partition(struct rt_brep_shot_trace *trace,
 	    trace->physical_event_overflow ||
 	    trace->physical_event_state_failures ||
 	    trace->physical_event_tolerance_ambiguous)
-	return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+	return brep_stop_event_class(trace, trace->physical_event_overflow ?
+	    "event-capacity" : "incomplete-event-coverage");
 
     /* A status-2 NURBS form has an exact common locus, but its general
      * parameter map is currently certified only pointwise.  Regular,
@@ -43650,10 +43764,10 @@ brep_build_prepared_partition(struct rt_brep_shot_trace *trace,
 		     box.disposition != RT_BREP_TRACE_BOX_RESOLVED_BOUNDARY &&
 		     !certified_periodic_box &&
 		     !certified_reparameterized_regular_box))
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_box(trace, "mapped-box-class", box_index);
 	    if (record && record->nurb_form_status == 2 &&
 		    !box.determinant_sign && !certified_periodic_box)
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_box(trace, "mapped-box-unsigned", box_index);
 	}
 	for (size_t root_index = 0;
 		root_index < trace->stored_local_roots; ++root_index) {
@@ -43666,7 +43780,7 @@ brep_build_prepared_partition(struct rt_brep_shot_trace *trace,
 		     root.hit_class != brep_hit::CLEAN_MISS &&
 		     !brep_trace_regular_near_trim_cell_certified(bs, root) &&
 		     !certified_periodic_self_seam))
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_root(trace, "mapped-trim-class", root, root_index);
 	}
 	for (size_t event_index = 0;
 		event_index < trace->stored_physical_events; ++event_index) {
@@ -43691,10 +43805,10 @@ brep_build_prepared_partition(struct rt_brep_shot_trace *trace,
 			 RT_BREP_TRACE_EVENT_BOUNDARY_FOLD &&
 		     !certified_revolution_singular && !certified_periodic_event &&
 		     !certified_reparameterized_regular_event))
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "mapped-event-certificate", event_index);
 	    if (record && record->nurb_form_status == 2 &&
 		    (event.edge_index != -1 || event.vertex_index != -1))
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return brep_stop_event(trace, "mapped-event-topology", event_index);
 	}
     }
 
@@ -43888,7 +44002,8 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
 	    if (require_empty_partition && !deferred_hits.empty()) {
 		trace->prepared_selective_class_rejections++;
 		trace->prepared_production_eligible = 0;
-		trace->prepared_production_fallback = RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		trace->prepared_production_fallback = brep_stop_event_class(trace,
+		    "selective-nonempty-partition");
 		return trace->prepared_production_fallback;
 	    }
 	    hits = deferred_hits;
@@ -43955,6 +44070,8 @@ brep_try_prepared_partition(const struct brep_specific *bs,
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
 	tol, hits, require_empty_partition, true, brep_production_guide());
     if (capture) {
+	if (fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS)
+	    capture->stop.read(trace, *bs);
 	capture->boxes = trace.stored_surface_boxes;
 	capture->overflow = trace.surface_box_overflow;
 	capture->workspace = trace.surface_workspace_exhausted;

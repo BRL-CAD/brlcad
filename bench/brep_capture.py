@@ -28,7 +28,15 @@ import subprocess
 import time
 
 
-FORMAT = "BREP_CAPTURE_V1"
+FORMAT = "BREP_CAPTURE_V2"
+LEGACY_FORMAT = "BREP_CAPTURE_V1"
+EVENT_CLASS = 9  # RT_BREP_PREPARED_FALLBACK_EVENT_CLASS
+STOP_INDICES = ("box", "root", "event", "source_kind", "face", "span", "nurb_form",
+                "trim", "edge", "vertex", "adjacent_face", "certificate", "hit_class",
+                "trim_status", "direction", "previous_face", "previous_span", "previous_direction",
+                "next_face", "next_span", "next_direction")
+STOP_VALUES = ("u", "v", "t", "trim_distance", "t_min", "t_max",
+               "previous_t", "previous_t_min", "previous_t_max", "next_t", "next_t_min", "next_t_max")
 MAX_SAMPLES = 4096  # LIBRT_BREP_CAPTURE worker bound
 POLICIES = {
     "base": {},
@@ -72,6 +80,15 @@ def parse_ray(fields, group):
     ray = list(map(float, fields[10:16]))
     end = 16 + len(DECISIONS)
     decision = dict(zip(DECISIONS, map(int, fields[16:end]), strict=True))
+    stop = None
+    if group["reason"]:
+        mid = end + len(STOP_INDICES)
+        stop = dict(zip(STOP_INDICES, map(int, fields[end:mid]), strict=True))
+        end = mid + len(STOP_VALUES)
+        for key, value in zip(STOP_VALUES, fields[mid:end], strict=True):
+            stop[key] = None if value == "-" else float(value)
+            if stop[key] is not None and not math.isfinite(stop[key]):
+                raise ValueError("nonfinite event evidence")
     endpoints = list(map(float, fields[end:]))
     name, *matrix = instance.split(",")
     transform = list(map(float, matrix))
@@ -82,7 +99,7 @@ def parse_ray(fields, group):
     return dict(worker=worker, serial=serial, priority=rank, ns=ns, x=x, y=y, level=level,
                 tolerance=float(tolerance), depth=int(depth), instance=instance,
                 primitive=bytes.fromhex(name).decode("utf-8"), transform=transform,
-                ray=ray, endpoints=endpoints, **decision)
+                ray=ray, endpoints=endpoints, event_stop=stop, **decision)
 
 
 def check_sample(groups, records, limit):
@@ -109,12 +126,15 @@ def parse(log, limit):
         if finished:
             raise ValueError("unexpected records after capture end")
         if tag == "group" and not remaining:
-            path, fallback, detail, hit, count, ns, kept = fields
+            path, fallback, detail, hit, reason, count, ns, kept = fields
+            if (int(fallback) == EVENT_CLASS) != (reason != "-"):
+                raise ValueError("event reason inconsistent with fallback")
             remaining = int(kept)
             if remaining != min(limit, int(count)) or remaining <= 0:
                 raise ValueError("incorrect group size")
             groups.append(dict(published=path, fallback=int(fallback), detail=int(detail),
                                hit=bool(int(hit)), count=int(count), ns=int(ns),
+                               reason=None if reason == "-" else reason,
                                kept=remaining, omitted=int(count) - remaining))
         elif tag == "ray" and remaining:
             records.append(dict(group=len(groups) - 1, **parse_ray(fields, groups[-1])))
@@ -182,7 +202,8 @@ def render(args):
 
 def replay(args):
     archive = json.loads(args.capture.read_text(encoding="utf-8"))
-    if archive["format"] != FORMAT or digest(args.database) != archive["model_sha256"]:
+    legacy = archive["format"] == LEGACY_FORMAT
+    if (not legacy and archive["format"] != FORMAT) or digest(args.database) != archive["model_sha256"]:
         raise ValueError("capture version or database mismatch")
     shots = archive["shots"]
     check_sample(archive["groups"], shots, archive["limit"])
@@ -203,6 +224,7 @@ def replay(args):
             or any(r["worker"] or r["serial"] != i for i, r in enumerate(records))):
         raise ValueError("missing or extra replay observations")
     mismatches = 0
+    evidence = []
     for expected, actual in zip(shots, records):
         before = archive["groups"][expected["group"]]
         after = groups[actual["group"]]
@@ -211,11 +233,24 @@ def replay(args):
         changes.extend(key for key in ("x", "y", "level", "instance", "depth", "tolerance",
                                        "ray", *DECISIONS, "endpoints")
                        if expected[key] != actual[key])
+        if not legacy:
+            if before["reason"] != after["reason"]:
+                changes.append("reason")
+            if expected["event_stop"] != actual["event_stop"]:
+                changes.append("event_stop")
+        if actual["event_stop"]:
+            evidence.append(dict(worker=expected["worker"], serial=expected["serial"],
+                                 reason=after["reason"], **actual["event_stop"]))
         if changes:
             mismatches += 1
             print(f"worker {expected['worker']} shot {expected['serial']} differs in {changes}")
     if mismatches:
         raise ValueError(f"{mismatches} of {len(shots)} production replays differ")
+    if args.evidence:
+        # Retain the original archive keys even when the replay uses one worker.
+        report = dict(capture_sha256=digest(args.capture), event_stops=evidence)
+        with args.evidence.open("x", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2)
     print(f"{archive['object']} {archive['policy']} matched {len(shots)} shots in {elapsed:.3f}s")
 
 
@@ -241,6 +276,7 @@ def main():
     check.add_argument("executable", type=executable)
     check.add_argument("database", type=Path)
     check.add_argument("capture", type=Path)
+    check.add_argument("--evidence", type=Path, help="save event stops after a matching V1 or V2 replay")
     args = parser.parse_args()
     try:
         args.action(args)

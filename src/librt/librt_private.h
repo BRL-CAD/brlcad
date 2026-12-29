@@ -1124,6 +1124,7 @@ struct rt_brep_trace_local_root {
     int face_index;
     int span_index;
     int adjacent_face_index;
+    int trim_index;
     int trim_status;
     int hit_class;
     int direction;
@@ -1180,6 +1181,19 @@ struct rt_brep_trace_local_cluster {
     int face_index;
     int classification;
 };
+
+/* First failed obligation on the authoritative event path. A null
+ * reason means no stop. Strings are literals, never scene pointers. */
+struct rt_brep_event_stop {
+    const char *reason;
+    int box_index;
+    int root_index;
+    int event_index;
+    int source_kind;
+    int face_index;
+    int span_index;
+};
+
 
 struct rt_brep_shot_trace {
     struct rt_brep_isolation_guide *isolation_guide;
@@ -1523,6 +1537,7 @@ struct rt_brep_shot_trace {
     size_t physical_event_edge_owned_roots;
     size_t physical_event_clean_outside;
     size_t physical_event_near_trim;
+    struct rt_brep_event_stop event_stop;
     size_t physical_event_unresolved;
     size_t physical_event_direction_checks;
     size_t physical_event_direction_mismatches;

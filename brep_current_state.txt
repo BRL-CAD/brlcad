@@ -11,6 +11,133 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 FIRST UNRESOLVED EVENT
+
+BREP_CAPTURE_V2 extends the production capture below. The final
+prepared attempt records its first failed event-class check.
+Group by reason as well as publication, fallback, detail and hit.
+Only fallback 9 has a reason and an event_stop. Earlier failures
+such as corrector and uniqueness still use the existing detail.
+Do not attribute a failed speculative attempt to a later success.
+
+"First" follows certification order. A regular box or root may
+stop certification before there is an event. The stream checks
+use increasing t_min, not point estimates. missing-exit points
+to the unmatched entry. Stream-wide checks can lack an owner.
+Indices are local to this shot and pass. Negative indices and
+null coordinates indicate unavailable evidence. source_kind
+uses RT_BREP_TRACE_EVENT_SOURCE_* in librt_private.h, or zero
+for no root. Direction 0 enters and 1 leaves. UV and ray parameters
+come from the solver. A nearby trim, edge or adjacent face is a
+classification witness, not proof that the hit lies on that edge.
+An event includes its immediate neighbors when available.
+
+Exact V2 replay compares the group reason and all stop fields.
+V1 archives compare the original fields only. To collect new
+evidence on old samples without changing the archive use
+
+    python bench/brep_capture.py replay rt_brep_ray M1917.g \
+        bearing/capture.json --evidence stops.json
+
+The new file identifies the input by SHA-256 and links each stop
+to the original worker and serial. It covers retained rays only.
+In two existing V1 archives all 110 fixture and 131 TSD03032.s
+shots replayed, with 22 and 33 event stops respectively.
+
+Repeated the seven-component M1917 render below at K=2048.
+No omissions. All 25098 calls replayed exactly. All 14 images
+matched disabled controls and their earlier V1 images. Counts
+by original outcome were unchanged. Paired the two policies by
+component, pixel, level and identical ray. All 12549 pairs agreed
+on interval counts and endpoints within 5e-6 mm. All 980 shared
+event stops had the same reason. Refinement reached 53 more.
+Every event stop in this run identified a local root.
+
+    first failed check          base    refine
+    ambiguous-material-gap       522       545
+    expected-entry               264       287
+    overlapping-intervals         60        60
+    unsupported-trim-chart        52        52
+    near-miss-outside-trim        37        39
+    mapped-nonself-trim           21        26
+    expected-exit                 15        15
+    missing-exit                   6         6
+    indeterminate-trim-cell        3         3
+    total                        980      1033
+
+The first two rows account for 80 percent of summed primitive
+time among event-class rejections in each run. Timing includes
+the fallback solver. Trials overlapped, so use this for ranking
+only. The material-gap bounds straddled tolerance (0.0005 mm)
+even though the point estimates differed by more than 0.032 mm
+in 520/522 and 543/545 cases. For 251/264 and 274/287 expected
+entries, neighboring point estimates were out of order. At
+TSD01980.s pixel (27,31) the exit at 12.12228 sorted before the
+entry at 8.53343. The published chord agrees with the source.
+A stop describes why certification ended. It cannot on its own
+establish whether fallback returned the correct partition.
+
+Source check and regression corpus
+
+Used bench/brep_fcstd_check.py with the M1917.FCStd source
+solids, including validity, self-intersection and forward/reverse
+material checks. Compared complete partitions at 5e-6 mm. On six
+components all 57 selected rays agreed under both policies. The
+selection included short published chords (at most 64 times model
+tolerance), examples by reason, empty and nonempty controls.
+This is a sample, not an exhaustive check of those components.
+
+Checked every TSD01980.s primitive call in the view. Of 1826
+paired rays, 1788 agreed. Both policies lost a whole chord on
+36 rays and joined two chords across empty space on two more.
+Six of the 36 returned no hit. Four lost chords were at most
+0.032 mm long, the shortest 0.00728779 mm at (27,24). The three
+rays with short *published* chords matched. Counting short output
+alone would miss all four losses.
+
+Of the 38 discrepancies, 37 published fast fallback after
+expected-entry (14), ambiguous-material-gap (10), missing-exit
+(6), near-miss-outside-trim (5), overlapping-intervals (1) or
+expected-exit (1). All six missing-exit cases lost the chord
+starting at the recorded entry, three each on faces 22 and 29.
+One fast result at (30,37) bridged a 7.86177 mm gap. More
+importantly, (30,35) published a PREPARED hit under both policies
+with no event failure. Eight boxes and eight roots yielded just
+two events. It joined [1.43066171,1.63635699] and
+[11.49959880,11.76061914] across a 9.86324 mm gap.
+
+bench/brep_m1917_events.csv retains all 38 discrepancies, the
+three short output controls and the ordering control (27,31).
+Coordinates in ray names are renderer pixels, zero-based.
+Recheck with the model directory and executables on hand
+
+    python bench/brep_fcstd_check.py M1917.FCStd bench/brep_m1917_events.csv
+    python bench/brep_replay.py rt_brep_ray M1917.g bench/brep_m1917_events.csv \
+        --depth 2 --model-tolerance 0.0005 --compare-solvers
+    python bench/brep_replay.py rt_brep_ray M1917.g bench/brep_m1917_events.csv \
+        --depth 2 --model-tolerance 0.0005 --moving-planes roots.csv
+
+All 42 source references passed independently. Fast, default
+and selective each matched the four controls and disagreed on
+partition count on all 38 others in both directions. On all
+38 the moving-plane diagnostic found certified support roots
+at the missing source crossings. Each lost chord had one root
+marked trimmed on face 77. Each false join had two. All 40 per
+direction were on spans 83 (8), 84 (12) and 85 (20), within
+9e-12 mm of the source endpoint. This isolates the common
+disagreement to trim membership or converted geometry. Support
+certification alone cannot decide whether to accept those roots.
+No tracing or publication rule was changed.
+
+Additional selective controls at the same view and sample limit
+matched disabled images and replayed exactly. TSD01980.s used
+fast output on all 1826 calls and disagreed with the same 38
+source partitions. TSD01695.s used fast output on 1469 of 1471
+calls. At (32,19) and (32,45) it published prepared results
+with optional_complete set. Both agreed with the independent
+source within 6e-11 mm. The nonzero regular stream stage on
+these successes did not generate a spurious event stop.
+
 2026-12-28 PRODUCTION CAPTURE AND REPLAY
 
 Start with the renderer and test executable from the same build.

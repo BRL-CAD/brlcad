@@ -36,6 +36,7 @@
 #include <locale>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -58,6 +59,116 @@ brep_capture_instance(const soltab *solid)
 }
 
 
+// Resolve indices while the final prepared pass is still alive.
+// Optional coordinates distinguish a stream-wide stop from a point.
+struct brep_capture_stop {
+    rt_brep_event_stop source = {};
+    int form = -1;
+    int trim = -1;
+    int edge = -1;
+    int vertex = -1;
+    int adjacent = -1;
+    int certificate = -1;
+    int hit_class = -1;
+    int trim_status = -1;
+    int direction = -1;
+    std::optional<double> u, v, t, trim_distance, t_min, t_max;
+    // The state machine sorts on lower bounds, which can put an exit
+    // before its entry. Preserve both neighbors in that actual order.
+    struct neighbor {
+	int face = -1;
+	int span = -1;
+	int direction = -1;
+	std::optional<double> t, t_min, t_max;
+    } previous, next;
+
+    template <typename Point>
+    void point(const Point &p)
+    {
+	u = p.uv[0];
+	v = p.uv[1];
+	t = p.dist;
+	t_min = p.t_min;
+	t_max = p.t_max;
+	direction = p.direction;
+    }
+
+    template <typename Root>
+    void root(const Root &r)
+    {
+	point(r);
+	adjacent = r.adjacent_face_index;
+	hit_class = r.hit_class;
+	trim_status = r.trim_status;
+	trim_distance = r.trim_distance;
+    }
+
+    void read(const rt_brep_shot_trace &trace, const brep_specific &bs)
+    {
+	source = trace.event_stop;
+	if ((size_t)source.face_index < bs.face_records.size())
+	    form = bs.face_records[source.face_index].nurb_form_status;
+	if ((size_t)source.box_index < trace.stored_surface_boxes) {
+	    const auto &box = trace.surface_boxes[source.box_index];
+	    t_min = box.t_min;
+	    t_max = box.t_max;
+	}
+	const size_t index = (size_t)source.root_index;
+	if (source.source_kind == RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT &&
+		index < trace.stored_local_roots) {
+	    const auto &r = trace.local_roots[index];
+	    root(r);
+	    trim = r.trim_index;
+	    if (trim >= 0 && trim < bs.brep->m_T.Count())
+		edge = bs.brep->m_T[trim].m_ei;
+	} else if (source.source_kind == RT_BREP_TRACE_EVENT_SOURCE_FOLD_ROOT &&
+		index < trace.stored_surface_fold_roots) {
+	    root(trace.surface_fold_roots_data[index]);
+	} else if (source.source_kind == RT_BREP_TRACE_EVENT_SOURCE_SINGULAR_POLE &&
+		index < trace.stored_surface_singular_spans) {
+	    point(trace.surface_singular_spans[index]);
+	}
+	if ((size_t)source.event_index < trace.stored_physical_events) {
+	    const auto &e = trace.physical_events[source.event_index];
+	    point(e);
+	    certificate = e.certificate;
+	    hit_class = e.hit_class;
+	    trim_status = e.trim_status;
+	    adjacent = e.adjacent_face_index;
+	    if (e.edge_index >= 0)
+		edge = e.edge_index;
+	    vertex = e.vertex_index;
+	    const auto neighbor_at = [&](int i) {
+		const auto &p = trace.physical_events[i];
+		return neighbor{p.face_index, p.span_index, p.direction, p.dist, p.t_min, p.t_max};
+	    };
+	    if (source.event_index > 0)
+		previous = neighbor_at(source.event_index - 1);
+	    if ((size_t)(source.event_index + 1) < trace.stored_physical_events)
+		next = neighbor_at(source.event_index + 1);
+	}
+    }
+
+    void write(std::ostream &out) const
+    {
+	out << ' ' << source.box_index << ' ' << source.root_index << ' ' << source.event_index
+	    << ' ' << source.source_kind << ' ' << source.face_index << ' ' << source.span_index
+	    << ' ' << form << ' ' << trim << ' ' << edge << ' ' << vertex << ' ' << adjacent
+	    << ' ' << certificate << ' ' << hit_class << ' ' << trim_status << ' ' << direction;
+	for (const auto *p : {&previous, &next})
+	    out << ' ' << p->face << ' ' << p->span << ' ' << p->direction;
+	for (const auto &value : {u, v, t, trim_distance, t_min, t_max,
+		previous.t, previous.t_min, previous.t_max, next.t, next.t_min, next.t_max}) {
+	    out << ' ';
+	    if (value && std::isfinite(*value))
+		out << *value;
+	    else
+		out << '-';
+	}
+    }
+};
+
+
 // Never pass a test trace or route-test request to a production shot.
 // Either would change which work is performed.
 struct brep_capture_decision {
@@ -65,6 +176,7 @@ struct brep_capture_decision {
     int fallback = -1; // No general prepared attempt
     int detail = RT_BREP_PREPARED_UNCERTIFIED_NONE;
     int stream_stage = 0;
+    brep_capture_stop stop;
     size_t boxes = 0;
     size_t overflow = 0;
     size_t workspace = 0;
@@ -85,7 +197,7 @@ struct brep_capture_decision {
 
 
 class brep_capture {
-    using group = std::tuple<std::string, int, int, bool>;
+    using group = std::tuple<std::string, int, int, bool, std::string>;
     struct population {
 	uint64_t count = 0;
 	uint64_t nanoseconds = 0;
@@ -147,7 +259,8 @@ public:
     {
 	static thread_local worker &w = register_worker();
 	const uint64_t id = w.serial++;
-	auto &g = w.groups[{d.published, d.fallback, d.detail, result > 0}];
+	const auto *reason = d.stop.source.reason;
+	auto &g = w.groups[{d.published, d.fallback, d.detail, result > 0, reason ? reason : "-"}];
 	++g.count;
 	g.nanoseconds += elapsed;
 
@@ -173,6 +286,8 @@ public:
 	out << ' ' << d.routed << ' ' << d.risks << ' ' << d.refined << ' ' << d.complete
 	    << ' ' << d.boxes << ' ' << d.overflow << ' ' << d.workspace << ' ' << d.roots
 	    << ' ' << d.events << ' ' << d.stream_stage << ' ' << result;
+	if (reason)
+	    d.stop.write(out);
 	// Native shots append, shared instances prepend their transformed
 	// list. Read only newly emitted segments without relinking anything.
 	const bool prepend = head->forw != first;
@@ -202,16 +317,16 @@ public:
 	    }
 	}
 	for (const auto &entry : totals) {
-	    const auto &[path, reason, detail, hit] = entry.first;
+	    const auto &[path, reason, detail, hit, stop] = entry.first;
 	    const auto &g = entry.second;
-	    bu_log("BREP_CAPTURE_V1 group %s %d %d %d %llu %llu %zu\n",
-		path.c_str(), reason, detail, (int)hit, (unsigned long long)g.count,
+	    bu_log("BREP_CAPTURE_V2 group %s %d %d %d %s %llu %llu %zu\n",
+		path.c_str(), reason, detail, (int)hit, stop.c_str(), (unsigned long long)g.count,
 		(unsigned long long)g.nanoseconds, g.samples.size());
 	    for (const auto &sample : g.samples)
-		bu_log("BREP_CAPTURE_V1 ray %llu %s\n", (unsigned long long)sample.first.first,
+		bu_log("BREP_CAPTURE_V2 ray %llu %s\n", (unsigned long long)sample.first.first,
 		    sample.second.c_str());
 	}
-	bu_log("BREP_CAPTURE_V1 end %zu\n", totals.size());
+	bu_log("BREP_CAPTURE_V2 end %zu\n", totals.size());
     }
 };
 

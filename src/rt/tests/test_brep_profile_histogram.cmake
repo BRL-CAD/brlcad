@@ -47,7 +47,7 @@ endif()
 # decisions, including misses. Only the retained sample is capped.
 function(require_capture path reason expected)
   string(REGEX MATCHALL
-    "BREP_CAPTURE_V1 group ${path} ${reason} [0-9]+ [01] [0-9]+ [0-9]+ [0-9]+"
+    "BREP_CAPTURE_V2 group ${path} ${reason} [0-9]+ [01] - [0-9]+ [0-9]+ [0-9]+"
     groups "${profile_log}")
   set(total 0)
   foreach(group IN LISTS groups)
