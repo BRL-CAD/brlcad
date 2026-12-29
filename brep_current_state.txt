@@ -11,6 +11,63 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 ONE-SIDED INTERVAL BEZIER SPLITS
+
+Restriction now keeps the left control points of the upper split
+and the right control points of the lower split in place. A reverse
+pass leaves the completed prefix untouched. A forward pass leaves
+the completed suffix untouched and can also collect the left side
+for callers needing both. Each cut still uses order * (order - 1) / 2
+interpolations with the same operands, midpoint test and interval
+rounding. The savings come from eliminating temporary copies and
+writes of unused controls. No change to solver policy.
+
+Extended the asymmetric 3 by 4 fixture to exercise both combinations
+of a single non-midpoint cut per axis. Compared directly with the
+prepared-parameter build. All 3364 determinant and 1740 ordinary
+valid restriction cases matched bit for bit, including the ordinary
+error bounds. Both builds rejected the same 528 invalid cases.
+Also compared the reparameterization path using the two-sided
+interface, including cuts outside the original domain. All 3375
+valid cases matched controls and bounds bit for bit and both
+builds rejected the same 675 invalid cases.
+
+Repeated the alternating thread-cycle test below, 18 pairs per
+case. Median cycle reductions over the nine order pairs from 2
+through 4 were 9.6% for midpoint, 6.3% for one axis, 9.6% for two
+axes and 10.1% for the interior box. At 16 by 16 the results ranged
+from 3.1% faster to 2.5% slower.
+
+The same six M1917 components at 64 and 96 square with two workers
+and refine-contract-early matched all 12 control images, 32382 calls,
+48 chords at or below 0.032 mm and 840 work counter rows. This
+checks equivalence to the previous results, including fallbacks.
+
+Temporary single-worker replay alternated the two implementations
+on each captured ray. Each ran once first and once second, with the
+starting order reversed on successive rays. Elapsed seconds inside
+the prepared operation, summed over both passes
+
+    view        previous   one-sided    reduction
+    64-square      6.019       5.852       2.77%
+    96-square      9.818       9.445       3.80%
+    combined      15.837      15.297       3.41%
+
+All six components improved in both views. Fallback counts were
+identical in every pair. Removed the temporary comparison code.
+
+Capture and profiling off, two workers, six 96-square renders
+per build per trial, alternating build order. Summed SHOT seconds
+
+    trial      CPU before   after     elapsed before   after
+    1               6.750   6.016              3.534   3.144
+    2               4.875   4.500              2.560   2.434
+
+All 24 timed images matched. The baseline varied more between
+trials than the observed improvement within either trial. Use
+paired replay to estimate the solver effect. These timings do
+not establish a full-render speedup or the ratio to fast mode.
+
 2026-12-29 PREPARED INTERVAL BEZIER SPLITS
 
 A tensor restriction now prepares its split parameters once per

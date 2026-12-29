@@ -12588,11 +12588,17 @@ check_brep_interval_enclosures()
     }
 
     {
-	// Restrict (2u - 1)(3v - 1) with a constant uncertainty.
-	// The local cuts are 1/3 in U and 1/2 in V. The exact control
-	// intervals remain dyadic, with distinct rows and columns.
-	const fastf_t minimum[] = {0.125, 0.25};
-	const fastf_t maximum[] = {0.375, 0.5};
+	// Restrict (2u - 1)(3v - 1) with constant uncertainty. The first
+	// box has local cuts at 1/3 and 1/2. The others retain opposite
+	// sides in U and V, with a different non-midpoint cut on each axis.
+	const struct {
+	    fastf_t minimum[2];
+	    fastf_t maximum[2];
+	} boxes[] = {
+	    {{0.125, 0.25}, {0.375, 0.5}},
+	    {{0.0, 0.25}, {0.375, 1.0}},
+	    {{0.375, 0.0}, {1.0, 0.25}}
+	};
 	const fastf_t uncertainty = 1.0 / 64.0;
 	constexpr int u_order = 3;
 	constexpr int v_order = 4;
@@ -12605,20 +12611,27 @@ check_brep_interval_enclosures()
 		high[i * v_order + j] = value + uncertainty;
 	    }
 	}
-	if (!_rt_brep_determinant_restrict_test(low, high, u_order, v_order,
-		minimum, maximum, out_low, out_high)) {
-	    std::printf("FAIL: asymmetric interval restriction unavailable\n");
-	    failures++;
-	} else {
-	    const fastf_t u_controls[] = {-0.75, -0.5, -0.25};
-	    const fastf_t v_controls[] = {-0.25, 0.0, 0.25, 0.5};
+	for (const auto &box : boxes) {
+	    if (!_rt_brep_determinant_restrict_test(low, high, u_order, v_order,
+		    box.minimum, box.maximum, out_low, out_high)) {
+		std::printf("FAIL: asymmetric interval restriction unavailable\n");
+		failures++;
+		continue;
+	    }
+	    // The linear factors have evenly spaced, exactly dyadic controls.
+	    const double du = box.maximum[0] - box.minimum[0];
+	    const double dv = box.maximum[1] - box.minimum[1];
 	    for (int i = 0; i < u_order; ++i) {
+		const double u = 2 * box.minimum[0] - 1 + i * du;
 		for (int j = 0; j < v_order; ++j) {
 		    const int k = i * v_order + j;
-		    const double expected = u_controls[i] * v_controls[j];
+		    const double v = 3 * box.minimum[1] - 1 + j * dv;
+		    const double expected = u * v;
 		    if (!(out_low[k] <= expected - uncertainty &&
 			    out_high[k] >= expected + uncertainty)) {
-			std::printf("FAIL: asymmetric interval restriction at %d,%d\n", i, j);
+			std::printf("FAIL: restriction [%g,%g] x [%g,%g] at %d,%d\n",
+			    box.minimum[0], box.maximum[0], box.minimum[1],
+			    box.maximum[1], i, j);
 			failures++;
 		    }
 		}

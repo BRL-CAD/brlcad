@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER ONE-SIDED INTERVAL SPLITS
+
+Keep in-place one-sided restriction. Paired prepared replay was
+3.41% faster overall with unchanged ray decisions and endpoints.
+The isolated benefit was greatest at low order. Leave other uses
+of the two-sided interface alone until profiling identifies a cost.
+
+* Measure the remaining gap to fast mode on larger renders, with
+  capture and profiling off. Include the tank components, bearing
+  cage and microphone. Compare fast, current selective and opt-in
+  refine-contract-early at matched settings. Alternate run order,
+  report paired CPU and wall SHOT ratios and separate preparation.
+  Check the historical 1.20 target and 1.10 optimization goal.
+* Use separate captures to investigate disagreements, short chords,
+  fallbacks and proof work. Fast is a timing reference. Evaluate
+  correctness against independent evidence before changing defaults.
+
 2026-12-29 AFTER PREPARING INTERVAL SPLITS
 
 Keep the directional preparation. Across the two control views

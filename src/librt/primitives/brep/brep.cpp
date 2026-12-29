@@ -8670,39 +8670,38 @@ struct brep_interval_split {
 	if (!midpoint)
 	    complement = brep_interval_add({1.0, 1.0}, brep_interval_scale(-1.0, t));
     }
-};
 
+    brep_interval interpolate(const brep_interval &a, const brep_interval &b) const
+    {
+	if (midpoint)
+	    return brep_interval_average(a, b);
+	return brep_interval_add(brep_interval_multiply(complement, a),
+	    brep_interval_multiply(parameter, b));
+    }
 
-static void
-brep_interval_split_curve(const brep_interval *input, int order,
-    const brep_interval_split &split, brep_interval *left,
-    brep_interval *right)
-{
-    brep_interval work[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
-    for (int i = 0; i < order; ++i)
-	work[i] = input[i];
-    left[0] = work[0];
-    right[order - 1] = work[order - 1];
-    if (split.midpoint) {
-	/* Exact midpoint splits need only interval averages. */
+    // Traverse each de Casteljau row toward the retained endpoint.
+    // The completed prefix (left) or suffix (right) stays in place.
+    void keep_left(brep_interval *curve, int order) const
+    {
+	for (int level = 1; level < order; ++level) {
+	    for (int i = order - 1; i >= level; --i)
+		curve[i] = interpolate(curve[i - 1], curve[i]);
+	}
+    }
+
+    void keep_right(brep_interval *curve, int order,
+	    brep_interval *left = nullptr) const
+    {
+	if (left)
+	    left[0] = curve[0];
 	for (int level = 1; level < order; ++level) {
 	    for (int i = 0; i < order - level; ++i)
-		work[i] = brep_interval_average(work[i], work[i + 1]);
-	    left[level] = work[0];
-	    right[order - level - 1] = work[order - level - 1];
+		curve[i] = interpolate(curve[i], curve[i + 1]);
+	    if (left)
+		left[level] = curve[0];
 	}
-	return;
     }
-    for (int level = 1; level < order; ++level) {
-	for (int i = 0; i < order - level; ++i) {
-	    work[i] = brep_interval_add(
-		brep_interval_multiply(split.complement, work[i]),
-		brep_interval_multiply(split.parameter, work[i + 1]));
-	}
-	left[level] = work[0];
-	right[order - level - 1] = work[order - level - 1];
-    }
-}
+};
 
 
 static void
@@ -8711,7 +8710,9 @@ brep_interval_bezier_split(const brep_interval *input, int order,
 {
     brep_interval_split split;
     split.prepare(parameter);
-    brep_interval_split_curve(input, order, split, left, right);
+    if (input != right)
+	std::copy_n(input, order, right);
+    split.keep_right(right, order, left);
 }
 
 
@@ -8740,19 +8741,14 @@ struct brep_interval_restriction {
 	return true;
     }
 
-    // The caller may restrict in place. Each split copies its input
-    // before writing either side, including the scratch net below.
     void apply(const brep_interval *input, int order, brep_interval *output) const
     {
-	brep_interval first[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
-	if (cut_upper) {
-	    brep_interval_split_curve(input, order, upper, first, output);
-	    input = first;
-	}
-	if (cut_lower)
-	    brep_interval_split_curve(input, order, lower, first, output);
-	else if (input != output)
+	if (input != output)
 	    std::copy_n(input, order, output);
+	if (cut_upper)
+	    upper.keep_left(output, order);
+	if (cut_lower)
+	    lower.keep_right(output, order);
     }
 };
 
