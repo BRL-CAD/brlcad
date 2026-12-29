@@ -994,6 +994,39 @@ brep_build_surface_data(struct brep_specific *bs)
 }
 
 
+static void
+brep_build_repair_candidates(struct brep_specific *bs)
+{
+    bs->repair_candidates.assign(bs->face_records.size(), 0);
+    /* The production one-hit repair can only select an edge satisfying these
+     * immutable premises.  Record that sparse face population during prep so
+     * ordinary one-hit rays do not initialize the large certificate ledger or
+     * scan every edge merely to prove that no repair is possible. */
+    for (std::vector<brep_edge_record>::const_iterator edge_it =
+	    bs->edge_records.begin(); edge_it != bs->edge_records.end();
+	    ++edge_it) {
+	const brep_edge_record &edge = *edge_it;
+	const bool candidate = edge.supported &&
+	    ON_IsValid(edge.tolerance) && edge.tolerance >= 0.0 &&
+	    edge.discrepancy_measured && edge.discrepancy_authorized &&
+	    edge.correspondence_supported &&
+	    ON_IsValid(edge.model_tolerance) && edge.model_tolerance >= 0.0 &&
+	    std::isfinite(edge.measured_discrepancy) &&
+	    edge.measured_discrepancy <= edge.model_tolerance +
+		std::max(ON_ZERO_TOLERANCE, 128.0 * DBL_EPSILON *
+		    std::max(1.0, edge.measured_discrepancy));
+	if (!candidate)
+	    continue;
+	for (int side = 0; side < 2; ++side) {
+	    const int face_index = edge.face_index[side];
+	    if (face_index >= 0 &&
+		    (size_t)face_index < bs->face_records.size())
+		bs->repair_candidates[face_index] = 1;
+	}
+    }
+}
+
+
 /* Build immutable routing capability/risk metadata without making a routing
  * decision.  Every face remains correction-unqualified until a truth-corpus
  * stratum explicitly clears that class in a later format.  Consequently this
@@ -1024,7 +1057,6 @@ brep_build_routing_metadata(struct brep_specific *bs)
 	record_it->routing_risk_flags = 0;
 	record_it->routing_has_correction_cell = false;
 	record_it->routing_correction_cells_complete = false;
-	record_it->legacy_repair_candidate = false;
     }
     for (std::vector<brep_surface_span>::iterator span_it =
 	    bs->surface_spans.begin(); span_it != bs->surface_spans.end();
@@ -1032,33 +1064,6 @@ brep_build_routing_metadata(struct brep_specific *bs)
 	span_it->routing_capability_flags = 0;
 	span_it->routing_risk_flags = 0;
 	span_it->routing_correction_cell_overlap = false;
-    }
-
-    /* The production one-hit repair can only select an edge satisfying these
-     * immutable premises.  Record that sparse face population during prep so
-     * ordinary one-hit rays do not initialize the large certificate ledger or
-     * scan every edge merely to prove that no repair is possible. */
-    for (std::vector<brep_edge_record>::const_iterator edge_it =
-	    bs->edge_records.begin(); edge_it != bs->edge_records.end();
-	    ++edge_it) {
-	const brep_edge_record &edge = *edge_it;
-	const bool candidate = edge.supported &&
-	    ON_IsValid(edge.tolerance) && edge.tolerance >= 0.0 &&
-	    edge.discrepancy_measured && edge.discrepancy_authorized &&
-	    edge.correspondence_supported &&
-	    ON_IsValid(edge.model_tolerance) && edge.model_tolerance >= 0.0 &&
-	    std::isfinite(edge.measured_discrepancy) &&
-	    edge.measured_discrepancy <= edge.model_tolerance +
-		std::max(ON_ZERO_TOLERANCE, 128.0 * DBL_EPSILON *
-		    std::max(1.0, edge.measured_discrepancy));
-	if (!candidate)
-	    continue;
-	for (int side = 0; side < 2; ++side) {
-	    const int face_index = edge.face_index[side];
-	    if (face_index >= 0 &&
-		    (size_t)face_index < bs->face_records.size())
-		bs->face_records[face_index].legacy_repair_candidate = true;
-	}
     }
 
     if (!bs->brep ||
@@ -2920,6 +2925,29 @@ static constexpr uint8_t BREP_EDGE_SCREENED = 2;
 static constexpr size_t BREP_EDGE_SAMPLE_BYTES = 1 + SIZEOF_NETWORK_DOUBLE;
 
 
+// Each accepted trim pair appends exactly one record, including an
+// unsupported record when later geometric checks fail.
+static bool
+brep_edge_record_included(const ON_Brep &brep, const ON_BrepEdge &edge)
+{
+    return edge.m_ti.Count() == 2 &&
+	edge.m_ti[0] >= 0 && edge.m_ti[0] < brep.m_T.Count() &&
+	edge.m_ti[1] >= 0 && edge.m_ti[1] < brep.m_T.Count();
+}
+
+
+static bool
+brep_count_exceeds_edge_ledger(const ON_Brep &brep)
+{
+    size_t records = 0;
+    for (int i = 0; i < brep.m_E.Count(); ++i)
+	if (brep_edge_record_included(brep, brep.m_E[i]) &&
+		++records > RT_BREP_TRACE_MAX_EDGES)
+	    return true;
+    return false;
+}
+
+
 static void
 brep_build_edge_data(struct brep_specific *bs, const struct bn_tol *tol,
     const unsigned char *cached_samples)
@@ -2941,13 +2969,10 @@ brep_build_edge_data(struct brep_specific *bs, const struct bn_tol *tol,
 
     for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index) {
 	const ON_BrepEdge &edge = brep.m_E[edge_index];
-	if (edge.m_ti.Count() != 2)
+	if (!brep_edge_record_included(brep, edge))
 	    continue;
 	const int first_trim = edge.m_ti[0];
 	const int second_trim = edge.m_ti[1];
-	if (first_trim < 0 || first_trim >= brep.m_T.Count() ||
-		second_trim < 0 || second_trim >= brep.m_T.Count())
-	    continue;
 
 	brep_edge_record record;
 	record.edge_index = edge_index;
@@ -4242,6 +4267,62 @@ brep_build_vertex_data(struct brep_specific *bs)
 }
 
 
+static unsigned int
+brep_topology_support(struct brep_specific *bs)
+{
+    unsigned int flags = 0;
+    bs->prepared_supported_edges = 0;
+    bs->prepared_correspondence_edges = 0;
+    bs->prepared_supported_vertices = 0;
+    size_t manifold_edges = 0;
+    for (int edge_index = 0; edge_index < bs->brep->m_E.Count();
+	    ++edge_index)
+	if (bs->brep->m_E[edge_index].m_ti.Count() == 2)
+	    manifold_edges++;
+    bool edge_records_complete = bs->edge_records.size() == manifold_edges;
+    bool edge_correspondence_complete = edge_records_complete;
+    for (std::vector<brep_edge_record>::const_iterator record_it =
+	    bs->edge_records.begin(); record_it != bs->edge_records.end();
+	    ++record_it) {
+	const brep_edge_record &record = *record_it;
+	if (!record.supported) {
+	    edge_records_complete = false;
+	    edge_correspondence_complete = false;
+	    continue;
+	}
+	bs->prepared_supported_edges++;
+	if (record.correspondence_screened &&
+		record.correspondence_supported &&
+		!record.correspondence_exhausted &&
+		record.discrepancy_bounded &&
+		!record.discrepancy_bound_exhausted &&
+		record.discrepancy_authorized) {
+	    bs->prepared_correspondence_edges++;
+	} else {
+	    edge_correspondence_complete = false;
+	}
+    }
+    if (edge_records_complete)
+	flags |= BREP_PREPARED_SUPPORT_EDGE_RECORDS;
+    if (edge_correspondence_complete)
+	flags |= BREP_PREPARED_SUPPORT_EDGE_CORRESPONDENCE;
+
+    bool vertex_records_complete =
+	bs->vertex_records.size() == (size_t)bs->brep->m_V.Count();
+    for (std::vector<brep_vertex_record>::const_iterator record_it =
+	    bs->vertex_records.begin(); record_it != bs->vertex_records.end();
+	    ++record_it) {
+	if (record_it->supported)
+	    bs->prepared_supported_vertices++;
+	else
+	    vertex_records_complete = false;
+    }
+    if (vertex_records_complete)
+	flags |= BREP_PREPARED_SUPPORT_VERTEX_RECORDS;
+    return flags;
+}
+
+
 static void
 brep_update_prepared_support(struct brep_specific *bs)
 {
@@ -4250,9 +4331,6 @@ brep_update_prepared_support(struct brep_specific *bs)
     bs->prepared_support_flags = 0;
     bs->prepared_supported_faces = 0;
     bs->prepared_reparameterized_faces = 0;
-    bs->prepared_supported_edges = 0;
-    bs->prepared_correspondence_edges = 0;
-    bs->prepared_supported_vertices = 0;
     if (!bs->brep)
 	return;
 
@@ -4399,51 +4477,8 @@ brep_update_prepared_support(struct brep_specific *bs)
 	    bs->prepared_face_bvh_root < bs->prepared_face_bvh_nodes.size())
 	bs->prepared_support_flags |= BREP_PREPARED_SUPPORT_FACE_BVH;
 
-    size_t manifold_edges = 0;
-    for (int edge_index = 0; edge_index < bs->brep->m_E.Count();
-	    ++edge_index)
-	if (bs->brep->m_E[edge_index].m_ti.Count() == 2)
-	    manifold_edges++;
-    bool edge_records_complete = bs->edge_records.size() == manifold_edges;
-    bool edge_correspondence_complete = edge_records_complete;
-    for (std::vector<brep_edge_record>::const_iterator record_it =
-	    bs->edge_records.begin(); record_it != bs->edge_records.end();
-	    ++record_it) {
-	const brep_edge_record &record = *record_it;
-	if (!record.supported) {
-	    edge_records_complete = false;
-	    edge_correspondence_complete = false;
-	    continue;
-	}
-	bs->prepared_supported_edges++;
-	if (record.correspondence_screened &&
-		record.correspondence_supported &&
-		!record.correspondence_exhausted &&
-		record.discrepancy_bounded &&
-		!record.discrepancy_bound_exhausted &&
-		record.discrepancy_authorized) {
-	    bs->prepared_correspondence_edges++;
-	} else {
-	    edge_correspondence_complete = false;
-	}
-    }
-    if (edge_records_complete)
-	bs->prepared_support_flags |= BREP_PREPARED_SUPPORT_EDGE_RECORDS;
-    if (edge_correspondence_complete)
-	bs->prepared_support_flags |= BREP_PREPARED_SUPPORT_EDGE_CORRESPONDENCE;
-
-    bool vertex_records_complete =
-	bs->vertex_records.size() == (size_t)bs->brep->m_V.Count();
-    for (std::vector<brep_vertex_record>::const_iterator record_it =
-	    bs->vertex_records.begin(); record_it != bs->vertex_records.end();
-	    ++record_it) {
-	if (record_it->supported)
-	    bs->prepared_supported_vertices++;
-	else
-	    vertex_records_complete = false;
-    }
-    if (vertex_records_complete)
-	bs->prepared_support_flags |= BREP_PREPARED_SUPPORT_VERTEX_RECORDS;
+    if (!bs->lazy_topology)
+	bs->prepared_support_flags |= brep_topology_support(bs);
 }
 
 
@@ -5156,10 +5191,27 @@ brep_bezier_surface_retained_bytes(const ON_BezierSurface &surface)
 }
 
 
+static bool
+brep_topology_ready(const brep_specific *bs)
+{
+    return !bs->lazy_topology ||
+	bs->lazy_topology->topology_ready.load(std::memory_order_acquire);
+}
+
+
+static bool
+brep_edge_ledger_overflows(const brep_specific *bs)
+{
+    return bs->lazy_topology ? bs->lazy_topology->edge_overflow :
+	bs->edge_records.size() > RT_BREP_TRACE_MAX_EDGES;
+}
+
+
 static void
-brep_certification_stats(const brep_specific *bs, struct rt_brep_prep_stats *result)
+brep_topology_stats(const brep_specific *bs, struct rt_brep_prep_stats *result)
 {
     result->retained_edge_bytes =
+	brep_vector_retained_bytes(bs->repair_candidates) +
 	brep_vector_retained_bytes(bs->edge_records) +
 	brep_vector_retained_bytes(bs->edge_spans) +
 	brep_vector_retained_bytes(bs->edge_trim_cells) +
@@ -5173,11 +5225,35 @@ brep_certification_stats(const brep_specific *bs, struct rt_brep_prep_stats *res
 	result->retained_edge_bytes +=
 	    brep_bezier_curve_retained_bytes(span->curve);
     result->retained_edge_unused_capacity_bytes =
+	brep_vector_unused_bytes(bs->repair_candidates) +
 	brep_vector_unused_bytes(bs->edge_records) +
 	brep_vector_unused_bytes(bs->edge_spans) +
 	brep_vector_unused_bytes(bs->edge_trim_cells) +
 	brep_vector_unused_bytes(bs->edge_trim_spans);
 
+    result->retained_vertex_bytes =
+	brep_vector_retained_bytes(bs->vertex_records);
+    result->retained_vertex_unused_capacity_bytes =
+	brep_vector_unused_bytes(bs->vertex_records);
+    for (std::vector<brep_vertex_record>::const_iterator vertex =
+	    bs->vertex_records.begin(); vertex != bs->vertex_records.end(); ++vertex) {
+	result->retained_vertex_bytes +=
+	    brep_vector_retained_bytes(vertex->arcs);
+	result->retained_vertex_unused_capacity_bytes +=
+	    brep_vector_unused_bytes(vertex->arcs);
+    }
+}
+
+
+static void
+brep_certification_stats(const brep_specific *bs, struct rt_brep_prep_stats *result)
+{
+    if (brep_topology_ready(bs)) {
+	brep_topology_stats(bs, result);
+    } else {
+	result->retained_edge_bytes = result->retained_edge_unused_capacity_bytes = 0;
+	result->retained_vertex_bytes = result->retained_vertex_unused_capacity_bytes = 0;
+    }
     result->retained_surface_bytes =
 	brep_vector_retained_bytes(bs->face_records) +
 	brep_vector_retained_bytes(bs->surface_spans) +
@@ -5237,18 +5313,6 @@ brep_certification_stats(const brep_specific *bs, struct rt_brep_prep_stats *res
 	result->retained_routing_control_unused_capacity_bytes +
 	result->retained_routing_subpatch_unused_capacity_bytes +
 	result->retained_routing_bvh_unused_capacity_bytes;
-
-    result->retained_vertex_bytes =
-	brep_vector_retained_bytes(bs->vertex_records);
-    result->retained_vertex_unused_capacity_bytes =
-	brep_vector_unused_bytes(bs->vertex_records);
-    for (std::vector<brep_vertex_record>::const_iterator vertex =
-	    bs->vertex_records.begin(); vertex != bs->vertex_records.end(); ++vertex) {
-	result->retained_vertex_bytes +=
-	    brep_vector_retained_bytes(vertex->arcs);
-	result->retained_vertex_unused_capacity_bytes +=
-	    brep_vector_unused_bytes(vertex->arcs);
-    }
 }
 
 
@@ -5377,8 +5441,8 @@ namespace brep_selective_profile {
 enum stage {
     shot, pin, build, wait, ready, release, fast_solve, decision, optional,
     edges, surfaces, correspondence, discrepancy, vertices, metadata, routing,
-    singleton, repair_scan, edge_scan, edge_overflow, vertex_scan, requested,
-    published, stage_count
+    topology_build, topology_wait, singleton, repair_scan, edge_scan,
+    edge_overflow, vertex_scan, requested, published, stage_count
 };
 
 struct counter {
@@ -5469,9 +5533,13 @@ struct brep_certification_times {
 };
 
 
+enum class brep_prep_stage { full, routing, topology };
+
+
 static brep_certification_times
 brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
-	bool profile, const unsigned char *cached_samples = nullptr)
+	bool profile, const unsigned char *cached_samples = nullptr,
+	brep_prep_stage stage = brep_prep_stage::full)
 {
     brep_certification_times times;
     int64_t start = profile ? bu_gettime() : 0;
@@ -5489,20 +5557,62 @@ brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
 	    start = now;
 	}
     };
-    brep_build_edge_data(bs, tol, cached_samples);
-    record(times.edge_us, sp::edges);
-    brep_build_surface_data(bs);
-    record(times.surface_us, sp::surfaces);
-    brep_certify_edge_correspondences(bs);
-    record(times.correspondence_us, sp::correspondence);
-    brep_bound_edge_discrepancies(bs, *bs);
-    record(times.discrepancy_us, sp::discrepancy);
-    brep_build_vertex_data(bs);
-    record(times.vertex_us, sp::vertices);
-    brep_build_routing_metadata(bs);
-    brep_update_prepared_support(bs);
+    if (stage != brep_prep_stage::routing) {
+	brep_build_edge_data(bs, tol, cached_samples);
+	record(times.edge_us, sp::edges);
+    }
+    if (stage != brep_prep_stage::topology) {
+	brep_build_surface_data(bs);
+	record(times.surface_us, sp::surfaces);
+    }
+    if (stage != brep_prep_stage::routing) {
+	brep_certify_edge_correspondences(bs);
+	record(times.correspondence_us, sp::correspondence);
+	brep_bound_edge_discrepancies(bs, *bs);
+	record(times.discrepancy_us, sp::discrepancy);
+	brep_build_vertex_data(bs);
+	record(times.vertex_us, sp::vertices);
+	brep_build_repair_candidates(bs);
+    }
+    if (stage == brep_prep_stage::topology) {
+	// Only topology counts can change after routing has been published.
+	(void)brep_topology_support(bs);
+    } else {
+	brep_build_routing_metadata(bs);
+	brep_update_prepared_support(bs);
+    }
     record(times.metadata_us, sp::metadata);
     return times;
+}
+
+
+// A reader always holds the original cache pin. The second builder writes
+// only topology tables. It publishes them after charging the same entry,
+// so eviction cannot split the two stages or recycle an in-flight build.
+static void
+brep_require_topology(const brep_specific *bs, const struct bn_tol *tol)
+{
+    if (brep_topology_ready(bs))
+	return;
+    auto *entry = bs->lazy_topology;
+
+    namespace sp = brep_selective_profile;
+    const uint64_t start = sp::begin();
+    bool built = false;
+    std::call_once(entry->topology_once, [&]() {
+	built = true;
+	brep_prepare_certification(entry->bs, tol, false, nullptr, brep_prep_stage::topology);
+	struct rt_brep_prep_stats stats = {};
+	brep_topology_stats(bs, &stats);
+	const size_t bytes = stats.retained_edge_bytes + stats.retained_vertex_bytes;
+	auto &cache = *bs->cache;
+	std::lock_guard<std::mutex> lock(cache.mutex);
+	entry->bytes += bytes;
+	cache.retained += bytes;
+	cache.trim();
+	entry->topology_ready.store(true, std::memory_order_release);
+    });
+    sp::end(built ? sp::topology_build : sp::topology_wait, start);
 }
 
 
@@ -5535,7 +5645,16 @@ public:
 	bool built = false;
 	std::call_once(entry->once, [&]() {
 	    built = true;
-	    brep_prepare_certification(bs, tol, false);
+	    static const bool lazy = []() {
+		const char *setting = getenv("LIBRT_BREP_DEFER_TOPOLOGY");
+		return setting && BU_STR_EQUAL(setting, "1");
+	    }();
+	    if (lazy) {
+		bs->lazy_topology = entry;
+		entry->edge_overflow = brep_count_exceeds_edge_ledger(*bs->brep);
+	    }
+	    brep_prepare_certification(bs, tol, false, nullptr,
+		lazy ? brep_prep_stage::routing : brep_prep_stage::full);
 	    const uint64_t routing_start = sp::begin();
 	    brep_prepare_routing(bs);
 	    sp::end(sp::routing, routing_start);
@@ -20528,7 +20647,7 @@ brep_observe_edges(struct rt_brep_shot_trace *trace,
     const bool events = purpose == brep_edge_observation::events;
     // Each record must either occupy a slot or fail evaluation. Both
     // overflow and evaluation failure disqualify the whole transaction.
-    if (events && bs->edge_records.size() > RT_BREP_TRACE_MAX_EDGES) {
+    if (events && brep_edge_ledger_overflows(bs)) {
 	brep_selective_profile::record(brep_selective_profile::edge_overflow);
 	trace->edge_overflow++;
 	return;
@@ -23401,7 +23520,7 @@ _rt_brep_cleanup_stream_test(const fastf_t *distances,
 
 static bool
 repair_fixed_brep_crack(brep_hit_workspace &hits,
-	const struct brep_specific *bs, const ON_Ray &ray);
+	const struct brep_specific *bs, const ON_Ray &ray, const struct bn_tol *tol);
 
 
 static bool
@@ -23696,7 +23815,7 @@ brep_trace_prepared_event_cleanup(struct rt_brep_shot_trace *trace,
     }
 
     trace->local_event_repaired =
-	repair_fixed_brep_crack(local_hits, bs, ray) ? 1 : 0;
+	repair_fixed_brep_crack(local_hits, bs, ray, tol) ? 1 : 0;
     trace->local_event_final_hits = local_hits.size();
     trace->local_event_final_segments = bs->plate_mode ? local_hits.size() :
 	(local_hits.size() > 1 && local_hits.size() % 2 == 0 ?
@@ -23756,24 +23875,22 @@ brep_trace_prepared_event_cleanup(struct rt_brep_shot_trace *trace,
 
 static bool
 repair_fixed_brep_crack(brep_hit_workspace &hits,
-    const struct brep_specific *bs, const ON_Ray &ray)
+    const struct brep_specific *bs, const ON_Ray &ray, const struct bn_tol *tol)
 {
     if (!bs || !bs->is_solid || bs->plate_mode || hits.size() != 1)
 	return false;
 
     brep_selective_profile::record(brep_selective_profile::singleton);
+    // The closure test rejects edge overflow before it can use any
+    // repair candidate. Otherwise the candidate bit needs the full proof.
+    if (brep_edge_ledger_overflows(bs))
+	return false;
+    brep_require_topology(bs, tol);
     const brep_hit &existing_hit = hits.front();
     const int face_index = existing_hit.face ?
 	existing_hit.face->m_face_index : -1;
-    if (face_index < 0 || (size_t)face_index >= bs->face_records.size() ||
-	    !bs->face_records[face_index].legacy_repair_candidate)
-	return false;
-
-    /* brep_observe_edges records every prepared edge before the closure
-     * classifier narrows it to this face.  More records than the fixed ledger
-     * can hold therefore makes the existing repair transaction unconditionally
-     * reject.  Avoid the guaranteed full scan and large trace initialization. */
-    if (bs->edge_records.size() > RT_BREP_TRACE_MAX_EDGES)
+    if (face_index < 0 || (size_t)face_index >= bs->repair_candidates.size() ||
+	    !bs->repair_candidates[face_index])
 	return false;
 
     brep_selective_profile::record(brep_selective_profile::repair_scan);
@@ -26598,29 +26715,44 @@ brep_vertex_fan_direction(const brep_vertex_record &record,
 
 
 static bool
-brep_vertex_ray_parameter(const brep_vertex_record &record,
+brep_vertex_ray_parameter(const ON_3dPoint &point,
     const ON_Ray &ray, double &parameter, double &distance_tolerance)
 {
     const double length_squared = ray.m_dir.LengthSquared();
     if (!(length_squared > DBL_MIN) || !std::isfinite(length_squared))
 	return false;
-    parameter = ((record.point - ray.m_origin) * ray.m_dir) /
+    parameter = ((point - ray.m_origin) * ray.m_dir) /
 	length_squared;
     if (!std::isfinite(parameter))
 	return false;
     const ON_3dPoint closest = ray.m_origin + parameter * ray.m_dir;
     const double coordinate_scale = std::max(1.0,
-	std::max(fabs(record.point.x), std::max(fabs(record.point.y),
-	std::max(fabs(record.point.z), std::max(fabs(ray.m_origin.x),
+	std::max(fabs(point.x), std::max(fabs(point.y),
+	std::max(fabs(point.z), std::max(fabs(ray.m_origin.x),
 	std::max(fabs(ray.m_origin.y), fabs(ray.m_origin.z)))))));
     const double line_tolerance = std::max(ON_ZERO_TOLERANCE,
 	4096.0 * DBL_EPSILON * coordinate_scale);
-    if (!closest.IsValid() || closest.DistanceTo(record.point) >
+    if (!closest.IsValid() || closest.DistanceTo(point) >
 	    line_tolerance)
 	return false;
     distance_tolerance = std::max(line_tolerance / sqrt(length_squared),
 	4096.0 * DBL_EPSILON * std::max(1.0, fabs(parameter)));
     return true;
+}
+
+
+// An overflowing edge ledger cannot disqualify a vertex event. Test
+// the same line predicate against a superset of all supported fans.
+static bool
+brep_vertex_on_ray(const ON_Brep &brep, const ON_Ray &ray)
+{
+    for (int i = 0; i < brep.m_V.Count(); ++i) {
+	const auto &point = brep.m_V[i].point;
+	double parameter, tolerance;
+	if (point.IsValid() && brep_vertex_ray_parameter(point, ray, parameter, tolerance))
+	    return true;
+    }
+    return false;
 }
 
 
@@ -26634,8 +26766,7 @@ brep_trace_vertex_physical_events(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct bn_tol *tol)
 {
-    if (!trace || !bs || !bs->brep || !bs->is_solid || bs->plate_mode ||
-	    bs->vertex_records.empty())
+    if (!trace || !bs || !bs->brep || !bs->is_solid || bs->plate_mode)
 	return false;
     const bool workspace_complete = trace->prepared_surface_spans &&
 	!trace->unsupported_surface_faces &&
@@ -26653,6 +26784,13 @@ brep_trace_vertex_physical_events(struct rt_brep_shot_trace *trace,
     if (!workspace_complete)
 	return false;
 
+    if (!brep_topology_ready(bs)) {
+	if (!brep_vertex_on_ray(*bs->brep, ray))
+	    return false;
+	brep_require_topology(bs, tol);
+    }
+    if (bs->vertex_records.empty())
+	return false;
     brep_selective_profile::record(brep_selective_profile::vertex_scan);
     struct vertex_event_candidate {
 	size_t vertex_record = 0;
@@ -26682,7 +26820,7 @@ brep_trace_vertex_physical_events(struct rt_brep_shot_trace *trace,
 	    continue;
 	double parameter = 0.0;
 	double t_tolerance = 0.0;
-	if (!brep_vertex_ray_parameter(record, ray, parameter, t_tolerance))
+	if (!brep_vertex_ray_parameter(record.point, ray, parameter, t_tolerance))
 	    continue;
 	saw_vertex_line = true;
 	const double ray_length = ray.m_dir.Length();
@@ -44442,8 +44580,10 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
 	trace->prepared_production_fallback = preflight_fallback;
 	return preflight_fallback;
     }
-    trace->prepared_vertex_records = bs->vertex_records.size();
-    trace->supported_vertex_records = bs->prepared_supported_vertices;
+    if (brep_topology_ready(bs)) {
+	trace->prepared_vertex_records = bs->vertex_records.size();
+	trace->supported_vertex_records = bs->prepared_supported_vertices;
+    }
     phase_start = profile_prepared ? brep_shot_profile_now() : 0;
     static const bool contract_events = []() {
 	const char *setting = getenv("LIBRT_BREP_EVENT_CONTRACTION");
@@ -48679,7 +48819,8 @@ report()
     static const char *names[] = {
 	"shot", "pin", "build", "wait", "ready", "release", "fast-solve",
 	"decision", "optional", "edges", "surfaces", "correspondence",
-	"discrepancy", "vertices", "metadata", "routing", "singleton",
+	"discrepancy", "vertices", "metadata", "routing",
+	"topology-build", "topology-wait", "singleton",
 	"repair-scan", "edge-scan", "edge-overflow", "vertex-scan",
 	"requested", "published"
     };
@@ -49993,8 +50134,11 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	!route_test && !selective_profile &&
 	!brep_route_missing_root_probe_enabled() &&
 	!brep_route_missing_root_certificate_enabled();
-    if (bs->cache && !defer_until_roots)
+    if (bs->cache && !defer_until_roots) {
 	guard.acquire(bs, tol);
+	// Traces, audit probes and explicit test transactions inspect all data.
+	brep_require_topology(bs, tol);
+    }
     const auto metadata_available = [&]() {
 	return bs->is_solid && !bs->plate_mode &&
 	    (bs->prepared_support_flags & BREP_PREPARED_SUPPORT_SURFACE_DATA) &&
@@ -50329,10 +50473,13 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		    prepared_fallback = RT_BREP_PREPARED_FALLBACK_PLATE;
 		else if (!bs->is_solid)
 		    prepared_fallback = RT_BREP_PREPARED_FALLBACK_NON_SOLID;
-		else
+		else {
+		    if (bs->lazy_topology && !bs->lazy_topology->edge_overflow)
+			brep_require_topology(bs, tol);
 		    prepared_fallback = brep_try_prepared_partition(bs, r, *rp,
 			tol, prepared_hits, &prepared_uncertified_reason, capture,
 			require_empty_partition);
+		}
 		profile.end_prepared(prepared_profile_start, prepared_fallback,
 		    prepared_uncertified_reason);
 		optional_complete =
@@ -50605,7 +50752,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	profile.begin_cleanup();
 	(void)cleanup_fixed_brep_hits(fixed_hits, *rp, tol, NULL,
 	    solid_orientation, legacy_cleanup_actions);
-	(void)repair_fixed_brep_crack(fixed_hits, bs, r);
+	(void)repair_fixed_brep_crack(fixed_hits, bs, r, tol);
 	const auto partition = classify_partition(fixed_hits);
 	/* Account for routing and bounded replay separately from cleanup. */
 	profile.end_cleanup();

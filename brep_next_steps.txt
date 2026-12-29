@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER ON-DEMAND TOPOLOGY
+
+Keep selective-topology opt-in. All seven image comparisons and
+the complete 256-square capture comparison passed. The median
+paired SHOT wall savings against selective were 17% at 256 and
+10% at 512. One round at each size regressed. Every round still
+missed the 1.20 wall ratio to fast.
+
+* Split the selective cell-span timer on TSD01695.s and the cage.
+  Count visited cells, bound tests, directional probe calls,
+  repeated span work and positive triggers. Preserve the delayed
+  cache pin and separate first-build time. Use the same views to
+  distinguish fixed construction costs from work per routed ray.
+* Before changing defaults, repeat on a quieter host and on Linux.
+  Check a mixed assembly under cache pressure, peak retained bytes
+  and simultaneous first-use behavior with a race detector. Preserve
+  the full selective decisions and source-verified intersections.
+
 2026-12-29 AFTER SELECTIVE COST AND TOPOLOGY STUDY
 
 Proceed with an opt-in two-stage preparation experiment on the

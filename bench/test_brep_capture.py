@@ -66,8 +66,8 @@ class CaptureTest(unittest.TestCase):
         size = 16
         limit = size * size
 
-        def render(path, profile):
-            env = brep_capture.environment("selective", 2, limit)
+        def render(path, profile, policy="selective"):
+            env = brep_capture.environment(policy, 2, limit)
             if profile:
                 env["LIBRT_BREP_PROFILE"] = "selective"
             log, _ = brep_capture.run([self.rt, "-B", "-R", "-P", "2", "-s", str(size),
@@ -80,6 +80,13 @@ class CaptureTest(unittest.TestCase):
             base, quiet = render(control, False)
             actual, log = render(profiled, True)
             self.assertEqual(control.read_bytes(), profiled.read_bytes())
+            lazy = Path(folder) / "lazy.pix"
+            staged, stages = render(lazy, True, "selective-topology")
+            self.assertEqual(control.read_bytes(), lazy.read_bytes())
+        self.assert_same_shots(base, staged)
+        self.assertIn("BREP selective stage=build calls=1 ", stages)
+        self.assertIn("BREP selective stage=topology-build calls=0 ", stages)
+        self.assertIn("BREP selective stage=edges calls=0 ", stages)
         self.assert_same_shots(base, actual)
         self.assertNotIn("BREP selective stage=", quiet)
         counts = {k: int(v) for k, v in re.findall(r"BREP selective stage=(\S+) calls=(\d+)", log)}
@@ -91,6 +98,15 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(counts["pin"], counts["release"])
         self.assertEqual(counts["decision"], sum(s["routed"] for s, _ in base.values()))
         self.assertEqual(counts["published"], sum(g["published"] != "fast" for _, g in base.values()))
+
+    def test_deferred_topology(self):
+        for evict in (False, True):
+            with self.subTest(evict=evict):
+                env = brep_capture.environment("selective-topology", 2, 0)
+                if evict:
+                    env["LIBRT_BREP_CERT_CACHE_BYTES"] = "0"
+                subprocess.run([self.replay, "--deferred-recovery-only", "--surface-tree-depth=2"],
+                               env=env, check=True)
 
     def test_event_contraction(self):
         def by_ray(policy):

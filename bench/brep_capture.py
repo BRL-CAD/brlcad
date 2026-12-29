@@ -38,6 +38,7 @@ STOP_INDICES = ("box", "root", "event", "source_kind", "face", "span", "nurb_for
 STOP_VALUES = ("u", "v", "t", "trim_distance", "t_min", "t_max",
                "previous_t", "previous_t_min", "previous_t_max", "next_t", "next_t_min", "next_t_max")
 MAX_SAMPLES = 4096  # LIBRT_BREP_CAPTURE worker bound
+SELECTIVE = {"ROUTE_DIRECT": "1", "ROUTE_PUBLISH": "1", "DEFER_PREP": "1"}
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -48,7 +49,8 @@ POLICIES = {
     "refine-contract-early": {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1",
                               "EARLY_CONTRACTION": "1"},
     "retry": {"REFINEMENT_MIDPOINT": "retry"},
-    "selective": {"ROUTE_DIRECT": "1", "ROUTE_PUBLISH": "1", "DEFER_PREP": "1"},
+    "selective": SELECTIVE,
+    "selective-topology": dict(SELECTIVE, DEFER_TOPOLOGY="1"),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",
              "box_overflow", "workspace_exhausted", "roots", "events",

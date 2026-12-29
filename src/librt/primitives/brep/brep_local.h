@@ -394,10 +394,6 @@ struct brep_face_record {
     bool span_tree_available = false;
     bool routing_has_correction_cell = false;
     bool routing_correction_cells_complete = false;
-    /* True only when prep found an adjacent edge that can satisfy every
-     * ray-independent premise of the legacy one-hit seam repair.  This is a
-     * conservative work predicate, not publication authority. */
-    bool legacy_repair_candidate = false;
 };
 
 
@@ -489,6 +485,9 @@ enum brep_prepared_support_flag {
 // Discard these tables as a unit. The fast hierarchy and the original
 // geometry remain live even when a deferred certificate is evicted.
 struct brep_certification_data {
+    // Stable until the last pin is released. Null for single-stage prep.
+    struct brep_certification_entry *lazy_topology = nullptr;
+    std::vector<unsigned char> repair_candidates;
     std::vector<brep_edge_record> edge_records;
     std::vector<brep_edge_span> edge_spans;
     std::vector<brep_edge_trim_cell> edge_trim_cells;
@@ -554,6 +553,9 @@ struct brep_certification_entry {
     explicit brep_certification_entry(struct brep_specific *solid) : bs(solid) {}
     struct brep_specific *bs;
     std::once_flag once;
+    std::once_flag topology_once;
+    bool edge_overflow = false;
+    std::atomic<bool> topology_ready{false};
     uint64_t profile_ready_ns = 0;
     size_t users = 0;
     size_t bytes = 0;

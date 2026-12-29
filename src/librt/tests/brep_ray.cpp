@@ -16,6 +16,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <cerrno>
@@ -34,6 +35,7 @@
 #include "bu/app.h"
 #include "bu/datetime.h"
 #include "bu/malloc.h"
+#include "bu/parallel.h"
 #include "bu/str.h"
 #include "brep/surfacetree.h"
 #include "raytrace.h"
@@ -5636,6 +5638,75 @@ check_status2_revolution_sphere_poles(struct rt_i *rtip,
 }
 
 
+// A regular diameter needs only routing. Mix readers of that data with
+// explicit legacy requests for complete topology on the same cylinder.
+static int
+check_deferred_topology(struct soltab *stp, struct rt_i *rtip, struct resource *resp,
+    double radius, double height, bool evict)
+{
+    constexpr int workers = 4;
+    struct probe {
+	struct soltab *solid;
+	struct rt_i *model;
+	point_t origin;
+	vect_t direction;
+	std::atomic<int> next{0};
+	struct resource resources[workers] = {};
+	ray_result chords[workers];
+    } test;
+    test.solid = stp;
+    test.model = rtip;
+    VSET(test.direction, -0.8, -0.6, 0.0);
+    VSCALE(test.origin, test.direction, -2.0 * radius);
+    test.origin[Z] = height * 0.5;
+
+    const auto diameter = [&](const ray_result &ray) {
+	return ray.segments == 1 && fabs(ray.in_dist - radius) <= rtip->rti_tol.dist &&
+	    fabs(ray.out_dist - 3.0 * radius) <= rtip->rti_tol.dist;
+    };
+    struct rt_brep_prep_stats stats = {};
+    if (!diameter(shoot_solid(stp, rtip, resp, test.origin, test.direction)) ||
+	    !_rt_brep_prep_stats(stp, &stats) ||
+	    (stats.routing_feature_cell_span_bindings != 0) == evict ||
+	    stats.retained_edge_bytes || stats.retained_vertex_bytes) {
+	std::printf("FAIL: expected routing alone before topology request\n");
+	return 1;
+    }
+
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    const size_t routing_bytes = bs->entry ? (**bs->entry).bytes : 0;
+
+    // Resource zero belongs to the caller. Register all slots before launch.
+    for (int i = 0; i < workers; ++i)
+	rt_init_resource(&test.resources[i], i + 1, rtip);
+    bu_parallel([](int, void *data) {
+	auto &p = *static_cast<probe *>(data);
+	const int i = p.next++;
+	// Even a serial fallback must request topology.
+	const auto shoot = i % 2 ? shoot_solid : shoot_brep_legacy;
+	p.chords[i] = shoot(p.solid, p.model, &p.resources[i], p.origin, p.direction);
+    }, workers, &test);
+    int failures = 0;
+    for (int i = 0; i < workers; ++i) {
+	rt_clean_resource_basic(rtip, &test.resources[i]);
+	BU_PTBL_SET(&rtip->rti_resources, i + 1, NULL);
+	if (i < test.next && !diameter(test.chords[i])) {
+	    std::printf("FAIL: concurrent cylinder chord %d\n", i);
+	    failures++;
+	}
+    }
+    const size_t total_bytes = bs->entry ? (**bs->entry).bytes : 0;
+    if (!_rt_brep_prep_stats(stp, &stats) ||
+	    (stats.retained_edge_bytes != 0) == evict ||
+	    (stats.retained_vertex_bytes != 0) == evict ||
+	    total_bytes != routing_bytes + stats.retained_edge_bytes + stats.retained_vertex_bytes) {
+	std::printf("FAIL: unexpected retention after topology request\n");
+	failures++;
+    }
+    return failures;
+}
+
+
 static int
 check_status2_revolution_line_profile(struct rt_i *rtip,
     struct resource *resp, bool deferred = false)
@@ -5723,6 +5794,11 @@ check_status2_revolution_line_profile(struct rt_i *rtip,
 	std::printf("FAIL: expected no routing bindings before first shot\n");
 	failures++;
     }
+    const char *budget = getenv("LIBRT_BREP_CERT_CACHE_BYTES");
+    const bool evict = deferred && budget && BU_STR_EQUAL(budget, "0");
+    const char *topology = getenv("LIBRT_BREP_DEFER_TOPOLOGY");
+    if (deferred && topology && BU_STR_EQUAL(topology, "1"))
+	failures += check_deferred_topology(stp, rtip, resp, radius, height, evict);
     size_t recoveries = 0;
     size_t incomplete_recoveries = 0;
     for (int reverse = 0; reverse <= 1; ++reverse) {
@@ -5822,8 +5898,6 @@ check_status2_revolution_line_profile(struct rt_i *rtip,
     }
     // A zero budget forces a rebuild between shots. Both directions must
     // still publish the independently recovered transaction above.
-    const char *budget = getenv("LIBRT_BREP_CERT_CACHE_BYTES");
-    const bool evict = deferred && budget && BU_STR_EQUAL(budget, "0");
     const bool measured = _rt_brep_prep_stats(stp, &prep_stats);
     const bool retained = (prep_stats.routing_capability_flags &
 	RT_BREP_ROUTE_CAP_DEGREE_THEOREM) && prep_stats.routing_feature_cell_span_bindings;

@@ -11,6 +11,104 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 ON-DEMAND TOPOLOGY FOR SELECTIVE ROUTING
+
+Committed the preceding profiler and cost study as 03bedadc60.
+The new opt-in policy is selective-topology in bench/brep_capture.py.
+It adds LIBRT_BREP_DEFER_TOPOLOGY=1 to LIBRT_BREP_DEFER_PREP=1
+with LIBRT_BREP_ROUTE_DIRECT=1 and LIBRT_BREP_ROUTE_PUBLISH=1.
+The new switch only acts on the deferred cache. Defaults and
+publication criteria are unchanged.
+
+The initial build publishes immutable surfaces, routing tables
+and a count test using the same two valid trim indices as the edge
+builder. Each pinned entry owns a second one-time initialization
+for edges, correspondence, discrepancy bounds, vertex fans and
+singleton repair candidates. The latter are separate from face
+routing data. Charge the added bytes to the entry and scene under
+the cache lock before publishing readiness. Eviction discards both
+stages together after the last pin. LIBRT_BREP_PROFILE=selective
+reports topology-build and topology-wait separately. Stage costs
+overlap the enclosing shot and optional solve.
+
+Require topology for a singleton or general prepared solve within
+the edge ledger capacity. Over capacity the existing rejection
+still applies to edge observations and singleton repair. The vertex
+path remains independent. Given a viable workspace, check the same
+line predicate against every valid source vertex point when fans
+are absent. A possible match forces construction before testing
+fan support. Explicit shot traces, audits and test transactions
+still request complete data. A failed proof has the same fallback
+as before.
+
+Compared the seven individual part views from the performance
+study below at both 256 and 512 square on Windows Release. Used
+the same depth 2, four workers and 35/25 view, three fresh rounds
+per size with rotated mode order, capture and profiling disabled.
+Upfront is GETTREE + PREP. Both selective modes include deferred
+work in SHOT. Ratios are medians of paired round ratios, summing
+times across parts before division. The rounds were variable.
+
+    SHOT wall                 256 square              512 square
+    part                 sel/F   new/F  new/sel   sel/F   new/F  new/sel
+    nut                  1.995   1.675   0.735    1.422   1.306   0.954
+    wheel                1.677   1.792   1.031    1.599   1.450   0.638
+    TSD03032             1.710   1.502   0.864    1.242   1.157   0.946
+    TSD01695             1.628   1.481   0.999    1.553   1.466   0.963
+    TSD02973             1.608   1.377   0.907    1.368   1.083   0.964
+    cage                 1.790   1.683   1.026    1.798   1.787   0.994
+    microphone           7.169   4.274   0.596    2.533   2.303   0.847
+    all                  2.016   1.875   0.829    1.583   1.376   0.900
+    all SHOT CPU         1.639   1.661   0.973    1.481   1.383   0.939
+    all upfront + SHOT
+        wall             1.914   1.816   0.838    1.548   1.363   0.902
+
+F is fast, sel is current selective and new is selective-topology.
+Median seconds across the seven parts
+
+    size  mode           upfront wall  SHOT wall   SHOT CPU   process wall
+     256  fast                  0.177      1.657      6.016         13.112
+          selective             0.187      3.548      9.859         14.625
+          on demand             0.220      2.940      9.578         13.766
+     512  fast                  0.331     12.018     41.188         30.529
+          selective             0.370     20.207     64.031         42.046
+          on demand             0.291     15.064     56.969         33.731
+
+All-part SHOT wall ratios to current selective were 1.068, 0.799,
+0.829 at 256 and 0.900, 1.046, 0.704 at 512. Ratios to fast were
+2.021, 1.612, 1.875 and 1.376, 1.656, 1.227. All exceeded 1.20.
+One round at each size lost ground to selective. The 256 microphone
+improved in all three pairs. Its 512 ratios ranged from 0.663 to
+2.262. Avoid inferring precise gains from these timings, especially
+on parts where both paths ultimately construct the same topology.
+
+All 126 timed images were repeatable. Current and on-demand
+selective agreed byte for byte at both sizes. Only TSD01695.s
+differed from fast, by six pixels at 256 and 16 pixels at 512.
+A separate diagnostic build raised only the capture cap to 65536.
+At 256 compared every one of 188800 primitive calls with the prior
+complete selective captures. Instance, ray, route, publication,
+fallback, event stop, counters and endpoint values agreed exactly.
+Preserved all 350 fast chords at most 0.032 mm including 116 on the
+cage and 43 on the microphone, and all six source-confirmed hits
+on TSD01695.s. The 512 comparison is image level only.
+
+At 256 the cage and TSD01695.s each built topology once. Eight
+workers at 512 also triggered one build on TSD02973.s. The other
+four parts still needed none. On the microphone the 17 singletons
+and 56 general solves at 256 grew to 57 and 229 at 512 without
+requiring topology. Repeated both cage and TSD01695.s at eight
+workers. Each image matched its four-worker selective control.
+
+A separate axis view of the cage (-a 0 -e 0, 512 square, 16
+workers) exercised contention during a late build. It recorded one
+topology build and three waits, 224 requests and 119547 calls.
+The selective control matched the image and counts. The deferred
+cylinder regression mixes regular and explicit full requests.
+It checks analytic endpoints, retention before and after demand,
+the charged byte delta, eviction at zero budget and subsequent
+missing-root recovery. No race detector was run.
+
 2026-12-29 SELECTIVE PREPARATION AND ROUTING COSTS
 
 Committed the preceding render study as cc9c316b7d. No change to
