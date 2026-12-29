@@ -74,6 +74,7 @@
 #include "../../librt_private.h"
 
 #include "./brep_local.h"
+#include "./brep_capture.h"
 #include "./analytic.h"
 #include "./brep_debug.h"
 
@@ -43948,11 +43949,19 @@ static int
 brep_try_prepared_partition(const struct brep_specific *bs,
     const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
     brep_hit_workspace &hits, int *uncertified_reason,
-    bool require_empty_partition = false)
+    brep_capture_decision *capture, bool require_empty_partition = false)
 {
     struct rt_brep_shot_trace trace;
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
 	tol, hits, require_empty_partition, true, brep_production_guide());
+    if (capture) {
+	capture->boxes = trace.stored_surface_boxes;
+	capture->overflow = trace.surface_box_overflow;
+	capture->workspace = trace.surface_workspace_exhausted;
+	capture->roots = trace.stored_local_roots;
+	capture->events = trace.stored_physical_events;
+	capture->stream_stage = trace.physical_event_regular_stream_failure_stage;
+    }
     if (uncertified_reason)
 	*uncertified_reason = trace.prepared_production_uncertified_reason;
     if (brep_shot_profile_enabled())
@@ -49229,7 +49238,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
     struct rt_brep_shot_trace *trace, bool allow_prepared,
     enum brep_selective_route_mode selective_mode,
     enum brep_legacy_root_fault_mode legacy_root_fault,
-    struct rt_brep_route_test_result *route_test)
+    struct rt_brep_route_test_result *route_test, brep_capture_decision *capture)
 {
     struct brep_specific* bs;
 
@@ -49321,13 +49330,18 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    prepared_fallback = RT_BREP_PREPARED_FALLBACK_NON_SOLID;
 	else
 	    prepared_fallback = brep_try_prepared_partition(bs, r, *rp, tol,
-		prepared_hits, &prepared_uncertified_reason);
+		prepared_hits, &prepared_uncertified_reason, capture);
     }
     if (initial_prepared)
 	profile.end_prepared(prepared_start, prepared_fallback,
 	    prepared_uncertified_reason);
     bool prepared_selected = initial_prepared &&
 	prepared_fallback == RT_BREP_PREPARED_FALLBACK_NONE;
+    if (capture && initial_prepared) {
+	capture->prepared(prepared_fallback, prepared_uncertified_reason);
+	if (prepared_selected)
+	    capture->published = "prepared";
+    }
     if (trace && prepared_selected)
 	trace->prepared_production_selected++;
     if (!trace && prepared_selected)
@@ -49583,7 +49597,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		    prepared_fallback = RT_BREP_PREPARED_FALLBACK_NON_SOLID;
 		else
 		    prepared_fallback = brep_try_prepared_partition(bs, r, *rp,
-			tol, prepared_hits, &prepared_uncertified_reason,
+			tol, prepared_hits, &prepared_uncertified_reason, capture,
 			require_empty_partition);
 		profile.end_prepared(prepared_profile_start, prepared_fallback,
 		    prepared_uncertified_reason);
@@ -49601,6 +49615,16 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		    RT_BREP_ROUTE_AUTHORITY_PREPARED;
 	    if (profile_route)
 		optional_nanoseconds = brep_shot_profile_now() - route_start;
+	}
+	if (capture) {
+	    capture->routed = 1;
+	    capture->risks = direct_decision.reason_flags;
+	    capture->refined = direct_decision.selective_refinement_attempted != 0;
+	    capture->complete = optional_complete;
+	    if (general_prepared_attempted)
+		capture->prepared(prepared_fallback, prepared_uncertified_reason);
+	    if (direct_optional_published)
+		capture->published = general_prepared_attempted ? "prepared" : "refined";
 	}
 	if (route_test) {
 	    route_test->decision = direct_decision;
@@ -50455,12 +50479,13 @@ rt_brep_shot_impl(struct soltab *stp, struct xray *rp,
     enum brep_selective_route_mode selective_mode,
     enum brep_legacy_root_fault_mode legacy_root_fault =
 	BREP_LEGACY_ROOT_FAULT_NONE,
-    struct rt_brep_route_test_result *route_test = NULL)
+    struct rt_brep_route_test_result *route_test = NULL,
+    brep_capture_decision *capture = nullptr)
 {
     const auto *bs = stp ? static_cast<const brep_specific *>(stp->st_specific) : nullptr;
     if (!bs || !stp->st_matp || !bs->local_users)
 	return brep_geometry_shot(stp, rp, ap, seghead, trace, allow_prepared,
-	    selective_mode, legacy_root_fault, route_test);
+	    selective_mode, legacy_root_fault, route_test, capture);
 
     struct xray local = *rp;
     const fastf_t *m = stp->st_matp;
@@ -50473,7 +50498,7 @@ rt_brep_shot_impl(struct soltab *stp, struct xray *rp,
     struct seg segments;
     BU_LIST_INIT(&segments.l);
     const int count = brep_geometry_shot(stp, &local, ap, &segments, trace,
-	allow_prepared, selective_mode, legacy_root_fault, route_test);
+	allow_prepared, selective_mode, legacy_root_fault, route_test, capture);
     struct seg *segment;
     for (BU_LIST_FOR(segment, seg, &segments.l)) {
 	for (auto *hit : {&segment->seg_in, &segment->seg_out}) {
@@ -50517,10 +50542,21 @@ rt_brep_shot(struct soltab *stp, struct xray *rp, struct application *ap,
 	    RT_FREE_SEG(segment, ap->a_resource);
 	}
     }
-    return rt_brep_shot_impl(stp, rp, ap, seghead, NULL, allow_prepared,
-	route_publish ? BREP_SELECTIVE_ROUTE_PUBLISH :
-	route_direct ? BREP_SELECTIVE_ROUTE_DIRECT :
-	BREP_SELECTIVE_ROUTE_DISABLED);
+    const auto mode = route_publish ? BREP_SELECTIVE_ROUTE_PUBLISH :
+	route_direct ? BREP_SELECTIVE_ROUTE_DIRECT : BREP_SELECTIVE_ROUTE_DISABLED;
+    auto *capture = brep_capture::enabled();
+    if (!capture || !stp || !stp->st_specific || !stp->st_dp || !stp->st_rtip)
+	return rt_brep_shot_impl(stp, rp, ap, seghead, NULL, allow_prepared, mode);
+
+    const auto *first = seghead->l.forw;
+    const auto *last = seghead->l.back;
+    brep_capture_decision decision;
+    const uint64_t start = brep_shot_profile_now();
+    const int result = rt_brep_shot_impl(stp, rp, ap, seghead, NULL, allow_prepared,
+	mode, BREP_LEGACY_ROOT_FAULT_NONE, nullptr, &decision);
+    capture->observe(stp, rp, ap, &seghead->l, first, last, result, decision,
+	brep_shot_profile_now() - start);
+    return result;
 }
 
 

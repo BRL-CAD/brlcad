@@ -45,6 +45,7 @@
 #include "brep_nurbs_fixture.h"
 #include "brep_planes.h"
 #include "../primitives/brep/brep_local.h"
+#include "../primitives/brep/brep_capture.h"
 
 
 struct ray_result {
@@ -909,7 +910,7 @@ shoot_test_intervals(struct rt_i *rtip, struct resource *resp, const sampled_ray
 {
     struct application ap;
     struct seg seghead;
-    struct xray xray;
+    struct xray xray = {};
     RT_APPLICATION_INIT(&ap);
     ap.a_rt_i = rtip;
     ap.a_resource = resp;
@@ -25936,6 +25937,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     const bool hybrid = study || BU_STR_EQUAL(mode, "--hybrid");
     const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
     const bool edge_study = BU_STR_EQUAL(mode, "--edge-study");
+    const bool production = BU_STR_EQUAL(mode, "--production-replay");
     const bool census = BU_STR_EQUAL(mode, "--ray-census");
     const bool shared_study = BU_STR_EQUAL(mode, "--shared-boundary-study");
     size_t shot = 0;
@@ -25960,6 +25962,21 @@ replay_partitions(const char *database, const char *region, const char *distance
 	return 1;
     }
 
+    std::map<std::string, soltab *> instances;
+    if (production) {
+	if (!brep_capture::sample_limit()) {
+	    free_prepared_model(model);
+	    bu_log("Production replay requires LIBRT_BREP_CAPTURE\n");
+	    return 1;
+	}
+	for (auto *instance : prepared_model_brep_solids(model)) {
+	    if (!instances.emplace(brep_capture_instance(instance), instance).second) {
+		free_prepared_model(model);
+		bu_log("Ambiguous production replay instance\n");
+		return 1;
+	    }
+	}
+    }
     moving_plane_audit audit;
     edge_replay_cache edge_cache;
     struct soltab *solid = nullptr;
@@ -25985,6 +26002,30 @@ replay_partitions(const char *database, const char *region, const char *distance
 		VINVALID(ray.origin) || VINVALID(ray.direction) ||
 		MAGNITUDE(ray.direction) <= VDIVIDE_TOL)
 	    break;
+	if (production) {
+	    // One more normalization can change boundary ownership. Preserve
+	    // the input bits and let the production wrapper handle transforms.
+	    int x, y, level;
+	    std::string instance;
+	    if (!(std::cin >> x >> y >> level >> instance))
+		break;
+	    const auto target = instances.find(instance);
+	    if (target == instances.end()) {
+		bu_log("No matching production replay instance\n");
+		break;
+	    }
+	    valid = shoot_test_intervals(model.rtip, &model.resp, ray, nullptr,
+		[&](xray *rp, application *ap, seg *head) {
+		    ap->a_x = x;
+		    ap->a_y = y;
+		    ap->a_level = level;
+		    ap->a_ray = *rp;
+		    return rt_obj_shot(target->second, rp, ap, head);
+		}) >= 0;
+	    if (!valid)
+		break;
+	    continue;
+	}
 	VUNITIZE(ray.direction);
 	if (census) {
 	    valid = replay_census(solid, model, ray, *trace, shot++);
@@ -26066,6 +26107,7 @@ main(int argc, char **argv)
 	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--hybrid") ||
 		    BU_STR_EQUAL(argv[arg_index], "--edge-study") ||
+		    BU_STR_EQUAL(argv[arg_index], "--production-replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--ray-census") ||
 		    BU_STR_EQUAL(argv[arg_index], "--shared-boundary-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--midpoint-study") ||
@@ -26185,7 +26227,7 @@ main(int argc, char **argv)
 	    "--nonisoparametric-only|--contact-trim-only|--defect-only|"
 	    "--throughput-only|--throughput-contact-only|--moving-planes-test] "
 	    "[--surface-tree-depth=0..%d]\n"
-	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study|--ray-census "
+	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study|--ray-census|--production-replay "
 	    "database object [tolerance]\n",
 	    argv[0], BREP_MAX_FT_DEPTH, argv[0]);
     if (interval_only) {

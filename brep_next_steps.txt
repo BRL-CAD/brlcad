@@ -9,6 +9,22 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER PRODUCTION CAPTURE AND REPLAY
+
+Use the existing production archive as the source of replay shots.
+Next break down event-class rejections by the first unresolved
+event, its source and the precise reason publication stopped.
+Keep the production decision and any later diagnostic rerun distinct.
+Preserve worker/serial linkage to the captured shot. Rank by total
+cost, interval disagreement and loss of valid thin chords. Verify a
+sample of successful and empty outcomes against independent geometry.
+
+For comparisons between policy settings, replay the same captured
+rays under both. Independent per-policy reservoirs cannot be paired
+by worker or serial. Keep exact same-policy replay as the control.
+Retain the directed selective publication on 25-near-1 and add
+a render control that exercises an actual optional publication.
+
 2026-12-28 AFTER THE MIXED-STREAM CENSUS
 
 Keep the boundary proof diagnostic. Concentrate on a reusable

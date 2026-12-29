@@ -14,6 +14,7 @@ execute_process(
     "LIBRT_CACHE=off"
     "LIBRT_BREP_SOLVER="
     "LIBRT_BREP_PROFILE=1"
+    "LIBRT_BREP_CAPTURE=2"
     "LIBRT_BREP_ROUTE_DIRECT="
     "LIBRT_BREP_ROUTE_PUBLISH="
     "LIBRT_BREP_ROUTE_PROFILE="
@@ -41,6 +42,27 @@ if("${selected_match}" STREQUAL "" OR "${uncertified_match}" STREQUAL "")
     "Profile did not exercise selected and uncertified populations\n${profile_log}"
   )
 endif()
+
+# The independent profile and capture must see the same production
+# decisions, including misses. Only the retained sample is capped.
+function(require_capture path reason expected)
+  string(REGEX MATCHALL
+    "BREP_CAPTURE_V1 group ${path} ${reason} [0-9]+ [01] [0-9]+ [0-9]+ [0-9]+"
+    groups "${profile_log}")
+  set(total 0)
+  foreach(group IN LISTS groups)
+    string(REGEX MATCH " ([0-9]+) [0-9]+ ([0-9]+)$" counts "${group}")
+    math(EXPR total "${total} + ${CMAKE_MATCH_1}")
+    if(NOT CMAKE_MATCH_2 EQUAL 2 AND NOT (CMAKE_MATCH_2 EQUAL 1 AND CMAKE_MATCH_1 EQUAL 1))
+      message(FATAL_ERROR "Unexpected sample size in ${group}")
+    endif()
+  endforeach()
+  if(NOT total EQUAL expected)
+    message(FATAL_ERROR "Captured ${total} ${path}/${reason} calls, expected ${expected}")
+  endif()
+endfunction()
+require_capture(prepared 0 "${selected_rays}")
+require_capture(fast 6 "${uncertified_rays}")
 
 function(require_histogram reason name metric unit finite_max expected_rays)
   string(REGEX MATCH

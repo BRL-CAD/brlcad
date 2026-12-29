@@ -42,7 +42,17 @@ file(
   "message(\"and image files generated during the benchmark analysis.\")\n"
 )
 
+if(BUILD_TESTING AND TARGET rt AND TARGET rt_brep_ray)
+  find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    brlcad_add_test(NAME rt_brep_capture COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_brep_capture.py")
+    set_property(TEST rt_brep_capture PROPERTY ENVIRONMENT
+      "BREP_CAPTURE_RT=$<TARGET_FILE:rt>" "BREP_CAPTURE_REPLAY=$<TARGET_FILE:rt_brep_ray>")
+  endif()
+endif()
+
 cmakefiles(
+  brep_capture.py
   brep_fcstd_check.py
   brep_gta02_microphone.csv
   brep_gta02_oracle.cmake
@@ -54,6 +64,7 @@ cmakefiles(
   brep_m35_r82.csv
   brep_markviii.csv
   brep_markviii_assembly.csv
+  brep_ray_census.py
   brep_replay.py
   brep_raytrace.cmake
   brep_raytrace_matrix.cmake
@@ -63,6 +74,7 @@ cmakefiles(
   CMakeLists.txt
   pixcmp_test.cmake
   run.sh
+  test_brep_capture.py
   try.sh
   viewdiff.sh
 )

@@ -11,6 +11,110 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 PRODUCTION CAPTURE AND REPLAY
+
+Start with the renderer and test executable from the same build.
+Use a fresh output directory per run. Python 3.10+ example
+
+    python bench/brep_capture.py render rt M1917.g MI107D_BearingCage.s \
+        bearing --size 64 --workers 2 --policy base --limit 32 --control
+    python bench/brep_capture.py replay rt_brep_ray M1917.g bearing/capture.json
+
+The driver runs one top object, one autoview and one policy per
+process. It clears inherited LIBRT_BREP_* switches, disables the
+prep and routing pack caches, enables shared instances and sets
+depth 2 by default. Policies are base, fast, refine, retry and
+selective (direct publication with deferred prep). --control
+also renders without capture and requires byte-identical PIX.
+The archive records the renderer and database digests, build
+banner, view arguments, policy and timings. Replay requires
+the same database bytes. A new build may replay an old archive.
+
+LIBRT_BREP_CAPTURE=K emits BREP_CAPTURE_V1 records to the log at
+normal process exit. Off by default. K ranges from 1 to 4096.
+Only the published rt_brep_shot transaction is instrumented.
+Passing the full diagnostic trace into that transaction would
+change early exits and routing behavior. Instead read selected
+fields from the solver's existing stack trace before it expires.
+Record attempts separately from actual publication. The captured
+segments are primitive outputs before Boolean evaluation.
+
+Each worker maintains counts, summed solver nanoseconds and
+the K lowest random priorities per outcome. Merge worker
+reservoirs at exit. Group by published path, fallback, terminal
+uncertified detail and hit or miss. A fallback value of -1 means
+no general prepared attempt. Values otherwise follow librt_private.h.
+Inclusion is kept/count per group. Omitted counts are explicit.
+The K lowest priorities across the merged groups are a uniform
+control subset, not additional shots. Worker and serial identify
+a shot within an archive. Scheduling can change the sample.
+
+--production-replay resolves the exact name and instance matrix
+under the original top object. It forwards model rays without
+another normalization through rt_obj_shot and the normal BREP
+entry point. The comparison checks complete replay coverage,
+pixel, recursion level, origin, direction, instance, distance
+tolerance, depth, routing and publication decisions, retained
+box/root/event counts, capacity flags, regular stream failure
+stage, return value and ordered segment endpoints. Numeric
+comparisons have no tolerance. Exclude time and worker scheduling.
+A match establishes reproducibility, not geometric correctness.
+
+M1917.g, seven source-checked components from bench/brep_m1917.csv,
+normal shading (-B -R -l 2), 35/25 degrees, 64 square, two workers,
+depth 2, K=32. Each policy saw 12549 primitive calls including 7574
+nonempty results. The 14 images matched their respective capture-off
+controls and each other within each view. All 1479 samples replayed
+exactly. These counts describe primitive calls after scene culling.
+The earlier part-local thickness census includes all grid pixels.
+
+    component                     calls   base/refine     base/refine
+                                          fallbacks       samples
+    BR317_BodyNut625USS.s          1858    153  152         98   96
+    TSD01980.s                     1826    291  277        118  103
+    E169_EP169Def_Wheel252A.s      1997    184  183         97   96
+    TSD03032.s                     1723    275  205        131  111
+    TSD01695.s                     1471      0    0         64   64
+    TSD02973.s                     1815    151  134        128  118
+    MI107D_BearingCage.s           1859    178  140        137  118
+    total                         12549   1232 1091        773  706
+
+    terminal decision             base    refine
+    prepared                     11317     11458
+    event class                    980      1033
+    Krawczyk uniqueness            126        12
+    corrector                      125        46
+    local workspace                  1         0
+
+These are complete group totals. The samples alone would overstate
+the frequency of rare outcomes. Event rejection dominates fallback
+count. Successful calls account for over 94 percent of aggregate
+primitive time in both runs. These runs overlapped other work.
+Use separate timing trials before attributing speed changes.
+
+Controls and limitations
+
+* Captured all 110 calls of a 16-square render of
+  recursive_child_linkage_complex_subtractions.s in nurbs_csg.g
+  for each policy. All five matched their disabled images and
+  exact replays. Selective routing ran without publishing a
+  correction. A directed selective production call on TSD01695.s
+  25-near-1, shifted back 100 mm along the line, did publish a
+  prepared result. Exact replay matched that decision and chord.
+* In a separate test, place two copies in one region.
+  Translate one and rotate and translate the other. All 358
+  calls matched across the two instance matrices (192 and 166).
+* With both executables on PATH run bench/test_brep_capture.py.
+  It exercises render, thinning and replay, then rejects a
+  truncated log, missing shot, altered endpoint and changed
+  fallback. The histogram CTest independently compares the
+  selected and uncertified counts to the existing profiler.
+* Six alternating pairs on the same fixture, 192 square, two
+  workers, 15121 calls, K=32, 164 retained. Median SHOT elapsed
+  was 4.151 seconds off and 4.506 on. Median CPU was 8.063 and
+  8.820. All twelve PIX files matched. Elapsed ranges overlapped
+  (3.09-5.33 and 3.91-4.86). Do not infer a general overhead bound.
+
 2026-12-28 SHARED BOUNDARIES IN MIXED CROSSING STREAMS
 
 The test executable accepts --ray-census database object tolerance.
