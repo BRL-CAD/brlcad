@@ -81,6 +81,29 @@ brep_preserves_pair(const Hits &prior, size_t old, const Hits &retry, size_t i,
 }
 
 
+// Both replay endpoints must agree with the independent support
+// enclosures and the surviving crossing must keep its direction.
+template <typename Hit, typename Hits, typename Interval>
+inline bool
+brep_singleton_matches(const Hit &survivor, const Hits &retry,
+    const Interval bounds[2], double tolerance)
+{
+    if (retry.size() != 2 || !(retry[0].dist < retry[1].dist) ||
+	    !(bounds[0].maximum < bounds[1].minimum) ||
+	    !std::isfinite(tolerance) || tolerance < 0.0)
+	return false;
+    for (size_t i = 0; i < 2; ++i) {
+	if (retry[i].face != survivor.face ||
+		!(std::fabs(retry[i].dist - bounds[i].minimum) <= tolerance) ||
+		!(std::fabs(retry[i].dist - bounds[i].maximum) <= tolerance))
+	    return false;
+    }
+    const auto &match = retry[0].direction == survivor.direction ? retry[0] : retry[1];
+    return match.direction == survivor.direction &&
+	std::fabs(match.dist - survivor.dist) <= tolerance;
+}
+
+
 // Accept a single additional interval only when it restores the specific
 // discarded crossing. Never splice the witness into the replayed hits.
 template <typename Hits, typename Hit>

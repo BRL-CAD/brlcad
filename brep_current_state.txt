@@ -11,6 +11,58 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS BOUNDED SINGLETON RECOVERY
+
+At depth 2 use grazing-singleton in brep_capture.py to extend
+grazing-local. LIBRT_BREP_UNMATCHED_GRAZING=singleton enables both
+checks. No change to the default or to prepared proof authority.
+
+A single clean grazing crossing left after cleanup and crack repair
+cannot be emitted as a partition. When the prepared pass stops on
+a local near miss or Krawczyk uniqueness, try to bound each stored
+root independently. Require a direction-consistent Krawczyk enclosure
+on an identity NURBS chart. Classify the entire outward-rounded UV
+cell against the trims, including the roots classified outside.
+Require one entry and one exit on the surviving face, with strictly
+separated axial bounds. Existing physical events must agree. Reject
+workspace overflow, unsupported charts and unresolved trim cells.
+
+Use the existing local depth-5 replay in both directions. Require a
+single chord on that face. Check the survivor's direction and distance
+and compare each replay endpoint to both limits of its own enclosure
+within T. Capture reports singleton and retains the original prepared
+stop. These are local proofs. Neither the replay nor the root checks
+exclude a completely unobserved component.
+
+All 44 previously empty face 40 shots now match, with maximum endpoint
+error below 3.6e-9 mm. The 22 chords range from 0.0183065 to 0.2331403
+mm. Of these shots, 24 stopped on a near miss and 20 on uniqueness.
+A first experiment accepting only clean prepared hits fixed 34. The
+remaining ten have a near hit whose entire enclosed cell lies inside
+the face. The original surviving fast crossing must still be clean.
+Depth 3 recovered all 44 by replay. Depths 4 and 5 found these chords
+directly. The earlier depth regression on face 48 still applies.
+
+    Depth 2 directed disagreements      grazing-local   grazing-singleton
+    Original angle sweep, 350                     100                  56
+    Matched exterior controls, 88                   0                   0
+    Additional angles and offsets, 120             38                   8
+    Earlier gear probes, 68                         0                   0
+    Eleven-part survey, 12312                     120                 120
+    Earlier nine-part qualification, 7046           0                   0
+
+For each previously empty line use the opposite normal offset at
+the same magnitude and at 2T. Separately rotate the same face 40
+tangent from 32 through 68 degrees in four degree steps and use
+both signs of T/20, T/2 and 1.5T. Verify source partitions in both
+directions. Check the center and quarter points in each new interval
+and gap. All 30 additional recoveries matched. All 148 exterior shots
+stayed empty without replay. Only the 74 successful repairs changed
+partitions. All 380 above-T analytic chords and 15 of 38 below T
+matched as before. Four-worker 64 by 64 renders of the same five
+parts and three views made 20394 calls without a retry and produced
+identical pixels. These are incidence checks, not a speed guarantee.
+
 2026-12-29 WINDOWS GEAR GRAZING RECOVERY AND INDEPENDENT ROOT COVERAGE
 
 Use grazing-local in brep_capture.py for candidate-local plus

@@ -1409,6 +1409,23 @@ check_brep_recovery()
     const partition split = {{1}, {3}, {3 + thin}, {4}};
     const double cuts[] = {1, 3, 3 + thin, 4};
 
+    // A singleton needs two disjoint enclosures, including the mate
+    // which was completely missing from the first solve.
+    struct interval { double minimum; double maximum; };
+    const partition pair = {{1, face, entry}, {1 + thin, face, exit}};
+    const interval bounds[] = {{1, 1}, {1 + thin, 1 + thin}};
+    const interval touching[] = {{1, 1 + thin}, {1 + thin, 1 + thin}};
+    const interval wide[] = {{1, 1}, {1 + thin, 1 + 2 * tolerance}};
+    const partition other = {{1, face, entry}, {1 + thin, face + 1, exit}};
+    if (!brep_singleton_matches(pair.front(), pair, bounds, tolerance) ||
+	    !brep_singleton_matches(pair.back(), pair, bounds, tolerance) ||
+	    brep_singleton_matches(pair.front(), pair, touching, tolerance) ||
+	    brep_singleton_matches(pair.front(), pair, wide, tolerance) ||
+	    brep_singleton_matches(pair.front(), other, bounds, tolerance) ||
+	    brep_singleton_matches(complete.back(), pair, bounds, tolerance) ||
+	    brep_singleton_matches(pair.front(), complete, bounds, tolerance))
+	return false;
+
     // Require the actual discarded crossing, even if the old chord
     // was thinner than the endpoint tolerance.
     const partition appended = {{3}, {3 + thin}, {4, face, entry}, {5, face, exit}};

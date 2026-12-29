@@ -9,6 +9,20 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE SINGLETON STUDY
+
+* Keep grazing-singleton opt-in at initial depth 2. Preserve the
+  angle 45 and 36 controls and their exterior counterparts. Require
+  independent root and trim evidence before retrying an empty ray.
+* Of 56 remaining directed gear discrepancies, 40 lose a separate
+  chord and 16 displace an endpoint. Next investigate the 28 lost
+  chords with one discarded near hit. Ten pairs lie on face 40 and
+  18 cross from face 1 to face 40. The current route skips a prepared
+  solve on 24 of 28. Measure a diagnostic request on this population
+  and ordinary renders before allowing any new publication. Check
+  both incident charts and preserve every existing material interval.
+  Treat the 12 multiple discards and endpoint changes separately.
+
 2026-12-29 AFTER THE GEAR COVERAGE STUDY
 
 * Keep grazing-local opt-in and depth 2 as the comparison point.

@@ -24300,16 +24300,20 @@ brep_whole_replay(struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
-// Only the crossing actually discarded by winding cleanup is evidence.
-// A near-trim observation elsewhere in the stream can be unrelated.
+// Test the actual unpaired crossing, whether retained as a singleton
+// or discarded by winding cleanup. Other near-trim hits can be unrelated.
 static bool
-brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray)
+brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray, bool singleton)
 {
-    static const bool enabled = []() {
+    enum class scope { disabled, partial, both };
+    static const auto mode = []() {
 	const char *setting = getenv("LIBRT_BREP_UNMATCHED_GRAZING");
-	return setting && BU_STR_EQUAL(setting, "local");
+	if (setting && BU_STR_EQUAL(setting, "singleton"))
+	    return scope::both;
+	return setting && BU_STR_EQUAL(setting, "local") ? scope::partial : scope::disabled;
     }();
-    if (!enabled || !lost.face || lost.hit != brep_hit::CLEAN_HIT ||
+    if (mode == scope::disabled || (singleton && mode != scope::both) ||
+	    !lost.face || lost.hit != brep_hit::CLEAN_HIT ||
 	    lost.trimmed || !std::isfinite(lost.dist))
 	return false;
     const double slope = fabs(VDOT(lost.normal, ray.r_dir));
@@ -24322,6 +24326,9 @@ brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray)
 struct brep_recovery_events {
     size_t count = 0;
     double distances[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS];
+    int singleton_face = -1;
+    brep_interval chord[2];
+    bool singleton_supported = false;
 };
 
 
@@ -24341,14 +24348,15 @@ brep_recover_events(struct brep_specific *bs, const BBNode *const *leaves,
 	    return method::whole;
 	return method::disabled;
     }();
-    if ((!lost && mode == method::disabled) || prior.size() % 2)
+    const bool singleton = events.singleton_supported;
+    if (!singleton && ((!lost && mode == method::disabled) || prior.size() % 2))
 	return false;
     if (capture)
 	capture->refined = 1;
     namespace sp = brep_selective_profile;
     const uint64_t start = sp::begin();
     bool complete;
-    if (lost || mode == method::local) {
+    if (singleton || lost || mode == method::local) {
 	// Spend just the remaining adaptive depth in each visible UV cell.
 	// The grid does not reproduce adaptive split directions or culling.
 	const size_t levels = BREP_RECOVERY_DEPTH - bs->surface_tree_depth_limit;
@@ -24360,15 +24368,20 @@ brep_recover_events(struct brep_specific *bs, const BBNode *const *leaves,
 	complete = brep_whole_replay(bs, ray, xray, tol, result);
     }
     const double tolerance = brep_solid_event_parameter_tolerance(xray, tol);
-    const bool accepted = complete && (lost ?
-	brep_unmatched_pair_matches(prior, result, *lost, tolerance) :
-	brep_recovery_matches(prior, result, events.distances, events.count, tolerance));
+    const auto matches = [&]() {
+	if (singleton)
+	    return brep_singleton_matches(prior.front(), result, events.chord, tolerance);
+	if (lost)
+	    return brep_unmatched_pair_matches(prior, result, *lost, tolerance);
+	return brep_recovery_matches(prior, result, events.distances, events.count, tolerance);
+    };
+    const bool accepted = complete && matches();
     sp::end(sp::recovery_attempt, start);
     if (!accepted)
 	return false;
     sp::record(sp::recovery_success);
     if (capture)
-	capture->published = lost ? "unmatched" : "recovered";
+	capture->published = singleton ? "singleton" : lost ? "unmatched" : "recovered";
     return true;
 }
 
@@ -29225,6 +29238,15 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
 }
 
 
+static brep_interval
+brep_enclosure_domain(const ON_Interval &domain, const brep_subdivision_box &enclosure, int d)
+{
+    return brep_interval_add({domain.Min(), domain.Min()},
+	brep_interval_multiply(brep_interval_difference(domain.Max(), domain.Min()),
+	    {enclosure.minimum[d], enclosure.maximum[d]}));
+}
+
+
 // Only narrow a diagnostic copy. The trace retains the original proof.
 extern "C" bool
 _rt_brep_edge_root_bounds_test(const struct soltab *stp, const fastf_t origin[3],
@@ -29248,9 +29270,7 @@ _rt_brep_edge_root_bounds_test(const struct soltab *stp, const fastf_t origin[3]
     auto box = *parent;
     for (int d = 0; d < 2; ++d) {
 	const auto &domain = bs->surface_spans[root->span_index].surface_domain[d];
-	const auto uv = brep_interval_add({domain.Min(), domain.Min()},
-	    brep_interval_multiply(brep_interval_difference(domain.Max(), domain.Min()),
-		{enclosure.minimum[d], enclosure.maximum[d]}));
+	const auto uv = brep_enclosure_domain(domain, enclosure, d);
 	if (!(parent->uv_min[d] < uv.minimum && uv.maximum < parent->uv_max[d]))
 	    return false;
 	box.uv_min[d] = uv.minimum;
@@ -45313,6 +45333,69 @@ brep_production_guide()
 }
 
 
+// The general solve may have stopped on another face or failed to
+// isolate a whole component. Re-prove the individual roots, including
+// any exterior ones, without assuming the failed partition was sound.
+static bool
+brep_singleton_support(const struct brep_specific *bs, const ON_Ray &ray,
+    const struct rt_brep_shot_trace &trace, brep_recovery_events &recovery)
+{
+    if (trace.local_trim_failures || trace.local_cluster_overflow ||
+	    trace.local_root_candidates != trace.stored_local_roots)
+	return false;
+    bool found[2] = {};
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	const int face = root.face_index;
+	const auto *record = brep_face_surface_record(bs, face);
+	if (!record || !record->supported || record->nurb_form_status != 1 ||
+		(size_t)face >= bs->ctrees.size() || !bs->ctrees[face])
+	    return false;
+
+	brep_subdivision_box enclosure;
+	double low, high;
+	int sign;
+	if (!brep_trace_tight_local_event_mode(bs, ray, root, false, false,
+		low, high, sign, nullptr, nullptr, &enclosure))
+	    return false;
+	ON_Interval cell[2];
+	const auto &span = bs->surface_spans[root.span_index];
+	for (int d = 0; d < 2; ++d) {
+	    const auto uv = brep_enclosure_domain(span.surface_domain[d], enclosure, d);
+	    cell[d] = ON_Interval(uv.minimum, uv.maximum);
+	}
+	bool trimmed;
+	if (!bs->ctrees[face]->classifyCell(cell[0], cell[1], 0.0, trimmed) ||
+		root.trim_status != (trimmed ? 1 : 0))
+	    return false;
+	if (trimmed)
+	    continue;
+	// A near hit is eligible only after the entire root enclosure
+	// has been classified inside the trim on the original chart.
+	if (face != recovery.singleton_face ||
+		(root.hit_class != brep_hit::CLEAN_HIT && root.hit_class != brep_hit::NEAR_HIT) ||
+		!(fabs(root.normal_dot) > BREP_GRAZING_DOT_TOL))
+	    return false;
+	const size_t side = root.direction == brep_hit::ENTERING ? 0 : 1;
+	if (found[side])
+	    return false;
+	found[side] = true;
+	recovery.chord[side] = {low, high};
+    }
+    if (!found[0] || !found[1] || !(recovery.chord[0].maximum < recovery.chord[1].minimum))
+	return false;
+    // Do not discard an existing physical event to make the pair fit.
+    for (size_t i = 0; i < trace.stored_physical_events; ++i) {
+	const auto &event = trace.physical_events[i];
+	const auto &bound = recovery.chord[event.direction == brep_hit::ENTERING ? 0 : 1];
+	if (event.face_index != recovery.singleton_face ||
+		!(bound.minimum <= event.dist && event.dist <= bound.maximum))
+	    return false;
+    }
+    return true;
+}
+
+
 static int
 brep_try_prepared_partition(const struct brep_specific *bs,
     const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
@@ -45323,11 +45406,21 @@ brep_try_prepared_partition(const struct brep_specific *bs,
     struct rt_brep_shot_trace trace;
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
 	tol, hits, require_empty_partition, true, brep_production_guide());
-    if (recovery && fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
-	    !trace.physical_event_overflow && !trace.surface_box_overflow &&
-	    !trace.surface_workspace_exhausted && !trace.local_root_overflow &&
-	    (trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR ||
-	     trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS)) {
+    const bool bounded = recovery && !trace.physical_event_overflow &&
+	!trace.surface_box_overflow && !trace.surface_workspace_exhausted &&
+	!trace.local_root_overflow;
+    const bool uniqueness = fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+	trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS;
+    if (bounded && recovery->singleton_face >= 0) {
+	const auto &stop = trace.event_stop;
+	const bool near_miss = fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS &&
+	    stop.source_kind == RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT &&
+	    stop.root_index >= 0 && (size_t)stop.root_index < trace.stored_local_roots &&
+	    trace.local_roots[stop.root_index].hit_class == brep_hit::NEAR_MISS;
+	recovery->singleton_supported = (near_miss || uniqueness) &&
+	    brep_singleton_support(bs, ray, trace, *recovery);
+    } else if (bounded && (uniqueness || (fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+	    trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR))) {
 	for (size_t i = 0; i < trace.stored_physical_events; ++i) {
 	    const double t = trace.physical_events[i].dist;
 	    if (!std::isfinite(t))
@@ -51379,6 +51472,10 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	const auto partition = classify_partition(fixed_hits);
 	/* Account for routing and bounded replay separately from cleanup. */
 	profile.end_cleanup();
+	if (partition == brep_fast_partition::singleton && selective_publish &&
+		selective_direct_evaluate && !route_observations.root_overflow &&
+		brep_unmatched_grazing(fixed_hits.front(), *rp, true))
+	    recovery.singleton_face = fixed_hits.front().face->m_face_index;
 	run_direct_routing(partition);
 	// Preserve the stronger physical event check when both triggers
 	// apply. Neither fallback changes a prepared certification failure.
@@ -51391,8 +51488,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    !(direct_decision.qualification_flags & RT_BREP_ROUTE_QUAL_UNSUPPORTED) &&
 	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_ENTER] +
 	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_LEAVE] == 1 &&
-	    brep_unmatched_grazing(lost, *rp);
-	if (direct_optional_published || ((discrepancy || retry_grazing) &&
+	    brep_unmatched_grazing(lost, *rp, false);
+	if (direct_optional_published || ((discrepancy || retry_grazing || recovery.singleton_supported) &&
 		brep_recover_events(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,
 		    fixed_hits, recovery, prepared_hits, capture, retry_grazing ? &lost : nullptr)))
 	    return profile.emit([&]() {
