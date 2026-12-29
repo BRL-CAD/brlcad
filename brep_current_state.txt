@@ -11,6 +11,64 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS DISCARDED NEAR HIT AUDIT
+
+Use near-hit-audit in brep_capture.py for grazing-singleton plus
+LIBRT_BREP_NEAR_HIT_AUDIT=1. Render writes near-hit-audit.log beside
+capture.json. Each line reports one supported partial partition with
+one discarded untrimmed NEAR_HIT. No slope filter on the lost hit.
+An entry on a planar face can have a missing exit on a curved face.
+The audit repeats the unrestricted prepared request even if already
+attempted and tests local depth-5 replay when depth remains. Separate
+workspaces supply diagnostics only. Published intersections and
+capture decisions are unchanged.
+
+At depth 2 on OJ2_LeftGear.s, 14 source lines in both directions
+
+    Added chord endpoints        shots   prepared complete   replay match
+    Faces 1 and 40                  18                   0             18
+    Both on face 40                 10                   0             10
+
+Only four of 28 originally requested prepared work. Forcing all 28
+gave 24 event-class stops and four uniqueness stops. The prepared
+roots are useful even on failure. Check the individual Krawczyk
+enclosures, original-chart trim cells and signs. CurveTree could
+not classify 32 of 130 cells, including the 18 face 1 entries,
+ten exterior face 1 roots and four retained face 3 endpoints.
+
+Independently count crossings on the converted face loops. Use the
+positive V ray and subdivide rational Bezier trim spans whose hulls
+could touch the cell. Bound interval work to 4096 visits per root
+and depth 24. Restrict to supported identity charts without periodic
+images. Label a displaced join separately, even if a connector within
+the UV fuzz neighborhood cannot affect parity. The largest observed
+face 3 join gap was 9.16e-15 UV. This is a conditional diagnostic on
+the converted curves, not a proof of exact source closure. All 56
+new endpoints classified inside without a displaced join. Every
+face 1 exterior root classified outside. Check the original FreeCAD
+face at each candidate and all four cell corners. All agreed.
+
+The 112 interior bounds were ordered, with alternating directions.
+Every replay restored exactly one chord, preserved the earlier
+interval and agreed with its reverse. Worst source error 3.21e-8 mm
+against a 5e-6 mm limit. Local checks do not prove the absence of
+unseen components, especially after a uniqueness stop.
+
+Repeat the offset study at angles 76 through 120 in steps of four
+degrees with both signs of T/20, T/2 and 1.5T. Exclude two lines
+where source cuts missed material at the center. Of 140 remaining
+shots, 26 triggered. All 26 replays restored the missing chord and
+matched the source. In the 12312-shot oblique survey the audit ran
+on 18 cotter and 16 mattock shots. None passed the extra-chord
+check. Published endpoints did not change on either survey or the
+350-shot rotation set. No trigger on 20394 calls in 15 ordinary
+renders. All paired fresh images were byte-identical.
+
+Use fresh PIX paths on Windows. The rt restart path reopens an
+existing file with O_RDWR and r+. Reusing a path introduced CR bytes
+before LF even on a control run without the audit. This separate
+output issue remains open.
+
 2026-12-29 WINDOWS BOUNDED SINGLETON RECOVERY
 
 At depth 2 use grazing-singleton in brep_capture.py to extend

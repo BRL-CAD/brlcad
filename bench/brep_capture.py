@@ -45,6 +45,7 @@ SELECTIVE_INTERVALS = dict(SELECTIVE_PROOF, DIRECTIONAL_INTERVAL_REUSE="1")
 REFINE_CONTRACT = {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"}
 REFINE_CONTRACT_EARLY = dict(REFINE_CONTRACT, EARLY_CONTRACTION="1")
 CANDIDATE = dict(SELECTIVE_INTERVALS, **REFINE_CONTRACT_EARLY)
+GRAZING_SINGLETON = dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="singleton")
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -62,7 +63,8 @@ POLICIES = {
     "candidate-whole": dict(CANDIDATE, EVENT_RECOVERY="whole"),
     "candidate-local": dict(CANDIDATE, EVENT_RECOVERY="local"),
     "grazing-local": dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="local"),
-    "grazing-singleton": dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="singleton"),
+    "grazing-singleton": GRAZING_SINGLETON,
+    "near-hit-audit": dict(GRAZING_SINGLETON, NEAR_HIT_AUDIT="1"),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",
              "box_overflow", "workspace_exhausted", "roots", "events",
@@ -207,6 +209,11 @@ def render(args):
         raise ValueError("unexpected production tree depth")
     # The executable alone does not identify the solver in a shared build.
     build_lines = log.splitlines()
+    if args.policy == "near-hit-audit":
+        with (args.output / "near-hit-audit.log").open("w", encoding="utf-8") as stream:
+            for line in build_lines:
+                if line.startswith("BREP near audit "):
+                    print(line, file=stream)
     library = next((line for line in build_lines if "The BRL-CAD Ray-Tracing Library" in line), "")
     compilation = next((line.strip() for line in build_lines if "Compilation " in line), "")
     archive = dict(format=FORMAT, model_sha256=digest(args.database), library=library, compilation=compilation,

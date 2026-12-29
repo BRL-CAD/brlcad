@@ -45333,6 +45333,35 @@ brep_production_guide()
 }
 
 
+// Return the first failed check so that a trim ambiguity is distinct
+// from failure to enclose a transverse support root.
+static const char *
+brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
+    const rt_brep_trace_local_root &root, brep_interval &bound, ON_Interval cell[2])
+{
+    const int face = root.face_index;
+    const auto *record = brep_face_surface_record(bs, face);
+    if (!record || !record->supported || record->nurb_form_status != 1 ||
+	    (size_t)face >= bs->ctrees.size() || !bs->ctrees[face])
+	return "chart";
+
+    brep_subdivision_box enclosure;
+    int sign;
+    if (!brep_trace_tight_local_event_mode(bs, ray, root, false, false,
+	    bound.minimum, bound.maximum, sign, nullptr, nullptr, &enclosure))
+	return "support";
+    const auto &span = bs->surface_spans[root.span_index];
+    for (int d = 0; d < 2; ++d) {
+	const auto uv = brep_enclosure_domain(span.surface_domain[d], enclosure, d);
+	cell[d] = ON_Interval(uv.minimum, uv.maximum);
+    }
+    bool trimmed;
+    if (!bs->ctrees[face]->classifyCell(cell[0], cell[1], 0.0, trimmed))
+	return "indeterminate";
+    return root.trim_status == (trimmed ? 1 : 0) ? nullptr : "disagree";
+}
+
+
 // The general solve may have stopped on another face or failed to
 // isolate a whole component. Re-prove the individual roots, including
 // any exterior ones, without assuming the failed partition was sound.
@@ -45347,28 +45376,11 @@ brep_singleton_support(const struct brep_specific *bs, const ON_Ray &ray,
     for (size_t i = 0; i < trace.stored_local_roots; ++i) {
 	const auto &root = trace.local_roots[i];
 	const int face = root.face_index;
-	const auto *record = brep_face_surface_record(bs, face);
-	if (!record || !record->supported || record->nurb_form_status != 1 ||
-		(size_t)face >= bs->ctrees.size() || !bs->ctrees[face])
-	    return false;
-
-	brep_subdivision_box enclosure;
-	double low, high;
-	int sign;
-	if (!brep_trace_tight_local_event_mode(bs, ray, root, false, false,
-		low, high, sign, nullptr, nullptr, &enclosure))
-	    return false;
+	brep_interval bound;
 	ON_Interval cell[2];
-	const auto &span = bs->surface_spans[root.span_index];
-	for (int d = 0; d < 2; ++d) {
-	    const auto uv = brep_enclosure_domain(span.surface_domain[d], enclosure, d);
-	    cell[d] = ON_Interval(uv.minimum, uv.maximum);
-	}
-	bool trimmed;
-	if (!bs->ctrees[face]->classifyCell(cell[0], cell[1], 0.0, trimmed) ||
-		root.trim_status != (trimmed ? 1 : 0))
+	if (brep_check_root_cell(bs, ray, root, bound, cell))
 	    return false;
-	if (trimmed)
+	if (root.trim_status == 1)
 	    continue;
 	// A near hit is eligible only after the entire root enclosure
 	// has been classified inside the trim on the original chart.
@@ -45380,7 +45392,7 @@ brep_singleton_support(const struct brep_specific *bs, const ON_Ray &ray,
 	if (found[side])
 	    return false;
 	found[side] = true;
-	recovery.chord[side] = {low, high};
+	recovery.chord[side] = bound;
     }
     if (!found[0] || !found[1] || !(recovery.chord[0].maximum < recovery.chord[1].minimum))
 	return false;
@@ -45393,6 +45405,187 @@ brep_singleton_support(const struct brep_specific *bs, const ON_Ray &ray,
 	    return false;
     }
     return true;
+}
+
+
+// Count crossings of the positive V ray independently of the trim
+// tree. A span wholly ahead has the parity of its two endpoints,
+// even if the interior crosses the ray several times. Subdivide only
+// when its hull could touch the root cell.
+static bool
+brep_audit_trim_span(const ON_BezierCurve &curve, const ON_Interval cell[2],
+    double low, double high, unsigned int depth, size_t &remaining, bool &inside)
+{
+    if (!remaining)
+	return false;
+    --remaining;
+    const ON_2dPoint zero(0.0, 0.0);
+    const int order = curve.CVCount();
+    brep_interval numerator[2][BREP_DIRECT_BEZIER_MAX_ORDER];
+    brep_interval weight[BREP_DIRECT_BEZIER_MAX_ORDER];
+    brep_interval uv[2];
+    if (!brep_interval_trim_curve_data(curve, zero, low, high, numerator, weight) ||
+	    !brep_interval_trim_uv_hull(numerator, weight, order, zero, uv))
+	return false;
+    if (uv[0].maximum < cell[0].Min() || uv[0].minimum > cell[0].Max() ||
+	    uv[1].maximum < cell[1].Min())
+	return true;
+    if (uv[1].minimum > cell[1].Max()) {
+	for (int i : {0, order - 1}) {
+	    brep_interval u;
+	    if (!brep_interval_divide(numerator[0][i], weight[i], u))
+		return false;
+	    if (u.maximum < cell[0].Min())
+		inside = !inside;
+	    else if (!(u.minimum > cell[0].Max()))
+		return false;
+	}
+	return true;
+    }
+    if (!depth)
+	return false;
+    const double mid = (low + high) * 0.5;
+    return brep_audit_trim_span(curve, cell, low, mid, depth - 1, remaining, inside) &&
+	brep_audit_trim_span(curve, cell, mid, high, depth - 1, remaining, inside);
+}
+
+
+static const char *
+brep_audit_trim_cell(const ON_BrepFace &face, const ON_Interval cell[2],
+    size_t &visited, double &gap)
+{
+    if (face.IsClosed(0) || face.IsClosed(1))
+	return "periodic";
+    // Bound both the total work per root and the subdivision stack.
+    constexpr size_t budget = 4096;
+    constexpr unsigned int depth = 24;
+    size_t remaining = budget;
+    // Keep a displaced join explicit. A short connector cannot
+    // change parity if its entire neighborhood misses the half-ray.
+    const auto join_clear = [&](const ON_3dPoint &a, const ON_3dPoint &b) {
+	if (brep_exact_equal(a.x, b.x) && brep_exact_equal(a.y, b.y))
+	    return true;
+	gap = std::max(gap, a.DistanceTo(b));
+	return gap <= BREP_UV_DIST_FUZZ &&
+	    (std::max(a.x, b.x) + BREP_UV_DIST_FUZZ < cell[0].Min() ||
+	     std::min(a.x, b.x) - BREP_UV_DIST_FUZZ > cell[0].Max() ||
+	     std::max(a.y, b.y) + BREP_UV_DIST_FUZZ < cell[1].Min());
+    };
+    bool have_outer = false, outer = false, inner = false;
+    std::vector<brep_trim_span> spans;
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const auto *loop = face.Loop(i);
+	if (!loop || !loop->TrimCount() ||
+		(loop->m_type != ON_BrepLoop::outer && loop->m_type != ON_BrepLoop::inner))
+	    return "loop";
+	bool inside = false;
+	ON_3dPoint first, previous;
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const auto *trim = loop->Trim(j);
+	    if (!trim || !brep_prepare_trim_spans(*trim, spans) ||
+		    !brep_trim_spans_cover(spans, 0, spans.size(), trim->Domain()))
+		return "curve";
+	    for (const auto &span : spans) {
+		const auto start = span.curve.PointAt(0.0);
+		if (!j && &span == &spans.front())
+		    first = start;
+		else if (!join_clear(previous, start))
+		    return "join";
+		previous = span.curve.PointAt(1.0);
+		if (!brep_audit_trim_span(span.curve, cell, 0.0, 1.0, depth, remaining, inside))
+		    return remaining ? "ambiguous" : "budget";
+	    }
+	}
+	if (!join_clear(previous, first))
+	    return "join";
+	if (loop->m_type == ON_BrepLoop::outer) {
+	    have_outer = true;
+	    outer |= inside;
+	} else {
+	    inner |= inside;
+	}
+    }
+    visited = budget - remaining;
+    if (!have_outer)
+	return "loop";
+    if (gap > 0.0)
+	return outer && !inner ? "joined-inside" : "joined-outside";
+    return outer && !inner ? "inside" : "outside";
+}
+
+
+// Use private output workspaces even when the normal route already
+// attempted certification. This audit never supplies hits to the caller.
+static void
+brep_audit_near_hit(const struct brep_specific *bs, const BBNode *const *leaves,
+    size_t count, const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
+    const brep_hit_workspace &prior, const brep_hit &lost)
+{
+    static const bool enabled = []() {
+	const char *setting = getenv("LIBRT_BREP_NEAR_HIT_AUDIT");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
+    if (!enabled || !lost.face || lost.trimmed || !std::isfinite(lost.dist))
+	return;
+
+    const uint64_t start = brep_shot_profile_now();
+    if (bs->lazy_topology && !bs->lazy_topology->edge_overflow)
+	brep_require_topology(bs, tol);
+    rt_brep_shot_trace trace;
+    brep_hit_workspace prepared;
+    const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray, tol,
+	prepared, false, true, brep_production_guide());
+    const uint64_t solved = brep_shot_profile_now();
+    const double tolerance = brep_solid_event_parameter_tolerance(xray, tol);
+    struct bu_vls report = BU_VLS_INIT_ZERO;
+    bu_vls_printf(&report, "BREP near audit origin=%.17g,%.17g,%.17g "
+	    "direction=%.17g,%.17g,%.17g lost=%d,%d,%.17g fallback=%d detail=%d "
+	    "reason=%s incomplete=%d solve_ns=%llu",
+	    V3ARGS(xray.r_pt), V3ARGS(xray.r_dir), lost.face->m_face_index,
+	    (int)lost.direction, lost.dist, fallback, trace.prepared_production_uncertified_reason,
+	    trace.event_stop.reason ? trace.event_stop.reason : "-",
+	    (trace.local_root_overflow || trace.surface_box_overflow ||
+	     trace.surface_workspace_exhausted || trace.local_trim_failures ||
+	     trace.local_root_candidates != trace.stored_local_roots) ? 1 : 0,
+	    (unsigned long long)(solved - start));
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	brep_interval bound = {};
+	ON_Interval cell[2] = {ON_Interval::EmptyInterval, ON_Interval::EmptyInterval};
+	const char *failure = brep_check_root_cell(bs, ray, root, bound, cell);
+	size_t visited = 0;
+	double gap = 0.0;
+	const char *parity = cell[0].IsIncreasing() && cell[1].IsIncreasing() ?
+	    brep_audit_trim_cell(bs->brep->m_F[root.face_index], cell, visited, gap) : "unavailable";
+	bu_vls_printf(&report, " root=%d,%d,%d,%d,%d,%.17g,%.17g,%.17g,%s,"
+		"%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%s,%llu,%.17g",
+		root.face_index, root.span_index, root.direction, root.hit_class,
+		root.trim_status, root.dist, root.uv[0], root.uv[1], failure ? failure : "ok",
+		bound.minimum, bound.maximum, cell[0].Min(), cell[0].Max(),
+		cell[1].Min(), cell[1].Max(), parity, (unsigned long long)visited, gap);
+    }
+    const auto report_candidate = [&](const char *method, const brep_hit_workspace &hits) {
+	bu_vls_printf(&report, " %s=%d", method,
+		brep_unmatched_pair_matches(prior, hits, lost, tolerance) ? 1 : 0);
+	for (size_t i = 0; i < hits.size(); ++i)
+	    bu_vls_printf(&report, ",%d,%.17g", hits[i].face ? hits[i].face->m_face_index : -1,
+		    hits[i].dist);
+    };
+    if (fallback == RT_BREP_PREPARED_FALLBACK_NONE)
+	report_candidate("prepared", prepared);
+    if (bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH) {
+	const size_t levels = BREP_RECOVERY_DEPTH - bs->surface_tree_depth_limit;
+	size_t selected = 0, mismatches = 0;
+	brep_hit_workspace replay;
+	const uint64_t begin = brep_shot_profile_now();
+	const bool complete = brep_selective_refined_legacy_partition(leaves, count, bs,
+		ray, xray, tol, replay, selected, mismatches, levels, levels);
+	bu_vls_printf(&report, " replay_ns=%llu", (unsigned long long)(brep_shot_profile_now() - begin));
+	if (complete)
+	    report_candidate("replay", replay);
+    }
+    bu_log("%s\n", bu_vls_addr(&report));
+    bu_vls_free(&report);
 }
 
 
@@ -51480,14 +51673,16 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	// Preserve the stronger physical event check when both triggers
 	// apply. Neither fallback changes a prepared certification failure.
 	const bool discrepancy = recovery.count > fixed_hits.size();
-	const bool retry_grazing = !direct_optional_published && !discrepancy &&
-	    partition == brep_fast_partition::partial &&
+	const bool single_discard = partition == brep_fast_partition::partial &&
 	    selective_publish && selective_direct_evaluate &&
 	    !fixed_leaf_overflow && !route_observations.root_overflow &&
-	    bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH &&
 	    !(direct_decision.qualification_flags & RT_BREP_ROUTE_QUAL_UNSUPPORTED) &&
 	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_ENTER] +
-	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_LEAVE] == 1 &&
+	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_LEAVE] == 1;
+	if (single_discard && lost.hit == brep_hit::NEAR_HIT)
+	    brep_audit_near_hit(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol, fixed_hits, lost);
+	const bool retry_grazing = single_discard && !direct_optional_published && !discrepancy &&
+	    bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH &&
 	    brep_unmatched_grazing(lost, *rp, false);
 	if (direct_optional_published || ((discrepancy || retry_grazing || recovery.singleton_supported) &&
 		brep_recover_events(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,

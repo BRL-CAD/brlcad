@@ -9,6 +9,21 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE NEAR HIT AUDIT
+
+* Keep the audit diagnostic. Next evaluate opt-in bounded recovery
+  for a single discarded near hit on an otherwise retained partition.
+  Start with the 24 event-class stops on the gear. Require independent
+  interior bounds, trim checks on both faces, ordered directions,
+  compatibility with prior physical events, exactly one matching
+  added chord and intact old material and gaps in both directions.
+  Treat displaced joins explicitly. Keep the four uniqueness stops
+  separate until the remaining boxes can be accounted for.
+* Exercise the 26 additional positives and the 34 cotter and mattock
+  controls. Measure ordinary incidence. Do not use a successful replay
+  alone to authorize a change. Multiple discards and displaced
+  endpoints remain separate investigations.
+
 2026-12-29 AFTER THE SINGLETON STUDY
 
 * Keep grazing-singleton opt-in at initial depth 2. Preserve the
