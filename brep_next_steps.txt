@@ -9,6 +9,19 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER GUARDED EXTERIOR RECOVERY
+
+* Keep exterior-guarded opt-in. Investigate whether a bounded UV
+  enclosure can be transferred from the NURBS form to the original
+  trim chart on the cotter. Inventory unsupported mappings across
+  the remaining exterior cases first. Reuse regular coverage and
+  trim parity. Do not infer whole-cell parity from a point sample.
+* Preserve the camera-ray correction and all prior rescues. Keep
+  the gear refusals and test both original origins, especially the
+  one-sided mattock result. Treat isolated grazing voids as a
+  separate problem. Measure extra prepared requests and disputed
+  unit cam cost alongside ordinary views before changing defaults.
+
 2026-12-29 AFTER THE MATTOCK CROSSING STUDY
 
 * Prioritize a bounded, opt-in check of retained trimmed near misses

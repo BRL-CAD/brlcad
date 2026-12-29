@@ -11,6 +11,90 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS GUARDED EXTERIOR RECOVERY
+
+Use exterior-guarded in brep_capture.py. This adds
+LIBRT_BREP_EXTERIOR_RECOVERY=1 to near-hit-unique. Default settings
+and the old comparison policy are unchanged.
+
+Keep the original bounded stream on selective direct solid shots
+with a near miss. Request evidence only if a NEAR_MISS survives in
+an even fast partition after cleanup and crack repair. Require the
+untrimmed raw observations to alternate and finish outside. A miss
+must be more than two matching tolerances from its neighbors. Leave
+closer pairs to the existing crack handling. Skip unsupported and
+periodic charts before requesting a solve. This avoided 14 futile
+requests on the filler alone.
+
+Reuse the ordinary prepared pass or request one for evidence. Leave
+its publication gate and existing recovery precedence intact. On an
+event-class stop, require the same bounded regular coverage, direction
+checks, root contraction and whole-cell trim parity as near-hit
+recovery. Retain the original fallback in capture. Only the new
+publication path has the label exterior.
+
+Replay the same leaves in the opposite direction from the same
+origin. Require each removal to match one exterior enclosure
+uniquely in both streams and require all prior endpoints to occur in
+the original stream. Publish the untrimmed raw hits only when both
+directions match all ordered interior bounds by face, sense and
+distance and straddle each intervening material or void midpoint.
+This permits an empty replacement only when no interior roots remain.
+Never splice in a new hit. Failed checks retain the original result.
+
+Depth 2 directed comparisons against near-hit-unique on Windows
+
+    Sample                      shots   prior errors   remaining
+    Oblique survey              12312            120          89
+    Mattock plane offsets         180             40          24
+    Gear rotation                 350             28          28
+    Gear separate offsets         140             10          10
+    Earlier nine parts           7046              0           0
+
+All 47 changes matched both source references to within 1.6e-12 mm.
+No previously correct partition regressed. Of 102 potential survey
+corrections in the point study, 31 passed the production guards.
+These resolved 11 losses and 20 additions. The unit cam recovered
+14 shots, face cog and driver cap six each, and mattock five. Twelve
+corrections removed a spurious interval on an empty line. The point
+study overestimates coverage on surfaces where an identity mapping
+between parameter charts cannot be established. The cotter had no
+accepted changes. Keep unsupported charts unresolved.
+
+In the full database, the 125.307831 and 93.772532 mm mattock losses
+were corrected in both directions. On f12-14-1e-05 only the reverse
+origin qualified. The forward origin still stops on uniqueness.
+Same-origin reversal does not guarantee origin invariance. Both
+bridged voids remain unchanged. Neither gear set lost a previous
+recovery. All 418 analytic results matched, including 380 of 380
+above tolerance and 15 of 38 below it.
+
+Fifteen four-worker 64 by 64 renders produced identical pixels.
+One of 20394 primitive calls changed. At azimuth 17, elevation 31,
+pixel (42,32) on IZ144Def_UnitCam, the second entry moved from
+8.112094 to 6.892155 mm. The source solid independently confirmed
+the additional 1.219939 mm. See render17-31-64-42-32 in the oblique
+fixture. Pixel equality alone would miss this correction.
+
+Four alternating pairs in the same build, one warm-up line excluded.
+Median summed per-shot times in ms, including recovery. Use the
+median of 12 repeats per run on disputed lines and two per run on
+the 864 ordinary grid shots per component. The disputed samples
+include only the lines implicated by the exterior point study.
+
+    Sample                   shots   near-hit-unique   exterior-guarded
+    Mattock disputed            20             7.332              7.907
+    Cotter disputed             34            28.171             27.290
+    Unit cam disputed           24            63.017             92.799
+    Mattock grid               864             3.097              2.943
+    Cotter grid                864             5.825              5.322
+    Unit cam grid              864             9.306              9.465
+
+The unit cam disputed sample cost 47% more, with all paired ratios
+between 1.35 and 1.50. Ordinary grids varied in both directions.
+These measurements exclude preparation and process startup. The
+grazing sample does not estimate normal render frequency.
+
 2026-12-29 WINDOWS MATTOCK CROSSINGS AND CLEANUP
 
 Use rt_brep_ray --surface-tree-depth=2 --crossing-study with the

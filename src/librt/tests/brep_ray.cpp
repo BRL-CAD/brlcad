@@ -1431,6 +1431,7 @@ check_brep_recovery()
 	double dist;
 	int face = 0;
 	side direction = entry;
+	bool trimmed = false;
     };
     using partition = std::vector<endpoint>;
     constexpr double tolerance = 0.0005;
@@ -1485,6 +1486,26 @@ check_brep_recovery()
 	side direction;
 	bool joined;
     };
+    // A retained near miss may be the only apparent mate. Removing
+    // it must leave complete material intervals even for thin chords.
+    const endpoint miss{2, face, exit, true};
+    const partition raw = {pair[0], pair[1], miss};
+    const endpoint adjacent{pair[1].dist + thin, face, exit, true};
+    if (!brep_exterior_candidate(raw, entry, tolerance) ||
+	    brep_exterior_candidate(partition{pair[0], miss}, entry, tolerance) ||
+	    brep_exterior_candidate(partition{miss, pair[1]}, entry, tolerance) ||
+	    brep_exterior_candidate(partition{pair[0], pair[1], adjacent}, entry, tolerance))
+	return false;
+
+    const std::vector<witness> exterior = {{{2, 2}, face, exit, false}};
+    const std::vector<witness> ambiguous(2, exterior.front());
+    if (!brep_exterior_match(miss, miss, exterior, tolerance) ||
+	    brep_exterior_match(miss, miss, ambiguous, tolerance) ||
+	    brep_exterior_match(miss, endpoint{2, face, entry}, exterior, tolerance) ||
+	    brep_exterior_match(miss, endpoint{2, face + 1, exit}, exterior, tolerance) ||
+	    brep_exterior_match(miss, endpoint{2 + 2 * tolerance, face, exit}, exterior, tolerance))
+	return false;
+
     const partition separated = {{3, face, entry}, {4, face, exit},
 	{4 + thin, face, entry}, {5, face, exit}};
     partition replay = {{1, face, entry}, {2, face + 1, exit}};

@@ -138,22 +138,68 @@ brep_unmatched_pair_matches(const Hits &prior, const Hits &retry,
 }
 
 
+template <typename Hit, typename Root>
+inline bool
+brep_matches_bound(const Hit &hit, const Root &root, double tolerance)
+{
+    return hit.face == root.face && hit.direction == root.direction &&
+	std::fabs(hit.dist - root.bound.minimum) <= tolerance &&
+	std::fabs(hit.dist - root.bound.maximum) <= tolerance;
+}
+
+
+// Reject incomplete streams before requesting an expensive prepared
+// solve. Keep possible crack pairs untouched. A separation greater
+// than two matching radii also prevents two removals using one root.
+template <typename Hits, typename Direction>
+inline bool
+brep_exterior_candidate(const Hits &raw, Direction entering, double tolerance)
+{
+    bool expect_entry = true;
+    for (size_t i = 0; i < raw.size(); ++i) {
+	const auto &hit = raw[i];
+	if (i && (hit.trimmed || raw[i - 1].trimmed) &&
+		!(hit.dist - raw[i - 1].dist > 2.0 * tolerance))
+	    return false;
+	if (hit.trimmed)
+	    continue;
+	if ((hit.direction == entering) != expect_entry)
+	    return false;
+	expect_entry = !expect_entry;
+    }
+    return expect_entry;
+}
+
+
+// Both observations must identify the same exterior root uniquely.
+template <typename Hit, typename Roots>
+inline bool
+brep_exterior_match(const Hit &forward, const Hit &reverse, const Roots &roots, double tolerance)
+{
+    bool found = false;
+    for (const auto &root : roots) {
+	const bool first = brep_matches_bound(forward, root, tolerance);
+	const bool second = brep_matches_bound(reverse, root, tolerance);
+	if (first != second || (first && found))
+	    return false;
+	found |= first;
+    }
+    return found;
+}
+
+
 // A close replay can still slide a thin gap past its original midpoint.
 // Check both the ordered support bounds and the material on either side.
-template <typename Hits, typename Hit, typename Roots>
+template <typename Hits, typename Roots>
 inline bool
-brep_near_pair_matches(const Hits &prior, const Hits &retry, const Hit &lost,
-    const Roots &roots, double tolerance, size_t &added)
+brep_matches_stream(const Hits &retry, const Roots &roots, double tolerance)
 {
-    if (roots.size() != retry.size() ||
-	    !brep_unmatched_pair_matches(prior, retry, lost, tolerance, &added))
+    if (roots.size() != retry.size())
 	return false;
     for (size_t i = 0; i < retry.size(); ++i) {
 	const auto &root = roots[i];
 	const auto &hit = retry[i];
-	if (hit.face != root.face || hit.direction != root.direction ||
-		!(std::fabs(hit.dist - root.bound.minimum) <= tolerance) ||
-		!(std::fabs(hit.dist - root.bound.maximum) <= tolerance))
+	if (!brep_matches_bound(hit, root, tolerance))
 	    return false;
 	if (i) {
 	    const double left = roots[i - 1].bound.maximum;
@@ -163,6 +209,18 @@ brep_near_pair_matches(const Hits &prior, const Hits &retry, const Hit &lost,
 		return false;
 	}
     }
+    return true;
+}
+
+
+template <typename Hits, typename Hit, typename Roots>
+inline bool
+brep_near_pair_matches(const Hits &prior, const Hits &retry, const Hit &lost,
+    const Roots &roots, double tolerance, size_t &added)
+{
+    if (!brep_unmatched_pair_matches(prior, retry, lost, tolerance, &added) ||
+	    !brep_matches_stream(retry, roots, tolerance))
+	return false;
     // Never rely on a roundoff-sized join to add material.
     if (roots[added].joined || roots[added + 1].joined ||
 	    (added && !(prior[added - 1].dist < retry[added].dist)) ||
