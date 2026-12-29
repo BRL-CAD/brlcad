@@ -41,20 +41,23 @@ MAX_SAMPLES = 4096  # LIBRT_BREP_CAPTURE worker bound
 SELECTIVE = {"ROUTE_DIRECT": "1", "ROUTE_PUBLISH": "1", "DEFER_PREP": "1"}
 SELECTIVE_TOPOLOGY = dict(SELECTIVE, DEFER_TOPOLOGY="1")
 SELECTIVE_PROOF = dict(SELECTIVE_TOPOLOGY, DIRECTIONAL_PROOF_CACHE="1")
+SELECTIVE_INTERVALS = dict(SELECTIVE_PROOF, DIRECTIONAL_INTERVAL_REUSE="1")
+REFINE_CONTRACT = {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"}
+REFINE_CONTRACT_EARLY = dict(REFINE_CONTRACT, EARLY_CONTRACTION="1")
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
     "refine": {"REFINEMENT_MIDPOINT": "1"},
     "contract": {"EVENT_CONTRACTION": "1"},
-    "refine-contract": {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"},
+    "refine-contract": REFINE_CONTRACT,
     "early": {"EARLY_CONTRACTION": "1"},
-    "refine-contract-early": {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1",
-                              "EARLY_CONTRACTION": "1"},
+    "refine-contract-early": REFINE_CONTRACT_EARLY,
     "retry": {"REFINEMENT_MIDPOINT": "retry"},
     "selective": SELECTIVE,
     "selective-topology": SELECTIVE_TOPOLOGY,
     "selective-proof": SELECTIVE_PROOF,
-    "selective-intervals": dict(SELECTIVE_PROOF, DIRECTIONAL_INTERVAL_REUSE="1"),
+    "selective-intervals": SELECTIVE_INTERVALS,
+    "candidate": dict(SELECTIVE_INTERVALS, **REFINE_CONTRACT_EARLY),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",
              "box_overflow", "workspace_exhausted", "roots", "events",

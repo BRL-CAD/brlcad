@@ -9,6 +9,26 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER WINDOWS CANDIDATE PARTITION CHECKS
+
+* Keep the candidate policy opt-in. The initial depth of 2 is a
+  cost choice. No depth or successful reversal guarantees coverage.
+  Keep the 618 directed short chords and all analytic above-T
+  controls as regression gates.
+* Prototype a bounded retry when a prepared attempt fails and
+  its stored physical event count exceeds the endpoint count of
+  the entire fast fallback. Cover corrector and uniqueness stops.
+  Compare a separate depth-5 whole-ray replay with equivalent
+  local refinement of implicated fast cells. Do not mutate a
+  shared SurfaceTree or splice partial prepared and fast results.
+  Preserve an explicit unresolved outcome when proof is required.
+* Test contacts, duplicate seam observations, paired omissions
+  with no detected events and ordinary successful rays. Use new
+  independently checked solids and views. Report false triggers,
+  missed intervals, timing and additional memory. The observed
+  depth-5 recovery is specific to the tested geometry. It is
+  not a basis for globally raising the default depth.
+
 2026-12-29 AFTER BOX-LOCAL DIRECTIONAL INTERVAL REUSE
 
 Keep LIBRT_BREP_DIRECTIONAL_INTERVAL_REUSE opt-in. The Jacobian

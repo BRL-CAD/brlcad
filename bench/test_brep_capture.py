@@ -54,6 +54,11 @@ class CaptureTest(unittest.TestCase):
             result[key] = shot, groups[shot["group"]]
         return result
 
+    def assert_close_endpoints(self, left, right):
+        self.assertEqual(len(left), len(right))
+        for a, b in zip(left, right):
+            self.assertAlmostEqual(a, b, delta=5e-6)  # brep_replay.py threshold in mm
+
     def assert_same_shots(self, base, actual):
         self.assertEqual(base.keys(), actual.keys())
         for key, (before, group) in base.items():
@@ -200,9 +205,7 @@ class CaptureTest(unittest.TestCase):
         for key, (before, group) in base.items():
             after, outcome = trial[key]
             left, right = before["endpoints"], after["endpoints"]
-            self.assertEqual(len(left), len(right))
-            for a, b in zip(left, right):
-                self.assertAlmostEqual(a, b, delta=5e-6)  # brep_replay.py threshold in mm
+            self.assert_close_endpoints(left, right)
             if group["published"] != outcome["published"]:
                 self.assertEqual(group["fallback"], brep_capture.EVENT_CLASS)
                 self.assertEqual(outcome["published"], "prepared")
@@ -234,6 +237,20 @@ class CaptureTest(unittest.TestCase):
         original = at_threshold("base")
         for policy in ("contract", "early"):
             self.assertEqual(original, at_threshold(policy))
+
+    def test_candidate_replay(self):
+        # Compare whole partitions even when the two policies choose
+        # different publication paths. Include empty rays in the sample.
+        data, _, _ = self.capture("candidate", 16 * 16)
+        self.assertFalse(any(group["omitted"] for group in data["groups"]))
+        self.assertTrue(any(shot["routed"] for shot in data["shots"]))
+        self.assertTrue(any(not shot["endpoints"] for shot in data["shots"]))
+        _, prepared, _ = brep_capture.observe(
+            self.replay, self.db, data, data["shots"], "refine-contract-early",
+            data["shots"][0]["tolerance"])
+        for shot, control in zip(data["shots"], prepared, strict=True):
+            self.assertEqual(shot["ray"], control["ray"])
+            self.assert_close_endpoints(shot["endpoints"], control["endpoints"])
 
     def test_production_replay(self):
         data, path, command = self.capture("base", 4)

@@ -60,6 +60,7 @@ cmakefiles(
   brep_havoc_edges.csv
   brep_m1917.csv
   brep_m1917_bearing.csv
+  brep_m1917_depth.csv
   brep_m1917_events.csv
   brep_m35_disputed.csv
   brep_m35_r82.csv

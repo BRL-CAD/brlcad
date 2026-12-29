@@ -18,6 +18,8 @@ import statistics
 import subprocess
 import sys
 
+import brep_capture
+
 
 def lines(row, offset):
     """Return each oriented ray and its start on the survey's distance axis."""
@@ -309,7 +311,12 @@ def replay(args, region, rows, details=None):
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
         actuals = [trial[args.primary] for trial in trials]
     else:
-        modes = solver_environments() if args.compare_solvers else {"current": None}
+        # Unspecified policies continue to inherit the caller's environment.
+        if args.compare_solvers:
+            modes = solver_environments()
+        else:
+            env = brep_capture.environment(args.policy, args.depth, 0) if args.policy else None
+            modes = {"current": env}
         shots = {mode: list(shoot(args, region, data, starts, env))
                  for mode, env in modes.items()}
         actuals = shots["selective" if args.compare_solvers else "current"]
@@ -383,6 +390,8 @@ def main():
     parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
     trials = parser.add_mutually_exclusive_group()
+    trials.add_argument("--policy", choices=sorted(brep_capture.POLICIES),
+                        help="use a capture policy in isolation for ordinary partition replay")
     trials.add_argument("--shared-boundary-study", action="store_true",
                         help="audit unassisted shared knot and seam proofs alongside normal replay")
     trials.add_argument("--edge-study", action="store_true",
@@ -412,6 +421,8 @@ def main():
                         help="override the raytracer's model tolerance in mm "
                              "without changing the comparison threshold")
     args = parser.parse_args()
+    if args.policy and (args.compare_solvers or args.moving_planes):
+        parser.error("--policy requires ordinary partition replay")
     if (args.edge_study or args.shared_boundary_study) and (args.compare_solvers or args.moving_planes):
         parser.error("Boundary and edge studies run their own prepared trace")
     if args.warm_cycles < 0 or (args.warm_cycles and not args.experiment):

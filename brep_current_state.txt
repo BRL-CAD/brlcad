@@ -11,6 +11,116 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS CANDIDATE AND INDEPENDENT PARTITION CHECKS
+
+The candidate policy is defined in bench/brep_capture.py. Start at
+SurfaceTree depth 2. Use selective-intervals (direct routing and
+publication, deferred preparation and topology, the four-entry
+proof cache and per-box interval reuse) plus refine-contract-early
+(refinement midpoint = 1, bounded event contraction and the early
+regular-stream proof). The midpoint setting is the refinement guide,
+not the one-shot corrector retry. Use shared instances, zero routing
+pack budget and disk cache off for comparisons. This policy is for
+qualification only. No changes to production defaults or automatic
+depth selection.
+
+Windows Release on ddf734031c, T = 0.0005 mm. For each directed
+shot compare every ordered endpoint within 0.000005 mm against
+both source directions. Use --production-replay with one primitive
+instance per run. Reference distances use the forward origin.
+Reverse shots start 300 mm farther along the line and are mapped
+back to the same axis. Use the original M1917.FCStd solids with
+Open CASCADE 8.0.1.2. Check single solid, validity, orientation at
+infinity and self-intersection. Intersect the whole line and
+classify open intervals between cuts with 1e-7 mm kernel precision.
+Use actual forward and reverse origins. Keep ambiguous references
+out of the success count. All source checks completed. The source
+is independent of the converted representation. These checks do
+not certify the entire conversion.
+
+Survey of 2467 lines through the cage, wheel, nut, TSD01695.s,
+TSD02973.s and TSD03032.s, each in both directions. Include the
+307 short-chord lines and six recovered misses from the previous
+256 renders, samples of single and multiple intervals and empty
+results, saved controls, transverse displacements and new oblique
+lines. Exclude TSD01980.s due to conversion disagreement and the
+self-intersecting microphone. This sample deliberately emphasizes
+difficult cases. Its fractions do not estimate render frequencies.
+
+    Missing intervals in 4934 directed shots    depth 2    3    4    5
+    fast                                            270  244   46    -
+    base (current prepared-first default)            54   56    0    -
+    refine-contract-early                             2    4    0    -
+    candidate                                         2    4    0    0
+
+Every mismatch in this table lost an entire interval. There were
+1102 source-empty shots. All 618 directed source chords at most
+0.032 mm survived in each comparison, down to 0.00003299 mm.
+At depth 2 the candidate published 278 prepared answers and made
+four corrector and four event-class fallbacks. Both missed shots
+were the same line in opposite directions. The omitted interval
+was 1.083 mm long. Depth 3 also lost a 0.870 mm interval that
+depth 2 found. Agreement on reversal did not detect either loss.
+
+The analytic chord inventory is separate. At each depth 0 through
+6 all 380 directed cases above T matched with the candidate,
+including thin voids, tandem chords, poles and exterior controls.
+Maximum endpoint error stayed below 9.35e-8 mm. The 38 half-T
+controls had 22 or 23 differences per depth. No guarantee for
+sub-tolerance intervals follows from the observed tank results.
+
+Candidate misses by SurfaceTree depth on additional cage lines.
+These are separate targeted samples around two failing lines.
+The probes vary transverse position. The angular set adds small
+direction changes. The holdout changes angle and approach distance.
+The last set varies displacement around a new uniqueness failure.
+
+    set                   directed   depth 2    3    4    5    6
+    transverse probes          512       118  252   48    0    0
+    angular                    256        80  152   30    0    0
+    holdout                    384       100  158   76    0    0
+    uniqueness neighborhood    192       158  162  158    0    0
+
+Over the survey and additional sets, 6278 directed shots, depth 2
+missed 458 intervals. Depth 3 missed 728 and depth 4 missed 312.
+Depth 5 matched all 6278 with maximum endpoint error below 9.77e-8 mm.
+Opposite directions agreed even on all these misses. A corrector
+failure alone would have triggered 758 retries at depth 2 and missed
+12 losses after a Krawczyk uniqueness failure. In particular the
+holdout line 81-39 lost about 0.883 mm of material both ways.
+
+A stronger empirical signal is available after a failed prepared
+attempt. Compare stored physical events in that attempt with the
+number of endpoints in the complete fast fallback. The capture
+records these as events and the length of endpoints. The failing
+cage cases have three or four events and two endpoints. Do not
+require a particular root count, reason, parity or expected number
+of chords. At depth 2 this signal flagged all 458 losses and zero
+matching shots. The final 96 lines were generated after choosing
+this broader trigger. It identified all 158 misses in those 192
+directed shots. The evidence is concentrated on one part.
+
+Simulating a single whole-ray retry at depth 5 for just those 458
+shots matched every reference. Every one of those depth-5 answers
+came from the fast path and 312 still had an uncertified prepared
+attempt. A deeper tree changes the fast solver's seeds. It does
+not complete the proof. Stored events can include contacts and
+duplicates or omit a whole pair. The discrepancy justifies another
+check, never an extra hit, permission to publish a partial solution
+or a universal guarantee. A ray that never requests certification
+cannot use this warning. Retry cost has not been measured.
+
+Reproduce four representative lines from the repository root with
+
+    python bench/brep_fcstd_check.py M1917.FCStd bench/brep_m1917_depth.csv
+    python bench/brep_replay.py rt_brep_ray M1917.g bench/brep_m1917_depth.csv \
+        --model-tolerance 0.0005 --policy candidate --depth N
+
+Use N = 2, 3, 4, 5, 6. Nonzero exits at the first three depths
+are expected on this revision. Ordinary replay lost 6, 8, 4, 0, 0
+of the eight directed shots respectively. Keep the original
+bearing regressions alongside these new probes.
+
 2026-12-29 BOX-LOCAL DIRECTIONAL INTERVAL REUSE
 
 Committed the proof cache and directional profiling as 5fdeaa90d6.
