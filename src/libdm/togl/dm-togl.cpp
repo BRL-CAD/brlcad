@@ -33,11 +33,6 @@
 #include "tcl.h"
 #include "tk.h"
 #include "togl/togl.h"
-#if !defined(_WIN32) && !defined(MAC_OSX_TK)
-#  include <X11/Xproto.h>
-#  include <X11/Xutil.h>
-#  define DM_TOGL_X11
-#endif
 
 #include "bu/malloc.h"
 #include "bu/str.h"
@@ -62,8 +57,6 @@ BRLCAD_DIAGNOSTIC_POP
 }
 
 #include "../include/gl_text.h"
-
-#define TOGL_WIDGET_CMD "togl3d"
 
 extern "C" struct dm dm_togl;
 
@@ -137,84 +130,27 @@ togl_present(void *data)
     return BRLCAD_OK;
 }
 
-#ifdef DM_TOGL_X11
-static int
-togl_configure(struct dm *dmp, int force)
-{
-    const int old_width = dm_get_width(dmp);
-    const int old_height = dm_get_height(dmp);
-    if (dm_gl_configure(dmp, force) != BRLCAD_OK)
-	return BRLCAD_ERROR;
-    /* GLX may keep drawing at the old size until a swap after a resize. */
-    if (old_width != dm_get_width(dmp) || old_height != dm_get_height(dmp))
-	return togl_present(dm_gl_data(dmp));
-    return BRLCAD_OK;
-}
-#endif
-
-#ifdef DM_TOGL_X11
-/* Some GLX providers expose the presented image only through the X window,
- * while GL_FRONT reads an empty buffer. */
-static int
-togl_capture_window(struct togl_vars *vars, unsigned char **image, int flip, int alpha)
-{
-    *image = NULL;
-    Tk_Window tkwin = Togl3d_TkWindow(togl_widget(vars));
-    const int width = dm_get_pixel_width(vars->dmp);
-    const int height = dm_get_pixel_height(vars->dmp);
-    if (!tkwin || width <= 0 || height <= 0)
-	return BRLCAD_ERROR;
-
-    /* X refuses to read a window that is hidden or partly off the screen,
-     * and Tk exits on X errors nobody handles. */
-    Tk_ErrorHandler handler = Tk_CreateErrorHandler(Tk_Display(tkwin),
-	BadMatch, X_GetImage, -1, NULL, NULL);
-    XImage *captured = XGetImage(Tk_Display(tkwin), Tk_WindowId(tkwin),
-	0, 0, width, height, AllPlanes, ZPixmap);
-    Tk_DeleteErrorHandler(handler);
-    if (!captured)
-	return BRLCAD_ERROR;
-    const unsigned long masks[3] = {captured->red_mask, captured->green_mask, captured->blue_mask};
-    if (!masks[0] || !masks[1] || !masks[2]) {
-	XDestroyImage(captured);
-	return BRLCAD_ERROR;
-    }
-
-    const size_t channels = alpha ? 4 : 3;
-    *image = (unsigned char *)bu_malloc((size_t)width * height * channels, "X window image");
-    unsigned char *output = *image;
-    for (int row = 0; row < height; ++row) {
-	const int source_row = flip ? row : height - row - 1;
-	for (int column = 0; column < width; ++column, output += channels) {
-	    const unsigned long pixel = XGetPixel(captured, column, source_row);
-	    for (size_t i = 0; i < 3; ++i) {
-		/* Dividing by a mask's lowest bit shifts its channel down. */
-		const unsigned long unit = masks[i] & (~masks[i] + 1);
-		output[i] = (unsigned char)((pixel & masks[i]) / unit * 255 / (masks[i] / unit));
-	    }
-	    if (alpha)
-		output[3] = 255;
-	}
-    }
-    XDestroyImage(captured);
-    return BRLCAD_OK;
-}
-#endif
-
 /* Read the presented frame: after a swap the back buffer no longer holds
  * the image the user sees. */
 static int
 togl_capture(void *data, unsigned char **image, int flip, int alpha)
 {
     struct togl_vars *vars = (struct togl_vars *)data;
-    if (togl_make_current(vars) != BRLCAD_OK)
+    const int width = dm_get_pixel_width(vars->dmp);
+    const int height = dm_get_pixel_height(vars->dmp);
+    const int channels = alpha ? 4 : 3;
+    *image = NULL;
+    if (width <= 0 || height <= 0)
 	return BRLCAD_ERROR;
-    glFinish();
-#ifdef DM_TOGL_X11
-    return togl_capture_window(vars, image, flip, alpha);
-#else
-    return gl_capture_buffer(vars->dmp, image, flip, alpha, GL_FRONT);
-#endif
+    unsigned char *pixels = (unsigned char *)bu_malloc((size_t)width * height * channels, "Togl image");
+    if (Togl3d_ReadPixels(togl_widget(vars), width, height, channels, pixels) != 0) {
+	bu_free(pixels, "Togl image");
+	return BRLCAD_ERROR;
+    }
+    if (flip)
+	flip_display_image_vertically(pixels, width, height, alpha);
+    *image = pixels;
+    return BRLCAD_OK;
 }
 
 static int
@@ -309,11 +245,11 @@ togl_release(void *data)
     if (vars->fs)
 	dm_gl_font_destroy(&vars->fs, togl_make_current(vars) == BRLCAD_OK);
     if (vars->interp && !Tcl_InterpDeleted(vars->interp) &&
-	bu_vls_strlen(&vars->owned) && Tk_MainWindow(vars->interp) &&
-	Tk_NameToWindow(vars->interp, bu_vls_cstr(&vars->owned),
-	    Tk_MainWindow(vars->interp))) {
-	const char *cmd[] = {"destroy", bu_vls_cstr(&vars->owned)};
-	(void)togl_eval(vars->interp, sizeof(cmd) / sizeof(cmd[0]), cmd);
+	bu_vls_strlen(&vars->owned) && Tk_MainWindow(vars->interp)) {
+	Tk_Window owned = Tk_NameToWindow(vars->interp, bu_vls_cstr(&vars->owned),
+	    Tk_MainWindow(vars->interp));
+	if (owned)
+	    Tk_DestroyWindow(owned);
     }
     Tcl_ResetResult(vars->interp);
     bu_vls_free(&vars->widget);
@@ -336,14 +272,6 @@ togl_open(void *UNUSED(ctx), void *vinterp, int argc, const char **argv)
 
     if (!interp || (mainwin = Tk_MainWindow(interp)) == NULL)
 	return DM_NULL;
-
-    /* The widget command lives in the Togl library; register it on first use. */
-    Tcl_CmdInfo info;
-    if (!Tcl_GetCommandInfo(interp, TOGL_WIDGET_CMD, &info) &&
-	Togl3d_Init(interp) != TCL_OK) {
-	bu_log("dm-togl: cannot initialize Togl: %s\n", Tcl_GetStringResult(interp));
-	return DM_NULL;
-    }
 
     struct togl_vars *vars;
     BU_GET(vars, struct togl_vars);
@@ -384,28 +312,22 @@ togl_open(void *UNUSED(ctx), void *vinterp, int argc, const char **argv)
     bu_vls_sprintf(&height, "%d", dmp->i->dm_height);
 
     /* A toplevel display gets a toplevel at the path holding the widget;
-     * an embedded display is the widget itself. */
+     * an embedded display is the widget itself.  Applications name their own
+     * commands after the display's path, and the widget dies with its
+     * command, so Togl's always gets another name. */
     int ok = 1;
     if (dmp->i->dm_top) {
 	const char *top[] = {"toplevel", path};
 	ok = togl_eval(interp, sizeof(top) / sizeof(top[0]), top) == TCL_OK;
-	bu_vls_sprintf(&vars->widget, "%s.togl", path);
-    } else {
-	bu_vls_sprintf(&vars->widget, "%s", path);
     }
+    bu_vls_sprintf(&vars->widget, "%s.togl", path);
     bu_vls_sprintf(&vars->owned, "%s", path);
     if (ok) {
-	const char *create[] = {TOGL_WIDGET_CMD, bu_vls_cstr(&vars->widget),
-	    "-width", bu_vls_cstr(&width), "-height", bu_vls_cstr(&height),
+	const char *options[] = {"-width", bu_vls_cstr(&width), "-height", bu_vls_cstr(&height),
 	    "-rgba", "true", "-double", "true", "-depth", "true"};
-	ok = togl_eval(interp, sizeof(create) / sizeof(create[0]), create) == TCL_OK;
-    }
-    /* The widget dies with its command, and applications name their own
-     * commands after the display's path, so keep Togl's under another name. */
-    if (ok && !dmp->i->dm_top) {
-	bu_vls_strcat(&vars->widget, ".togl");
-	const char *rename[] = {"rename", path, bu_vls_cstr(&vars->widget)};
-	ok = togl_eval(interp, sizeof(rename) / sizeof(rename[0]), rename) == TCL_OK;
+	const char *widget = bu_vls_cstr(&vars->widget);
+	ok = Togl3d_Create(interp, dmp->i->dm_top ? widget : path, widget,
+	    sizeof(options) / sizeof(options[0]), options) != NULL;
     }
     if (ok && dmp->i->dm_top) {
 	const char *pack[] = {"pack", bu_vls_cstr(&vars->widget),
@@ -459,23 +381,16 @@ togl_doevent(struct dm *dmp, void *UNUSED(client_data), void *vevent)
 	return BRLCAD_ERROR;
     /* MGED's generic handler stops Tk from dispatching the structure events
      * it handles, so the widget would never see its own map and resize. */
-    if (event->type == ConfigureNotify || event->type == MapNotify ||
-	event->type == UnmapNotify) {
-	Togl *togl = togl_widget((struct togl_vars *)dm_gl_data(dmp));
-	if (togl)
-	    (void)Togl3d_HandleEvent(togl, event);
-    }
-#ifndef MAC_OSX_TK
-    /* On Aqua the view keeps its own image, and Tk sends an Expose whenever
-     * anything in the toplevel redraws.  Rendering again here would loop with
-     * the status labels that every frame updates. */
-    if (event->type == Expose && event->xexpose.count == 0) {
+    Togl *togl = togl_widget((struct togl_vars *)dm_gl_data(dmp));
+    if (togl && (event->type == ConfigureNotify || event->type == MapNotify ||
+	event->type == UnmapNotify))
+	(void)Togl3d_HandleEvent(togl, event);
+    if (Togl3d_NeedsRedraw(togl, event)) {
 	if (dm_make_current(dmp) != BRLCAD_OK)
 	    return BRLCAD_ERROR;
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	dm_set_dirty(dmp, 1);
     }
-#endif
     return TCL_OK;
 }
 
@@ -535,9 +450,6 @@ togl_event_cmp(struct dm *dmp, dm_event_t type, int event)
 static struct dm_impl dm_togl_impl = []() {
     struct dm_impl impl = {};
     impl.dm_open = togl_open;
-#ifdef DM_TOGL_X11
-    impl.dm_configureWin = togl_configure;
-#endif
     impl.dm_viable = togl_viable;
     impl.dm_displaylist = 1;
     impl.dm_graphical = 1;
