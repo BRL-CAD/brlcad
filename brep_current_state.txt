@@ -11,6 +11,72 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS NEAR HIT UNIQUENESS AUDIT
+
+The near-hit-local policy remains opt-in. This investigation extends
+near-hit-audit only. Neither the reconstructed regular events
+nor the private replay can publish a segment.
+
+At initial depth 2, each direction of OJ2_LeftGear.s at 81 and
+111 degrees and the independent 80 degree line has five local roots.
+Exactly one regular box lacks a uniqueness certificate. All six are
+the first forward exit on face 40, span 78 at isolation depth 24.
+They lie inside the trim, away from span boundaries. Even the nearest
+box edge is over 0.025 normalized units from the span boundary.
+Independent source classification agreed at the root and all four
+corners of its tight cell. The discarded hit is a different crossing.
+
+The corrector converges. On the full terminal box the Krawczyk
+image exceeds the unit square. Re-evaluation about the saved local
+root gave the following approximate local coordinates in both
+directions. A separate test clipped the box to the outward image
+intersection and retried at most four times.
+
+    Angle    Image U            Image V           Contraction
+      111    -0.005 to 0.187     0.608 to 0.680   one step
+       81     0.012 to 1.402    -0.460 to 1.019   still unresolved
+       80    -0.868 to 1.696    -0.885 to 2.087   no reduction
+
+Instead, certify existence and oriented transversality in a tight
+interior enclosure. Keep the exact normalized parent bounds from
+isolation. Check the interval Jacobian of the two projected equations
+on the entire parent. It contains the average Jacobian along any
+segment. Excluding zero from its interval determinant rules out two
+distinct zeros. A sign check on pointwise determinants alone would
+not establish this property.
+
+Both original lines pass on the parent. At 80 degrees bisect the
+longer normalized axis, keeping the tight enclosure strictly to one
+side. Exclude the closed sibling by bounded coefficient hull tests.
+The V, U, V splits excluded four leaves in total. The remaining
+child passed the same Jacobian check. Limit all paths to four splits.
+Any unaccounted sibling, straddling enclosure, orientation conflict
+or exhausted budget stops the trial.
+
+The deferred fold pass independently reported one complete witness
+per shot. Its UV and distance bounds were strictly inside the tight
+box, with matching face, span, sign and direction. Keep this evidence
+until verified. Treating it as a second crossing or silently dropping
+it would be unsafe. Replace the parent only in the private trace and
+rebuild the regular ledger. All five directions agree. The remaining
+event-class stops are the face 1 trim ambiguities at 81 and 80
+degrees and the exterior near miss at 111 degrees.
+
+All six pass the existing near-hit support and bidirectional replay
+checks. Maximum replay error against both original source cuts was
+2.04e-10 mm. The new checks including the regular ledger took about
+1.2 to 2.9 ms per directed shot in this sample, excluding the prepared
+pass and local replay. These timings are diagnostic only.
+
+Compared all non-timing fields with the previous near-hit-audit on
+350 rotation shots, 140 separate offset shots, 1120 mattock shots
+and 1112 cotter shots. All were unchanged. No false acceptance among
+the 34 negative controls. Of 13 mattock uniqueness stops, three
+passed the single-box proof but failed the full support check.
+Rechecked the 25 saved oblique lines against the original archive,
+including the new independent 80 degree control. The near-hit-local
+production policy still misses the six directed gear chords.
+
 2026-12-29 WINDOWS BOUNDED NEAR HIT RECOVERY
 
 Use near-hit-local in brep_capture.py for grazing-singleton plus

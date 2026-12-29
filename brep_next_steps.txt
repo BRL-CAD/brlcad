@@ -9,6 +9,21 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE UNIQUENESS AUDIT
+
+* Next test an opt-in extension to near-hit-local for one otherwise
+  unresolved regular box. Use the signed interval Jacobian and
+  bounded sibling exclusions before the deferred fold pass, retaining
+  the original fallback if proof or subsequent near-hit checks fail.
+  Benchmark the avoided work against the current full prepared pass.
+  Keep the covered root strictly interior and require full coverage
+  of the line. Never change an existing prepared success.
+* Preserve the six bidirectional cases at 81, 111 and 80 degrees and
+  the prior 48 event-class recoveries. Add negative cases with two
+  distinct roots, a root on the split and an unexcluded sibling.
+  Keep the cotter and mattock controls. Multiple discards and displaced
+  endpoints need separate evidence.
+
 2026-12-29 AFTER BOUNDED NEAR HIT RECOVERY
 
 * Keep near-hit-local opt-in with initial depth 2. Preserve all 24
