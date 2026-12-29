@@ -66,10 +66,10 @@ class CaptureTest(unittest.TestCase):
         size = 16
         limit = size * size
 
-        def render(path, profile, policy="selective"):
+        def render(path, profile=None, policy="selective"):
             env = brep_capture.environment(policy, 2, limit)
             if profile:
-                env["LIBRT_BREP_PROFILE"] = "selective"
+                env["LIBRT_BREP_PROFILE"] = profile
             log, _ = brep_capture.run([self.rt, "-B", "-R", "-P", "2", "-s", str(size),
                                        "-l", "2", "-o", path, self.db, self.component], env)
             return self.index_shots(*brep_capture.parse(log, limit)), log
@@ -77,19 +77,35 @@ class CaptureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             control = Path(folder) / "control.pix"
             profiled = Path(folder) / "profiled.pix"
-            base, quiet = render(control, False)
-            actual, log = render(profiled, True)
+            base, quiet = render(control)
+            actual, log = render(profiled, "selective")
             self.assertEqual(control.read_bytes(), profiled.read_bytes())
             lazy = Path(folder) / "lazy.pix"
-            staged, stages = render(lazy, True, "selective-topology")
+            staged, stages = render(lazy, "cells", "selective-topology")
             self.assertEqual(control.read_bytes(), lazy.read_bytes())
         self.assert_same_shots(base, staged)
-        self.assertIn("BREP selective stage=build calls=1 ", stages)
-        self.assertIn("BREP selective stage=topology-build calls=0 ", stages)
-        self.assertIn("BREP selective stage=edges calls=0 ", stages)
+
+        def counts_by_stage(output):
+            return {k: int(v) for k, v in re.findall(r"BREP selective stage=(\S+) calls=(\d+)", output)}
+
+        cells = counts_by_stage(stages)
+        self.assertEqual(cells["build"], 1)
+        self.assertEqual(cells["topology-build"], 0)
+        self.assertEqual(cells["edges"], 0)
+        self.assertGreater(cells["cell"], 0)
+        self.assertLessEqual(cells["walk"], cells["probe"])
+        self.assertLessEqual(cells["probe"] + cells["cache-shortcut"], cells["decision"])
+        self.assertLessEqual(cells["repeat-binding"], cells["binding"])
+        self.assertLessEqual(cells["reproject"], cells["project"])
+        self.assertLessEqual(cells["project"], cells["refine"])
+        self.assertEqual(cells["hull-bound"], cells["hull-clear"] + cells["jacobian"])
+        self.assertLessEqual(cells["probe-trigger"], cells["route-trigger"])
         self.assert_same_shots(base, actual)
         self.assertNotIn("BREP selective stage=", quiet)
-        counts = {k: int(v) for k, v in re.findall(r"BREP selective stage=(\S+) calls=(\d+)", log)}
+        counts = counts_by_stage(log)
+        self.assertNotIn("probe", counts)
+        for name in ("shot", "pin", "decision", "requested", "published"):
+            self.assertEqual(cells[name], counts[name], name)
         self.assertEqual(counts["shot"], len(base))
         # A routing audit would pin every shot, even empty rays.
         self.assertLess(counts["pin"], counts["shot"])

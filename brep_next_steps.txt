@@ -9,6 +9,27 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER CELL AND SPAN PROFILING
+
+Try an opt-in four-entry per-ray memo of completed directional
+transversality proofs. A successful proof can be much smaller than
+the coefficient arrays. Keep default routing and cache depths.
+
+* Scope entries to one directional probe. Key by the actual prepared
+  span, exact initial normalized box bounds and subdivision depth.
+  Never infer equivalence from binding identity, approximate UV
+  agreement, a shared face, or a neighboring ray.
+* Reuse only completed successes. Preserve box accounting, continuation
+  onset and the full-bound retry at the hard budget. Recompute if a
+  reuse could cross a budget boundary or otherwise alter a decision.
+  Handle the last projection state explicitly. Do not treat a cache
+  miss, unsupported work or exhaustion as a proof.
+* Exercise tiny budgets, repeated cells, distinct domains and reversed
+  rays. Compare all 53844 captured calls on TSD01695.s and the cage,
+  with special attention to the six recovered hits and short chords.
+  Measure both sizes with profiling off, then the seven-part suite
+  if promising. Keep Linux and shared-scene qualification outstanding.
+
 2026-12-29 AFTER ON-DEMAND TOPOLOGY
 
 Keep selective-topology opt-in. All seven image comparisons and

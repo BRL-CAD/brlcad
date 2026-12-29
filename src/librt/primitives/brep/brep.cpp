@@ -5442,7 +5442,12 @@ enum stage {
     shot, pin, build, wait, ready, release, fast_solve, decision, optional,
     edges, surfaces, correspondence, discrepancy, vertices, metadata, routing,
     topology_build, topology_wait, singleton, repair_scan, edge_scan,
-    edge_overflow, vertex_scan, requested, published, stage_count
+    edge_overflow, vertex_scan, requested, published,
+    cache_shortcut, probe, walk, cell, face_bound, face_clear, binding,
+    repeat_binding, binding_clear, grid_clear, patch_bound, patch_clear,
+    box_bound, box_clear, refine, project, reproject, project_clear,
+    hull_bound, hull_clear, restrict_pair, tighten, jacobian, terminal,
+    continuation_box, probe_trigger, route_trigger, stage_count
 };
 
 struct counter {
@@ -5450,23 +5455,84 @@ struct counter {
     uint64_t ns = 0;
 };
 
+// The walk number is unique within a worker, even across different solids
+// and evicted entries. A span index identifies a whole surface span, not
+// the restricted UV domain of a particular cell binding.
+struct span_history {
+    uint64_t visited = 0;
+    uint64_t projected = 0;
+};
+
 struct counters {
     counter data[stage_count];
     uint64_t phases[RT_BREP_ROUTE_PHASE_COUNT] = {};
+    std::vector<span_history> spans;
 };
 
 static thread_local counters *active = nullptr;
 static counters *worker(const struct application *ap);
 
 
+enum class mode { off, selective, cells };
+
+
+static mode
+selected_mode()
+{
+    static const mode selected = []() {
+	const char *setting = getenv("LIBRT_BREP_PROFILE");
+	if (setting && BU_STR_EQUAL(setting, "cells"))
+	    return mode::cells;
+	return setting && BU_STR_EQUAL(setting, "selective") ? mode::selective : mode::off;
+    }();
+    return selected;
+}
+
+
 static bool
 enabled()
 {
-    static const bool selected = []() {
-	const char *setting = getenv("LIBRT_BREP_PROFILE");
-	return setting && BU_STR_EQUAL(setting, "selective");
-    }();
-    return selected;
+    return selected_mode() != mode::off;
+}
+
+
+static counters *
+cell_data()
+{
+    return active && selected_mode() == mode::cells ? active : nullptr;
+}
+
+
+// Nested timers include their children. Keep the extra clocks and
+// per-span history out of the coarse selective profile.
+struct cell_timer {
+    counter *total;
+    uint64_t start;
+
+    cell_timer(counters *detail, stage id) :
+	total(detail ? &detail->data[id] : nullptr),
+	start(total ? brep_shot_profile_now() : 0)
+    {
+	if (total)
+	    ++total->calls;
+    }
+
+    ~cell_timer()
+    {
+	if (total)
+	    total->ns += brep_shot_profile_now() - start;
+    }
+
+    cell_timer(const cell_timer &) = delete;
+    cell_timer &operator=(const cell_timer &) = delete;
+};
+
+
+static void
+count(counters *detail, stage id)
+{
+    if (detail)
+	++detail->data[id].calls;
 }
 
 
@@ -36583,6 +36649,8 @@ private:
 // Keep the last projection local to this ray, independent of the
 // restricted parameter box and of any shared direction cache.
 struct brep_directional_projection {
+    brep_selective_profile::counters *detail = nullptr;
+    brep_selective_profile::span_history *history = nullptr;
     const brep_surface_span *source = nullptr;
     brep_surface_coefficients coefficients;
     double restriction_error[2];
@@ -36607,8 +36675,18 @@ brep_route_directional_span_transverse(
 {
     brep_route_phase_timer continuation_timer(route_profile,
 	RT_BREP_ROUTE_PHASE_GRAZING_CONTINUATION, false);
+    namespace sp = brep_selective_profile;
+    auto *detail = projection.detail;
+    sp::cell_timer refine_timer(detail, sp::refine);
     const auto &coefficients = projection.coefficients;
     if (projection.source != &span) {
+	sp::cell_timer projection_timer(detail, sp::project);
+	if (detail) {
+	    const uint64_t walk = detail->data[sp::walk].calls;
+	    if (projection.history->projected == walk)
+		sp::count(detail, sp::reproject);
+	    projection.history->projected = walk;
+	}
 	if (!brep_surface_coefficients_init(projection.coefficients, span,
 		coefficient_context, false)) {
 	    if (getenv("LIBRT_BREP_DIRECTIONAL_DETAIL"))
@@ -36627,6 +36705,7 @@ brep_route_directional_span_transverse(
 	}
     }
     if (projection.excluded) {
+	sp::count(detail, sp::project_clear);
 	decision.directional_ray_excluded_boxes++;
 	return true;
     }
@@ -36646,9 +36725,9 @@ brep_route_directional_span_transverse(
     while (pending_count) {
 	if (decision.directional_refined_boxes >=
 		box_budget) {
-	    const char *detail = getenv("LIBRT_BREP_ROUTE_DETAIL");
-	    if (detail && detail[0] && !BU_STR_EQUAL(detail, "0") &&
-		    !BU_STR_EQUAL(detail, "off")) {
+	    const char *route_detail = getenv("LIBRT_BREP_ROUTE_DETAIL");
+	    if (route_detail && route_detail[0] && !BU_STR_EQUAL(route_detail, "0") &&
+		    !BU_STR_EQUAL(route_detail, "off")) {
 		const brep_subdivision_box &next = pending[pending_count - 1];
 		bu_log("BREP route directional overflow: face=%d span=%d "
 		    "refined=%llu pending=%llu next-depth=%d "
@@ -36676,6 +36755,7 @@ brep_route_directional_span_transverse(
 	    if (!decision.directional_continuation_attempts)
 		decision.directional_continuation_attempts++;
 	    decision.directional_continuation_boxes++;
+	    sp::count(detail, sp::continuation_box);
 	    used_continuation = true;
 	}
 	const brep_subdivision_box box = pending[--pending_count];
@@ -36687,8 +36767,11 @@ brep_route_directional_span_transverse(
 		box.minimum[1] > 0.0 || box.maximum[1] < 1.0) {
 	    // A loose hull may require more subdivision. Use full interval
 	    // arithmetic before declaring a terminal box ambiguous.
+	    sp::cell_timer restriction_timer(detail, sp::restrict_pair);
 	    const bool tighten = terminal ||
 		decision.directional_refined_boxes >= box_budget;
+	    if (tighten)
+		sp::count(detail, sp::tighten);
 	    for (int eq = 0; eq < 2; ++eq) {
 		if (!brep_scalar_surface_restrict_bounded(coefficients.value[eq],
 			coefficients.order[0], coefficients.order[1],
@@ -36707,26 +36790,32 @@ brep_route_directional_span_transverse(
 	    values = restricted;
 	    error = restricted_error;
 	}
+	sp::count(detail, sp::hull_bound);
 	if (brep_coefficient_hull_excluded(values[0], coefficient_count, error[0]) ||
 		brep_coefficient_hull_excluded(values[1], coefficient_count, error[1])) {
+	    sp::count(detail, sp::hull_clear);
 	    decision.directional_ray_excluded_boxes++;
 	    continue;
 	}
-	brep_interval jacobian[2][2];
-	if (brep_surface_jacobian_intervals(values, coefficients.order[0],
-		coefficients.order[1], error, jacobian)) {
-	    if (brep_rotated_surface_hull_status(values, coefficients.order,
-		    error, jacobian) == BREP_ROTATED_HULL_EXCLUDED) {
-		decision.directional_ray_excluded_boxes++;
-		continue;
-	    }
-	    if (brep_directional_root_jacobian_transverse(jacobian, coefficients,
-		    span, box)) {
-		decision.directional_refined_transverse_boxes++;
-		continue;
+	{
+	    sp::cell_timer jacobian_timer(detail, sp::jacobian);
+	    brep_interval jacobian[2][2];
+	    if (brep_surface_jacobian_intervals(values, coefficients.order[0],
+		    coefficients.order[1], error, jacobian)) {
+		if (brep_rotated_surface_hull_status(values, coefficients.order,
+			error, jacobian) == BREP_ROTATED_HULL_EXCLUDED) {
+		    decision.directional_ray_excluded_boxes++;
+		    continue;
+		}
+		if (brep_directional_root_jacobian_transverse(jacobian, coefficients,
+			span, box)) {
+		    decision.directional_refined_transverse_boxes++;
+		    continue;
+		}
 	    }
 	}
 	if (terminal) {
+	    sp::count(detail, sp::terminal);
 	    /* The determinant bound deliberately uses the cached full-span
 	     * normal magnitude.  Give a terminal child one tighter rational
 	     * derivative evaluation before declaring it ambiguous. */
@@ -36927,17 +37016,22 @@ brep_route_directional_packed_span_transverse(
 	const brep_routing_subpatch_bbox &subpatch =
 	    bs->routing_cell_span_subpatches[subpatch_index];
 	decision.directional_cache_box_tests++;
+	namespace sp = brep_selective_profile;
+	sp::count(projection.detail, sp::patch_bound);
 	if ((cached_subpatch_transverse &&
 		subpatch_index / 64 < cached_subpatch_transverse_words &&
 		(cached_subpatch_transverse[subpatch_index / 64] &
 		    (UINT64_C(1) << (subpatch_index % 64)))) ||
 		brep_routing_subpatch_cached_transverse(subpatch,
 		    coefficient_context)) {
+	    sp::count(projection.detail, sp::patch_clear);
 	    decision.directional_refined_transverse_boxes++;
 	    continue;
 	}
+	sp::count(projection.detail, sp::box_bound);
 	if (!brep_line_intersects_prevalidated_box(cull_context, subpatch.bbox,
 		bbox_expansion)) {
+	    sp::count(projection.detail, sp::box_clear);
 	    decision.directional_ray_excluded_boxes++;
 	    continue;
 	}
@@ -38673,12 +38767,19 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 	RT_BREP_ROUTE_PHASE_DIRECTION_CACHE] : 0;
     const size_t continuation_nanoseconds_before = measure ?
 	route_profile->nanoseconds[RT_BREP_ROUTE_PHASE_GRAZING_CONTINUATION] : 0;
+    namespace sp = brep_selective_profile;
+    auto *detail = sp::cell_data();
     decision.directional_probe_attempts++;
     const auto finish = [&]() {
 	if (!measure)
 	    return;
 	decision.directional_probe_nanoseconds =
 	    (size_t)(brep_shot_profile_now() - start);
+	if (detail) {
+	    sp::record(sp::probe, decision.directional_probe_nanoseconds);
+	    if (decision.directional_grazing_triggered)
+		sp::count(detail, sp::probe_trigger);
+	}
 	const size_t cache_nanoseconds =
 	    route_profile->nanoseconds[RT_BREP_ROUTE_PHASE_DIRECTION_CACHE] -
 	    cache_nanoseconds_before;
@@ -38779,8 +38880,14 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
     int previous_face = -1;
     bool face_cached_transverse = false;
     brep_directional_projection projection;
+    projection.detail = detail;
+    if (detail && detail->spans.size() < bs->surface_spans.size())
+	detail->spans.resize(bs->surface_spans.size());
+    const uint64_t walk_start = detail ? brep_shot_profile_now() : 0;
+    sp::count(detail, sp::walk);
     for (size_t cell_offset = 0; transverse && cell_offset < cell_count;
 	    ++cell_offset) {
+	sp::count(detail, sp::cell);
 	const brep_routing_feature_cell *cell = cells[cell_offset];
 	if (!cell || (checked_ranges && (cell->face_index < 0 ||
 		(size_t)cell->face_index >= bs->face_records.size()))) {
@@ -38792,6 +38899,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 	}
 	const bool new_face = cell->face_index != previous_face;
 	if (new_face) {
+	    sp::count(detail, sp::face_bound);
 	    decision.directional_candidate_faces++;
 	    previous_face = cell->face_index;
 	}
@@ -38830,6 +38938,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		    record, coefficient_context);
 	}
 	if (face_cached_transverse) {
+	    sp::count(detail, sp::face_clear);
 	    decision.directional_cached_transverse_spans +=
 		cell->directional_span_count;
 	    continue;
@@ -38857,6 +38966,14 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		break;
 	    }
 	    decision.directional_candidate_spans++;
+	    if (detail) {
+		sp::count(detail, sp::binding);
+		projection.history = &detail->spans[binding.span_index];
+		const uint64_t walk = detail->data[sp::walk].calls;
+		if (projection.history->visited == walk)
+		    sp::count(detail, sp::repeat_binding);
+		projection.history->visited = walk;
+	    }
 	    const bool binding_cached_transverse =
 		(transverse_bits_available &&
 		 brep_directional_object_cache_is_transverse(
@@ -38866,6 +38983,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		brep_directional_cell_span_cached_transverse(binding, span,
 		    coefficient_context);
 	    if (binding_cached_transverse) {
+		sp::count(detail, sp::binding_clear);
 		decision.directional_cached_transverse_spans++;
 		continue;
 	    }
@@ -38873,6 +38991,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		    brep_directional_object_cache_binding_excluded(
 			*object_cache_entry, bs, binding_index,
 			object_cache_query_bounds)) {
+		sp::count(detail, sp::grid_clear);
 		decision.directional_ray_excluded_boxes++;
 		continue;
 	    }
@@ -38894,6 +39013,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 			subpatch_offset;
 		    const brep_directional_subpatch &subpatch =
 			bs->directional_subpatches[subpatch_index];
+		    sp::count(detail, sp::patch_bound);
 		    if ((transverse_bits_available &&
 			    brep_directional_object_cache_is_transverse(
 				object_cache_entry->directional_subpatch_transverse,
@@ -38901,8 +39021,11 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 				    directional_subpatch_transverse_words,
 				subpatch_index)) ||
 			    brep_directional_subpatch_cached_transverse(subpatch,
-				coefficient_context))
+				coefficient_context)) {
+			sp::count(detail, sp::patch_clear);
 			continue;
+		    }
+		    sp::count(detail, sp::box_bound);
 		    double bbox_expansion = 0.0;
 		    if (brep_surface_bbox_cull_expansion(cull_context,
 			    subpatch.bbox, subpatch.bbox_coordinate_scale,
@@ -38910,6 +39033,7 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 			    bbox_expansion) &&
 			    !brep_line_intersects_prevalidated_box(cull_context,
 				subpatch.bbox, bbox_expansion)) {
+			sp::count(detail, sp::box_clear);
 			decision.directional_ray_excluded_boxes++;
 			continue;
 		    }
@@ -38946,12 +39070,14 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		    break;
 		}
 	    }
+	    sp::count(detail, sp::box_bound);
 	    double bbox_expansion = 0.0;
 	    if (brep_surface_bbox_cull_expansion(cull_context, span.bbox,
 		    span.bbox_coordinate_scale,
 		    span.bbox_coordinate_scale_valid, bbox_expansion) &&
 		    !brep_line_intersects_prevalidated_box(cull_context, span.bbox,
 			bbox_expansion)) {
+		sp::count(detail, sp::box_clear);
 		decision.directional_ray_excluded_boxes++;
 		continue;
 	    }
@@ -38966,6 +39092,8 @@ brep_route_probe_directional_grazing(struct rt_brep_route_decision &decision,
 		coefficient_context, projection, initial_box, route_profile);
 	}
     }
+    if (detail)
+	detail->data[sp::walk].ns += brep_shot_profile_now() - walk_start;
     decision.directional_probe_complete = 1;
     if (!transverse) {
 	decision.directional_grazing_triggered = 1;
@@ -40308,6 +40436,8 @@ brep_route_decide(const struct brep_specific *bs,
 	 * strictly inside their fast cells.  None of the currently authorized
 	 * optional-work predicates can become true, so avoid rebuilding the full
 	 * feature-cell ledger for this common case. */
+	namespace sp = brep_selective_profile;
+	sp::count(sp::cell_data(), sp::cache_shortcut);
 	decision.directional_probe_attempts = 1;
 	decision.directional_probe_complete = 1;
 	decision.directional_cache_hits = 1;
@@ -48822,11 +48952,17 @@ report()
 	"discrepancy", "vertices", "metadata", "routing",
 	"topology-build", "topology-wait", "singleton",
 	"repair-scan", "edge-scan", "edge-overflow", "vertex-scan",
-	"requested", "published"
+	"requested", "published",
+	"cache-shortcut", "probe", "walk", "cell", "face-bound", "face-clear",
+	"binding", "repeat-binding", "binding-clear", "grid-clear", "patch-bound",
+	"patch-clear", "box-bound", "box-clear", "refine", "project", "reproject",
+	"project-clear", "hull-bound", "hull-clear", "restrict-pair", "tighten",
+	"jacobian", "terminal", "continuation-box", "probe-trigger", "route-trigger"
     };
     static_assert(sizeof(names) / sizeof(names[0]) == stage_count,
 	"missing selective profile stage");
-    for (size_t i = 0; i < stage_count; ++i) {
+    const size_t count = selected_mode() == mode::cells ? stage_count : cache_shortcut;
+    for (size_t i = 0; i < count; ++i) {
 	counter sum;
 	for (const auto &slot : brep_route_profile_workers) {
 	    sum.calls += slot.selective.data[i].calls;
@@ -50433,6 +50569,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    brep_route_missing_root_probe_enabled() || certify_missing_roots,
 	    certify_missing_roots, false, phases);
 	sp::record(sp::decision, direct_decision.decision_nanoseconds);
+	if (direct_decision.directional_grazing_triggered)
+	    sp::count(sp::cell_data(), sp::route_trigger);
 
 	bool optional_attempted = false;
 	bool optional_complete = false;

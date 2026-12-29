@@ -11,6 +11,123 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 CELL AND SPAN COSTS ON TSD01695 AND THE BEARING CAGE
+
+Committed on-demand topology as dde1c47b47. Use LIBRT_BREP_PROFILE=cells
+with the selective or selective-topology policy. This extends the
+selective profile on the production shot path. Keep the separate
+LIBRT_BREP_ROUTE_PROFILE audit disabled. The ordinary pin, early
+empty return, preparation, fallback and publication rules still apply.
+The coarse selective profile omits the extra clocks and span history.
+
+Probe times actual directional calls, including cache lookup and any
+continuation. Cache-shortcut counts early clears before those calls.
+Walk times the cell loop. Face-bound counts face changes, face-clear
+counts cells skipped by those bounds. Binding counts visited cell/span
+associations after face rejection. Repeat-binding counts revisits to a
+whole span on the same walk, even if the UV domain differs. Patch-bound
+counts subpatch checks and box-bound counts bounding box cull attempts.
+A clear records successful rejection at the named stage.
+
+Refine times the scalar transverse proof inside walk. Project includes
+coefficient setup and the reusable restriction error bounds when needed.
+Reproject counts returning to a previously projected span after another
+span displaced it. Restrict-pair covers both scalar restrictions, tighten
+counts pairs requiring full bounds. Hull-bound counts coefficient box
+tests. Surviving boxes enter jacobian, which includes rotated exclusion
+and the determinant test. Terminal counts last-resort derivative checks.
+Probe-trigger counts positive probes. Route-trigger includes additional
+grazing triggers such as unresolved fast roots. Requested counts general
+prepared transactions, which can also have other causes.
+
+Repeated the 35/25 four-worker views below at surface tree depth 2,
+directional depth 0 and zero pack budget on Windows Release. All twelve
+profiled images across current selective, selective-topology and eager
+selective agreed with the preceding controls. On-demand counts
+
+    part/size       shots   probes    cells  bindings   repeats  triggers
+    TSD01695 256    23631    10985    65976    321426    250054        16
+             512    94307    43949   263197   1280770    995451        60
+    cage     256    30213    27717    92732    103737     41018         2
+             512   121157   110509   369889    414594    163774        10
+
+    part/size      refine  project  reproject   restrict-pair  jacobian
+    TSD01695 256   119362   100710      71968          908819    634253
+             512   474660   400196     285312         3603940   2515342
+    cage     256    22345    19535       7944          155933    109307
+             512    89326    78098      31792          628750    440319
+
+Percent of instrumented routing decision time, capture off
+
+    part/size        walk  refine  project  restrict-pair  jacobian
+    TSD01695 256     98.9    96.3     18.9           29.9      42.9
+             512     98.7    95.8     17.2           32.4      41.6
+    cage     256     89.6    84.1     19.0           26.2      34.8
+             512     89.9    85.4     17.9           32.5      31.5
+
+Worker elapsed times include timer overhead and scheduling noise.
+These are nested shares. Walk includes refine, which includes the
+three timed substeps. The original cell-span phase subtracts cache
+and continuation time. The detailed loop includes continuation.
+The first cache build and late topology build are outside decision.
+Do not use these instrumented timings to claim a render speedup.
+
+Complete 256 captures with the diagnostic sample limit of 65536
+matched all 53844 previous selective-topology calls, including
+instance, ray, outcome, decisions, event stops and endpoints. The
+116 short cage chords and six source-confirmed TSD01695 hits remain.
+At 512 checked images only.
+
+The expensive counts in the second table were identical across all
+three policies. Eager allocation of the shared direction cache cut
+cage walks from 110509 to 32268 at 512, without eliminating a single
+projection or restriction. A separate diagnostic copy enabling just
+that cache under deferred preparation at 256 left TSD01695 unchanged.
+On the cage 19576 risk masks changed with the shortcut, with identical
+publication, fallback and endpoints. Keep cache policy unchanged.
+
+Changing LIBRT_BREP_DIRECTIONAL_CACHE_DEPTH is a different tradeoff.
+At depth 4, TSD01695 restriction pairs fell from 908819 to 267336
+and cage pairs from 155933 to 92182 at 256. This required 4228959
+and 749232 subpatch checks respectively. The separate captured builds
+grew from about 8 to 1417 ms and 65 to 3525 ms. Depths 2 and 4 kept
+the same images. Four and ten TSD01695 calls respectively switched
+from prepared to fast publication, changing endpoint distances by
+at most 3.24e-8 mm. Neither lost a segment. Depth 4 also bypassed
+two unsuccessful cage solves. These settings do not preserve the
+current routing decisions.
+
+A separate diagnostic build tracked the most recently used distinct
+spans within each ray without changing any computation. Four slots
+covered 71828 of 71968 TSD01695 reprojections at 256 and 285032 of
+285312 at 512. On the cage four slots covered all 7944 and 31792.
+But each full projection payload is about 16 KiB, and this addresses
+only the project column. The same diagnostic counted duplicate boxes
+by span, normalized UV bounds and tight versus ordinary evaluation.
+At 512, 2745912 of 3603940 restricted TSD01695 boxes and 309543 of
+628750 on the cage had already occurred on that ray.
+
+A second diagnostic compared initial refinement requests by span,
+exact normalized UV bounds and initial subdivision depth. It tracked
+the most recently used distinct keys and counted all work normally.
+No cached result replaced a calculation. The following counts are
+potential reuse before accounting for proof budgets.
+
+    part/size      calls     any prior    last 2    last 4    last 8
+    TSD01695 256   119362        59546     11462     56957     59534
+             512   474660       235835     45445    226262    235795
+    cage     256    22345         7447      2479      7341      7447
+             512    89326        29922      9845     29508     29919
+
+Requests matching one of the last four distinct keys accounted
+for 664197 and 2634620 restriction pairs on TSD01695 (73.1% at
+both sizes) and 75654 and 305457 on the cage (48.5% and 48.6%).
+The diagnostic counts and images matched the ordinary cells profile
+apart from first-build waiter scheduling. These are work counts.
+A four-entry cache of completed proofs remains to be implemented
+and benchmarked. Neither experimental cache is in the production
+build. Only the cells profiler and its regression are new.
+
 2026-12-29 ON-DEMAND TOPOLOGY FOR SELECTIVE ROUTING
 
 Committed the preceding profiler and cost study as 03bedadc60.
