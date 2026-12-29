@@ -12587,6 +12587,45 @@ check_brep_interval_enclosures()
 	}
     }
 
+    {
+	// Restrict (2u - 1)(3v - 1) with a constant uncertainty.
+	// The local cuts are 1/3 in U and 1/2 in V. The exact control
+	// intervals remain dyadic, with distinct rows and columns.
+	const fastf_t minimum[] = {0.125, 0.25};
+	const fastf_t maximum[] = {0.375, 0.5};
+	const fastf_t uncertainty = 1.0 / 64.0;
+	constexpr int u_order = 3;
+	constexpr int v_order = 4;
+	constexpr int count = u_order * v_order;
+	fastf_t low[count], high[count], out_low[count], out_high[count];
+	for (int i = 0; i < u_order; ++i) {
+	    for (int j = 0; j < v_order; ++j) {
+		const fastf_t value = (i - 1) * (j - 1);
+		low[i * v_order + j] = value - uncertainty;
+		high[i * v_order + j] = value + uncertainty;
+	    }
+	}
+	if (!_rt_brep_determinant_restrict_test(low, high, u_order, v_order,
+		minimum, maximum, out_low, out_high)) {
+	    std::printf("FAIL: asymmetric interval restriction unavailable\n");
+	    failures++;
+	} else {
+	    const fastf_t u_controls[] = {-0.75, -0.5, -0.25};
+	    const fastf_t v_controls[] = {-0.25, 0.0, 0.25, 0.5};
+	    for (int i = 0; i < u_order; ++i) {
+		for (int j = 0; j < v_order; ++j) {
+		    const int k = i * v_order + j;
+		    const double expected = u_controls[i] * v_controls[j];
+		    if (!(out_low[k] <= expected - uncertainty &&
+			    out_high[k] >= expected + uncertainty)) {
+			std::printf("FAIL: asymmetric interval restriction at %d,%d\n", i, j);
+			failures++;
+		    }
+		}
+	    }
+	}
+    }
+
     const int determinant_scale_exponents[] = {-200, 0, 200};
     const int determinant_restriction_quarters[][2] = {
 	{0, 2}, {1, 2}, {2, 4}

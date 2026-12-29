@@ -1,7 +1,7 @@
 BREP RAYTRACE IMPLEMENTATION CURRENT STATE
 ==========================================
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Repository: brlcad
 Implementation specification: brep_raytrace_plan.txt
 Active objective: Implement the complete specification, preserving this file
@@ -10,6 +10,75 @@ as the authoritative continuation log until all acceptance gates pass.
 
 CURRENT PHASE
 -------------
+
+2026-12-29 PREPARED INTERVAL BEZIER SPLITS
+
+A tensor restriction now prepares its split parameters once per
+direction. Each curve uses the same upper cut and outward-rounded
+lower ratio on the shortened domain. Prepare the interval complement
+once for each non-midpoint cut. When the lower cut is absent, the
+ratio is unused and the division can be omitted. The interval must
+be the singleton 0.5 to use the midpoint average. A quotient rounded
+to 0.5 may have distinct endpoints. Keep the original de Casteljau
+operations and their evaluation order. Determinant surfaces use the
+same directional loop, including for orders above 16.
+
+This is a local arithmetic change. It requires no option or shared
+state. It does not substitute a uniform coefficient error, cache
+control nets or change the solver policy. The new asymmetric 3 by 4
+fixture checks a local one-third cut in U and one-half in V with
+nonzero input uncertainty and exactly representable output bounds.
+
+Compared both library versions directly using the restriction tests.
+All 3364 valid determinant cases (orders 2 through 30) had identical
+endpoint bits. All 1740 valid ordinary cases (orders 2 through 16)
+had identical controls and both error bounds. All 528 invalid cases
+were rejected by both. Cases included full axes, adjacent doubles,
+subnormal limits, random domains and controls at different scales.
+
+The 64-square and 96-square views of the same six M1917 components
+with refine-contract-early and two workers matched the previous
+restriction study. All 12 images, all 32382 captured calls including
+48 short chords, and the prepared stage and restriction work counts
+matched. This is an equivalence check against the previous solver.
+
+Isolated bounded scalar restriction, including error reduction.
+Measured thread cycles in alternating batches from the original
+and revised libraries, 18 pairs per case. Median reduction across
+the nine U/V order combinations from 2 through 4, using the median
+paired ratio for each combination
+
+    U range        V range         fewer cycles
+    0 to 0.5       full                33.8%
+    0.25 to 0.75   full                 8.7%
+    0.125 to 0.375 0.25 to 0.5          7.6%
+    interior       interior             9.6%
+
+The midpoint case also avoids the unused division. Savings generally
+shrink for higher orders as more work goes into interpolation.
+
+Temporary single-worker production replay compared both directional
+loops in one build. Each ray ran twice per implementation, once
+first and once second, reversing the starting order on successive
+rays. Summed elapsed seconds inside the prepared operation
+
+    view        original   revised    reduction
+    64-square      5.310     4.989       6.05%
+    96-square      9.295     8.684       6.57%
+
+All six components improved in both views. The comparison code has
+been removed. Two sets of 96-square production renders with capture
+and profiling off alternated policy order and used the separate
+original and revised builds. Summed rt SHOT seconds, two workers
+
+    trial      CPU before   after     elapsed before   after
+    1               9.094   8.719              5.020   5.126
+    2               9.000   6.922              4.864   3.673
+
+All 24 timed images matched their controls. Host load varied
+substantially. The paired replay provides the better estimate of
+the solver effect. These trials do not establish a repeatable
+end-to-end render speedup.
 
 2026-12-28 COEFFICIENT RESTRICTION STUDY
 

@@ -1,13 +1,28 @@
 BREP RAYTRACE NEXT IMPLEMENTATION STEPS
 =======================================
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Repository: brlcad
 Status source: brep_current_state.txt
 
 
 CURRENT BASELINE
 ----------------
+
+2026-12-29 AFTER PREPARING INTERVAL SPLITS
+
+Keep the directional preparation. Across the two control views
+it saved about six percent of prepared replay time with identical
+interval outputs and no changes in work or ray decisions.
+
+* Before adding a coefficient cache, measure whether a one-sided
+  split pays off. Restriction needs only the left net at the upper
+  cut and the right net at the lower cut. Keep the two-sided split
+  for callers that use both halves. Preserve all midpoint, aliasing
+  and outward-rounding behavior. Compare directly with this build.
+* Recheck the overall gap to fast mode on larger, representative
+  views on a quiet host. Use matched per-ray comparisons to
+  separate small kernel gains from changes in proof work.
 
 2026-12-28 AFTER COEFFICIENT RESTRICTION STUDY
 

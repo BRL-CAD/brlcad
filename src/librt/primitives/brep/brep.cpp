@@ -8658,9 +8658,24 @@ brep_single_coefficient_intervals(const double cv[4],
 }
 
 
+struct brep_interval_split {
+    brep_interval parameter;
+    brep_interval complement;
+    bool midpoint;
+
+    void prepare(const brep_interval &t)
+    {
+	parameter = t;
+	midpoint = brep_exact_equal(t.minimum, 0.5) && brep_exact_equal(t.maximum, 0.5);
+	if (!midpoint)
+	    complement = brep_interval_add({1.0, 1.0}, brep_interval_scale(-1.0, t));
+    }
+};
+
+
 static void
-brep_interval_bezier_split(const brep_interval *input, int order,
-    const brep_interval &parameter, brep_interval *left,
+brep_interval_split_curve(const brep_interval *input, int order,
+    const brep_interval_split &split, brep_interval *left,
     brep_interval *right)
 {
     brep_interval work[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
@@ -8668,8 +8683,7 @@ brep_interval_bezier_split(const brep_interval *input, int order,
 	work[i] = input[i];
     left[0] = work[0];
     right[order - 1] = work[order - 1];
-    const double midpoint = 0.5;
-    if (brep_exact_equal(parameter.minimum, midpoint) && brep_exact_equal(parameter.maximum, midpoint)) {
+    if (split.midpoint) {
 	/* Exact midpoint splits need only interval averages. */
 	for (int level = 1; level < order; ++level) {
 	    for (int i = 0; i < order - level; ++i)
@@ -8679,13 +8693,11 @@ brep_interval_bezier_split(const brep_interval *input, int order,
 	}
 	return;
     }
-    const brep_interval complement = brep_interval_add({1.0, 1.0},
-	brep_interval_scale(-1.0, parameter));
     for (int level = 1; level < order; ++level) {
 	for (int i = 0; i < order - level; ++i) {
 	    work[i] = brep_interval_add(
-		brep_interval_multiply(complement, work[i]),
-		brep_interval_multiply(parameter, work[i + 1]));
+		brep_interval_multiply(split.complement, work[i]),
+		brep_interval_multiply(split.parameter, work[i + 1]));
 	}
 	left[level] = work[0];
 	right[order - level - 1] = work[order - level - 1];
@@ -8693,32 +8705,68 @@ brep_interval_bezier_split(const brep_interval *input, int order,
 }
 
 
+static void
+brep_interval_bezier_split(const brep_interval *input, int order,
+    const brep_interval &parameter, brep_interval *left, brep_interval *right)
+{
+    brep_interval_split split;
+    split.prepare(parameter);
+    brep_interval_split_curve(input, order, split, left, right);
+}
+
+
+// All curves in one tensor direction have the same two cuts. Keep
+// the outward-rounded lower parameter on the shortened domain. Even
+// when its rounded center is 0.5, only an exact interval is a midpoint.
+struct brep_interval_restriction {
+    brep_interval_split upper, lower;
+    bool cut_upper, cut_lower;
+
+    bool prepare(double minimum, double maximum)
+    {
+	if (minimum < 0.0 || maximum > 1.0 || !(minimum < maximum))
+	    return false;
+	cut_upper = maximum < 1.0;
+	cut_lower = minimum > 0.0;
+	if (cut_upper)
+	    upper.prepare({maximum, maximum});
+	if (cut_lower) {
+	    brep_interval local = {minimum, minimum};
+	    if (cut_upper && !brep_interval_divide({minimum, minimum},
+		    upper.parameter, local))
+		return false;
+	    lower.prepare(local);
+	}
+	return true;
+    }
+
+    // The caller may restrict in place. Each split copies its input
+    // before writing either side, including the scratch net below.
+    void apply(const brep_interval *input, int order, brep_interval *output) const
+    {
+	brep_interval first[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
+	if (cut_upper) {
+	    brep_interval_split_curve(input, order, upper, first, output);
+	    input = first;
+	}
+	if (cut_lower)
+	    brep_interval_split_curve(input, order, lower, first, output);
+	else if (input != output)
+	    std::copy_n(input, order, output);
+    }
+};
+
+
 static bool
 brep_interval_bezier_restrict(const brep_interval *input, int order,
     double minimum, double maximum, brep_interval *output)
 {
+    brep_interval_restriction restriction;
     if (!input || !output || order < 2 ||
-	    order > RT_BREP_DETERMINANT_TEST_MAX_ORDER || minimum < 0.0 ||
-	    maximum > 1.0 || !(minimum < maximum))
+	    order > RT_BREP_DETERMINANT_TEST_MAX_ORDER ||
+	    !restriction.prepare(minimum, maximum))
 	return false;
-    brep_interval first[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
-    const brep_interval *current = input;
-    brep_interval local_minimum = {minimum, minimum};
-    if (maximum < 1.0) {
-	brep_interval_bezier_split(input, order, {maximum, maximum}, first,
-	    output);
-	current = first;
-	if (!brep_interval_divide({minimum, minimum}, {maximum, maximum},
-		local_minimum))
-	    return false;
-    }
-    if (minimum > 0.0) {
-	brep_interval_bezier_split(current, order, local_minimum, first,
-	    output);
-    } else {
-	for (int i = 0; i < order; ++i)
-	    output[i] = current[i];
-    }
+    restriction.apply(input, order, output);
     return true;
 }
 
@@ -8728,11 +8776,12 @@ brep_interval_surface_restrict_direction(const brep_interval *input,
     int u_order, int v_order, int direction, double minimum,
     double maximum, brep_interval *output)
 {
+    brep_interval_restriction restriction;
     if (!input || !output || (direction != 0 && direction != 1) ||
 	u_order < 2 || v_order < 2 ||
 	u_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER ||
-	v_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER || minimum < 0.0 ||
-	maximum > 1.0 || !(minimum < maximum))
+	v_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER ||
+	!restriction.prepare(minimum, maximum))
 	return false;
     brep_interval source[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
     const int direction_order = direction == 0 ? u_order : v_order;
@@ -8743,9 +8792,7 @@ brep_interval_surface_restrict_direction(const brep_interval *input,
 	    const int v = direction == 0 ? other : index;
 	    source[index] = input[(size_t)u * v_order + v];
 	}
-	if (!brep_interval_bezier_restrict(source, direction_order, minimum,
-		maximum, source))
-	    return false;
+	restriction.apply(source, direction_order, source);
 	for (int index = 0; index < direction_order; ++index) {
 	    const int u = direction == 0 ? index : other;
 	    const int v = direction == 0 ? other : index;
@@ -10030,30 +10077,10 @@ brep_interval_determinant_surface_restrict(const brep_interval *input,
     int u_order, int v_order, double u_minimum, double u_maximum,
     double v_minimum, double v_maximum, brep_interval *output)
 {
-    if (!input || !output || u_order < 2 || v_order < 2 ||
-	    u_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER ||
-	    v_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER)
-	return false;
-    brep_interval source[RT_BREP_DETERMINANT_TEST_MAX_ORDER];
-    for (int j = 0; j < v_order; ++j) {
-	for (int i = 0; i < u_order; ++i)
-	    source[i] = input[(size_t)i * v_order + j];
-	if (!brep_interval_bezier_restrict(source, u_order, u_minimum,
-		u_maximum, source))
-	    return false;
-	for (int i = 0; i < u_order; ++i)
-	    output[(size_t)i * v_order + j] = source[i];
-    }
-    for (int i = 0; i < u_order; ++i) {
-	for (int j = 0; j < v_order; ++j)
-	    source[j] = output[(size_t)i * v_order + j];
-	if (!brep_interval_bezier_restrict(source, v_order, v_minimum,
-		v_maximum, source))
-	    return false;
-	for (int j = 0; j < v_order; ++j)
-	    output[(size_t)i * v_order + j] = source[j];
-    }
-    return true;
+    return brep_interval_surface_restrict_direction(input, u_order, v_order,
+	0, u_minimum, u_maximum, output) &&
+	brep_interval_surface_restrict_direction(output, u_order, v_order,
+	    1, v_minimum, v_maximum, output);
 }
 
 
