@@ -631,6 +631,8 @@ ged_facetize_core(struct ged *gedp, int argc, const char *argv[])
 	goto ged_facetize_done;
     }
     ret = facetize_execute_plan(s, plan);
+    if (ret == BRLCAD_ERROR && bu_vls_strlen(s->failure_msg))
+	bu_vls_printf(gedp->ged_result_str, "%s\n", bu_vls_cstr(s->failure_msg));
 
 ged_facetize_done:
     return ret;

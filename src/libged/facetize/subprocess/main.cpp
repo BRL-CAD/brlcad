@@ -27,6 +27,8 @@
 
 #include "common.h"
 
+#include "../../bot/trim.h"
+
 #include <algorithm>
 #include <climits>
 #include <limits>
@@ -1071,16 +1073,10 @@ dp_tessellate(struct rt_bot_internal **obot, struct bu_vls *method_flag, struct 
 	case ID_BOT:
 	    bot = (struct rt_bot_internal *)(intern.idb_ptr);
 	    propVal = (int)rt_bot_propget(bot, "type");
-	    // Surface meshes are zero volume, and thus no-op
-	    if (propVal == RT_BOT_SURFACE) {
+	    // Only the Boolean node knows which side of a plate to keep.
+	    // Leave the original mesh and its per-face data in the working DB.
+	    if (propVal == RT_BOT_SURFACE || ged_bot_is_plate(*bot)) {
 		ret = BRLCAD_OK;
-		goto dp_tessellate_cleanup;
-	    }
-	    // Plate mode BoTs need an explicit volume representation
-	    if (propVal == RT_BOT_PLATE || propVal == RT_BOT_PLATE_NOCOS) {
-		bu_vls_sprintf(method_flag, "PLATE");
-		fastf_t bot_area = bg_trimesh_area(bot->faces, bot->num_faces, (const point_t *)bot->vertices, bot->num_vertices);
-		ret = rt_bot_plate_to_vol(obot, bot, 0, 1, 0.1*bot_area, 0.2);
 		goto dp_tessellate_cleanup;
 	    }
 	    // Volumetric bot - if it can be manifold we're good, but if

@@ -29,11 +29,15 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <sstream>
 #include <iostream>
 #include <fstream>
 #include <limits>
 #include <queue>
+#include <stdexcept>
+#include "rt/primitives/bot.h"
+#include "../bot/trim.h"
 
 #include <string.h>
 
@@ -71,8 +75,7 @@ static const char FACETIZE_WORKER_FILE_SUFFIX[] = ".facetize_worker_";
 
 enum tess_work_type {
     TESS_WORK_ORIGINAL_PRIMITIVE,
-    TESS_WORK_PERTURBATION_VARIANT,
-    TESS_WORK_PLATE_MODE_PRIMITIVE
+    TESS_WORK_PERTURBATION_VARIANT
 };
 
 static const char *
@@ -83,8 +86,6 @@ tess_work_description(enum tess_work_type work_type, int count)
 	    return (count == 1) ? "original primitive" : "original primitives";
 	case TESS_WORK_PERTURBATION_VARIANT:
 	    return (count == 1) ? "perturbation variant" : "perturbation variants";
-	case TESS_WORK_PLATE_MODE_PRIMITIVE:
-	    return (count == 1) ? "plate-mode primitive" : "plate-mode primitives";
     }
 
     return (count == 1) ? "input" : "inputs";
@@ -370,6 +371,24 @@ _booltree_leaf_tess(struct db_tree_state *tsp, const struct db_full_path *pathp,
     // to the values in ts_mat, the BoT ends up inside-out when read in.
     int flip = bot_flipped(&tsp->ts_mat);
 
+    // db_walk_tree has already applied the instance matrix. Keep the
+    // reference triangles and their face data out of solid preparation.
+    auto *bot = static_cast<rt_bot_internal *>(ip->idb_ptr);
+    if (ged_bot_is_plate(*bot)) {
+	struct rt_db_internal *sheet;
+	BU_GET(sheet, struct rt_db_internal);
+	RT_DB_INTERNAL_INIT(sheet);
+	sheet->idb_major_type = DB5_MAJORTYPE_BRLCAD;
+	sheet->idb_type = ID_BOT;
+	sheet->idb_meth = &OBJ[ID_BOT];
+	auto *copy = rt_bot_dup(bot);
+	if (flip && copy->orientation != RT_BOT_UNORIENTED)
+	    copy->orientation = copy->orientation == RT_BOT_CCW ? RT_BOT_CW : RT_BOT_CCW;
+	sheet->idb_ptr = copy;
+	curtree->tr_d.td_i = sheet;
+	return curtree;
+    }
+
     // Phase C: variant BoT override.
     // If a perturbed variant was pre-tessellated for this leaf instance, use
     // it instead of the original BoT to avoid coplanar face issues.
@@ -437,13 +456,7 @@ _booltree_leaf_tess(struct db_tree_state *tsp, const struct db_full_path *pathp,
 	}
     }
 
-    BU_GET(curtree, union tree);
-    RT_TREE_INIT(curtree);
-    curtree->tr_op = OP_TESS;
-    curtree->tr_d.td_name = bu_strdup(dp->d_namep);
-    curtree->tr_d.td_r = NULL;
     curtree->tr_d.td_d = odata;
-    curtree->tr_d.td_i = NULL;
 
     bool should_log_treewalk = (s && s->verbosity > 1 && (RT_G_DEBUG & RT_DEBUG_TREEWALK));
     if (should_log_treewalk)
@@ -486,6 +499,109 @@ facetize_region_end(struct db_tree_state *tsp,
     return TREE_NULL;
 }
 
+// A plate remains a separate operand type even when a cut removes all
+// its faces. A later union must not reinterpret it as a solid.
+static bool
+is_plate_node(const union tree *node)
+{
+    return node->tr_d.td_i && node->tr_d.td_i->idb_type == ID_BOT;
+}
+
+static void
+release_operand(union tree *node)
+{
+    delete static_cast<manifold::Manifold *>(node->tr_d.td_d);
+    node->tr_d.td_d = NULL;
+    auto *ip = node->tr_d.td_i;
+    if (ip) {
+	if (ip->idb_ptr)
+	    rt_db_free_internal(ip);
+	BU_PUT(ip, struct rt_db_internal);
+	node->tr_d.td_i = NULL;
+    }
+}
+
+static void
+plate_boolean(struct _ged_facetize_state *s, union tree *result,
+	union tree *left, union tree *right, int op)
+{
+    auto *sheet = is_plate_node(left) ? left : right;
+    auto *other = sheet == left ? right : left;
+#ifndef HAVE_KIGUMI
+    (void)result;
+#endif
+    const char *reason = NULL;
+    if (is_plate_node(other))
+	reason = "two plates do not define a solid cutter";
+    else if (op == OP_UNION)
+	reason = "one BoT cannot mix solid and plate faces";
+    else if (op == OP_SUBTRACT && sheet == right)
+	reason = "a plate cannot remove volume from a solid";
+    else if (other->tr_d.td_i || !other->tr_d.td_d)
+	reason = "a plate cut requires a bounded solid";
+#ifndef HAVE_KIGUMI
+    else
+	reason = "this build lacks Kigumi one-sided corefinement";
+#endif
+    if (reason) {
+	facetize_failure(s, "unsupported plate Boolean '%s' %s '%s': %s. Use bot extrude explicitly for volume operations",
+		left->tr_d.td_name, bool_op_name(op), right->tr_d.td_name, reason);
+	s->error_flag = 1;
+	return;
+    }
+
+#ifdef HAVE_KIGUMI
+    auto *ip = sheet->tr_d.td_i;
+    auto *plate = static_cast<rt_bot_internal *>(ip->idb_ptr);
+    auto *volume = static_cast<manifold::Manifold *>(other->tr_d.td_d);
+    rt_db_internal output = RT_DB_INTERNAL_INIT_ZERO;
+    try {
+	if (volume->Status() != manifold::Manifold::Error::NoError)
+	    throw std::runtime_error("invalid solid cutter");
+	if (plate && !volume->IsEmpty()) {
+	    auto mesh = volume->GetMeshGL64();
+	    rt_bot_internal cutter = {};
+	    cutter.magic = RT_BOT_INTERNAL_MAGIC;
+	    cutter.mode = RT_BOT_SOLID;
+	    cutter.orientation = RT_BOT_CCW;
+	    if (mesh.numProp != 3 || mesh.vertProperties.size()/3 > INT_MAX || mesh.triVerts.size() > INT_MAX)
+		throw std::runtime_error("unsupported cutter mesh layout or size");
+	    cutter.num_vertices = mesh.vertProperties.size()/3;
+	    cutter.num_faces = mesh.triVerts.size()/3;
+	    cutter.vertices = mesh.vertProperties.data();
+	    std::vector<int> faces;
+	    faces.reserve(mesh.triVerts.size());
+	    for (auto index : mesh.triVerts) {
+		if (index >= cutter.num_vertices)
+		    throw std::runtime_error("invalid cutter vertex index");
+		faces.push_back(static_cast<int>(index));
+	    }
+	    cutter.faces = faces.data();
+	    ged_bot_trim(output, *plate, cutter, op == OP_INTERSECT);
+	} else if (plate && op == OP_SUBTRACT) {
+	    // Subtracting the empty solid leaves the plate intact.
+	    result->tr_d.td_i = ip;
+	    sheet->tr_d.td_i = NULL;
+	    return;
+	}
+    } catch (const std::exception &e) {
+	if (output.idb_ptr)
+	    rt_db_free_internal(&output);
+	facetize_failure(s, "plate Boolean '%s' %s '%s' failed: %s",
+		left->tr_d.td_name, bool_op_name(op), right->tr_d.td_name, e.what());
+	s->error_flag = 1;
+	return;
+    }
+
+    if (plate)
+	rt_db_free_internal(ip);
+    *ip = output;
+    ip->idb_type = ID_BOT;
+    result->tr_d.td_i = ip;
+    sheet->tr_d.td_i = NULL;
+#endif
+}
+
 static int
 manifold_do_bool(
 	union tree *tp, union tree *tl, union tree *tr,
@@ -494,6 +610,20 @@ manifold_do_bool(
     struct _ged_facetize_state *s = (struct _ged_facetize_state *)data;
     if (!s)
 	return -1;
+
+    // A failed cut cannot be dropped as an empty subtree, even with
+    // --tolerate-failures. Drain the walk without publishing a result.
+    if (s->error_flag || is_plate_node(tl) || is_plate_node(tr)) {
+	tp->tr_op = OP_TESS;
+	tp->tr_d.td_r = NULL;
+	tp->tr_d.td_d = NULL;
+	tp->tr_d.td_i = NULL;
+	if (!s->error_flag)
+	    plate_boolean(s, tp, tl, tr, op);
+	release_operand(tl);
+	release_operand(tr);
+	return 0;
+    }
 
     // Translate op for MANIFOLD
     manifold::OpType manifold_op = manifold::OpType::Add;
@@ -656,16 +786,8 @@ manifold_do_bool(
     if (delete_right)
 	delete rm;
 
-    if (tl->tr_d.td_d) {
-	manifold::Manifold *m = (manifold::Manifold *)tl->tr_d.td_d;
-	delete m;
-	tl->tr_d.td_d = NULL;
-    }
-    if (tr->tr_d.td_d) {
-	manifold::Manifold *m = (manifold::Manifold *)tr->tr_d.td_d;
-	delete m;
-	tr->tr_d.td_d = NULL;
-    }
+    release_operand(tl);
+    release_operand(tr);
 
     if (failed) {
 	if (!s->tolerate_failures) {
@@ -681,6 +803,8 @@ manifold_do_bool(
     }
 
     tp->tr_op = OP_TESS;
+    tp->tr_d.td_r = NULL;
+    tp->tr_d.td_i = NULL;
     tp->tr_d.td_d = (void *)result;
     return 0;
 }
@@ -1607,7 +1731,6 @@ _ged_facetize_leaves_tri(struct _ged_facetize_state *s, struct db_i *dbip, struc
 {
     // Sort dp objects by d_len using a priority queue
     std::priority_queue<struct directory *, std::vector<struct directory *>, DpCompare> pq;
-    std::priority_queue<struct directory *, std::vector<struct directory *>, DpCompare> q_pbot;
     for (size_t i = 0; i < BU_PTBL_LEN(leaf_dps); i++) {
 	struct directory *ldp = (struct directory *)BU_PTBL_GET(leaf_dps, i);
 
@@ -1615,35 +1738,10 @@ _ged_facetize_leaves_tri(struct _ged_facetize_state *s, struct db_i *dbip, struc
 	if (ldp->d_major_type != DB5_MAJORTYPE_BRLCAD)
 	    continue;
 
-	// Plate mode bots only have a realistic chance of being handled by
-	// the plate to vol conversion method, but they can be quite slow
-	// and will run into max-time limitations if they are large.  Separate
-	// the large ones out - we will treat their handling like a fallback method and
-	// be more tolerant of time
-	if (ldp->d_minor_type == ID_BOT) {
-	    struct rt_db_internal intern;
-	    RT_DB_INTERNAL_INIT(&intern);
-	    if (rt_db_get_internal(&intern, ldp, dbip, NULL) < 0) {
-		pq.push(ldp);
-		continue;
-	    }
-	    struct rt_bot_internal *bot = (struct rt_bot_internal *)(intern.idb_ptr);
-	    int propVal = (int)rt_bot_propget(bot, "type");
-	    bool is_plate = (propVal == RT_BOT_PLATE ||
-		    propVal == RT_BOT_PLATE_NOCOS);
-	    rt_db_free_internal(&intern);
-	    // Plate mode BoTs need an explicit volume representation
-	    if (is_plate) {
-		q_pbot.push(ldp);
-		continue;
-	    }
-	}
-
-	// Standard case
 	pq.push(ldp);
     }
 
-    if (pq.empty() && q_pbot.empty()) {
+    if (pq.empty()) {
 	bu_log("Note: no viable objects for tessellation found.\n");
 	return BRLCAD_OK;
     }
@@ -1726,7 +1824,6 @@ _ged_facetize_leaves_tri(struct _ged_facetize_state *s, struct db_i *dbip, struc
 	}
     };
 
-    std::vector<struct directory *> bad_dps;
     if (using_default_methods) {
 	/* Run exact NMG/REPAIR on all primitives first, then route remaining
 	 * failures by primitive class: analytic implicits prefer ray-driven
@@ -1767,38 +1864,6 @@ _ged_facetize_leaves_tri(struct _ged_facetize_state *s, struct db_i *dbip, struc
     }
     for (struct directory *failed_dp : dps)
 	failed_dps.push_back(failed_dp->d_namep);
-
-    dps.clear();
-    while (!q_pbot.empty()) {
-	dps.push_back(q_pbot.top());
-	q_pbot.pop();
-    }
-    if (!dps.empty()) {
-	std::string method("NMG");
-	FacetizePrimitiveSettings settings;
-	settings.methods.push_back(method);
-	std::string method_options = mo->method_optstr(method, dbip);
-	if (!method_options.empty())
-	    settings.method_options.push_back(method_options);
-	settings.cache_directory = lcache;
-	settings.point_limit = s->max_pnts;
-
-	int error_count = tess_run_inputs(s, bad_dps, dps, tess_exec,
-		bu_vls_cstr(s->wfile), settings, mo->plate_max_time,
-		TESS_WORK_PLATE_MODE_PRIMITIVE);
-	if (error_count) {
-	    for (struct directory *failed_dp : bad_dps)
-		failed_dps.push_back(failed_dp->d_namep);
-	    /* Plate-mode BoTs cannot participate in the Boolean evaluation if
-	     * their volume conversion fails. */
-	    if (!s->tolerate_failures) {
-		mark_failed_tessellations(s, failed_dps);
-		facetize_log(s, 0,
-			"Plate mode conversion wasn't able to complete\n");
-		return BRLCAD_ERROR;
-	    }
-    }
-    }
 
     if (failed_dps.size()) {
 	// As the parent process, we can know when we've run out of options
@@ -1930,7 +1995,12 @@ _ged_facetize_booleval_tri_to_db(struct _ged_facetize_state *s, struct db_i *dbi
 
     // Third stage is to execute the boolean operations
     ftree = rt_booltree_eval(s->facetize_tree, vlfree, &wdbp->wdb_tol, &manifold_do_bool, 0, (void *)s);
-    if (s->error_flag && !s->tolerate_failures) {
+    if (s->error_flag) {
+	if (ftree) {
+	    release_operand(ftree);
+	    db_free_tree(ftree);
+	    s->facetize_tree = NULL;
+	}
 	facetize_log_current_failure(s, "Boolean tree evaluation failed");
 	return BRLCAD_ERROR;
     }
@@ -1939,6 +2009,30 @@ _ged_facetize_booleval_tri_to_db(struct _ged_facetize_state *s, struct db_i *dbi
 	    facetize_failure(s, "all evaluated components were omitted after tolerated failures; no partial result could be generated");
 	facetize_log_current_failure(s, "Boolean tree evaluation did not produce a result");
 	return BRLCAD_ERROR;
+    }
+
+    if (is_plate_node(ftree)) {
+	// Volume fixup and Crofton volume tests do not apply to a sheet.
+	auto *bot = static_cast<rt_bot_internal *>(ftree->tr_d.td_i->idb_ptr);
+	ftree->tr_d.td_i->idb_ptr = NULL;
+	release_operand(ftree);
+	db_free_tree(ftree);
+	s->facetize_tree = NULL;
+	if (!bot) {
+	    if (s->no_empty)
+		return BRLCAD_OK;
+	    // Use the standard empty facetize result. No plate data remains.
+	    BU_GET(bot, struct rt_bot_internal);
+	    bot->magic = RT_BOT_INTERNAL_MAGIC;
+	    bot->mode = RT_BOT_SOLID;
+	    bot->orientation = RT_BOT_CCW;
+	}
+	if (_ged_facetize_write_bot(odbip, bot, oname, s->verbosity) != BRLCAD_OK) {
+	    facetize_failure(s, "unable to write clipped plate '%s'", oname);
+	    return BRLCAD_ERROR;
+	}
+	facetize_log(s, 1, " Success.\n");
+	return BRLCAD_OK;
     }
 
     if (ftree->tr_d.td_d) {

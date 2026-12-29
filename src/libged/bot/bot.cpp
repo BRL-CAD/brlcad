@@ -51,6 +51,10 @@
 #include "wdb.h"
 
 #include "./ged_bot.h"
+#ifdef HAVE_KIGUMI
+#  include <stdexcept>
+#  include "./trim.h"
+#endif
 #include "../ged_private.h"
 
 // TODO - I think this may be the same for brep and bot, which suggests it should be
@@ -1379,6 +1383,72 @@ BOT_COMPAT_WRAPPER(bot_smooth, "bot normals", "7.48", ged_bot_smooth_core)
 BOT_COMPAT_WRAPPER(bot_split, "bot split", "7.46", ged_bot_split_core)
 BOT_COMPAT_WRAPPER(bot_sync, "bot sync", "7.48", ged_bot_sync_core)
 BOT_COMPAT_WRAPPER(bot_vertex_fuse, "bot vertex-fuse", "7.48", ged_bot_vertex_fuse_core)
+
+
+#ifdef HAVE_KIGUMI
+int
+_bot_cmd_trim(void *bs, int argc, const char **argv)
+{
+    const char *usage = "bot trim [--inside] plate_bot solid_bot output_bot";
+    const char *purpose = "Keep the plate surface outside a closed solid BoT, or inside with --inside";
+    if (_bot_cmd_msgs(bs, argc, argv, usage, purpose))
+	return BRLCAD_OK;
+
+    auto *gb = static_cast<_ged_bot_info *>(bs);
+    auto *gedp = gb->gedp;
+    GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
+    int inside = 0;
+    struct bu_opt_desc opts[2];
+    BU_OPT(opts[0], "", "inside", "", NULL, &inside, "Keep plate pieces inside or on the solid");
+    BU_OPT_NULL(opts[1]);
+    if (bu_opt_parse(gedp->ged_result_str, argc - 1, argv + 1, opts) != 3) {
+	bu_vls_printf(gedp->ged_result_str, "Usage: %s\n", usage);
+	return BRLCAD_ERROR;
+    }
+    if (db_lookup(gedp->dbip, argv[3], LOOKUP_QUIET) != RT_DIR_NULL) {
+	bu_vls_printf(gedp->ged_result_str, "%s already exists\n", argv[3]);
+	return BRLCAD_ERROR;
+    }
+    if (_bot_obj_setup(gb, argv[1]) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+
+    struct directory *dp = db_lookup(gedp->dbip, argv[2], LOOKUP_QUIET);
+    rt_db_internal cutter = RT_DB_INTERNAL_INIT_ZERO;
+    rt_db_internal output = RT_DB_INTERNAL_INIT_ZERO;
+    int ret = BRLCAD_ERROR;
+    try {
+	if (!dp || rt_db_get_internal(&cutter, dp, gedp->dbip, NULL) != ID_BOT)
+	    throw std::runtime_error("cannot read cutter BoT");
+	const auto &plate = *static_cast<rt_bot_internal *>(gb->intern->idb_ptr);
+	size_t skipped = ged_bot_trim(output, plate,
+		*static_cast<rt_bot_internal *>(cutter.idb_ptr), inside);
+	if (!output.idb_ptr)
+	    throw std::runtime_error("no plate area remains, no output created");
+	bu_avs_merge(&output.idb_avs, &gb->intern->idb_avs);
+	auto *dest = db_diradd(gedp->dbip, argv[3], RT_DIR_PHONY_ADDR, 0,
+		RT_DIR_SOLID, &output.idb_type);
+	if (!dest)
+	    throw std::runtime_error("cannot add output BoT");
+	if (rt_db_put_internal(dest, gedp->dbip, &output) < 0) {
+	    (void)db_delete(gedp->dbip, dest);
+	    (void)db_dirdelete(gedp->dbip, dest);
+	    throw std::runtime_error("cannot write output BoT");
+	}
+	if (gb->verbosity && skipped)
+	    bu_vls_printf(gedp->ged_result_str, "Skipped %zu zero-area plate face%s\n",
+		    skipped, skipped == 1 ? "" : "s");
+	ret = BRLCAD_OK;
+    } catch (const std::exception &e) {
+	bu_vls_printf(gedp->ged_result_str, "bot trim: %s\n", e.what());
+    }
+
+    if (output.idb_ptr)
+	rt_db_free_internal(&output);
+    if (cutter.idb_ptr)
+	rt_db_free_internal(&cutter);
+    return ret;
+}
+#endif
 
 
 const struct bu_cmdtab _bot_cmds[] = {

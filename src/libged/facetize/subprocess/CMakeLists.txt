@@ -1,6 +1,3 @@
-brlcad_find_package(manifold REQUIRED)
-set(TESS_LIBS libged manifold::manifold)
-
 set(
   GED_TESS_SRCS
   brep_contact.cpp
@@ -21,8 +18,8 @@ set(
 )
 
 ged_subprocess_library(facetize_process
-  ${GED_TESS_SRCS}
-  LIBS ${TESS_LIBS}
+  ${GED_TESS_SRCS} ${FACETIZE_TRIM_OBJECTS}
+  LIBS ${FACETIZE_LIBS}
 )
 
 cmakefiles(

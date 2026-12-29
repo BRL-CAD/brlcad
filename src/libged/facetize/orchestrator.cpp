@@ -31,7 +31,8 @@
 #include "./ged_facetize.h"
 #include "./tess_opts.h"
 
-static const unsigned int FACETIZE_WORKSPACE_SCHEMA = 1;
+// Earlier working databases may contain automatically extruded plates.
+static const unsigned int FACETIZE_WORKSPACE_SCHEMA = 2;
 static const char FACETIZE_MANIFEST_NAME[] = "request.manifest";
 
 std::vector<const char *>
@@ -169,10 +170,19 @@ facetize_build_plan(struct _ged_facetize_state *s, int argc,
 
     std::vector<std::string> missing;
     for (int i = 0; i < argc; i++) {
-	if (db_lookup(s->dbip, argv[i], LOOKUP_QUIET) == RT_DIR_NULL)
+	auto *dp = db_lookup(s->dbip, argv[i], LOOKUP_QUIET);
+	if (!dp) {
 	    missing.emplace_back(argv[i]);
-	else
-	    plan.inputs.emplace_back(argv[i]);
+	    continue;
+	}
+	if (plan.execution.uses_nmg_boolean() &&
+		db_search(NULL, DB_SEARCH_QUIET, "-type bot -type plate", 1, &dp, s->dbip, NULL, NULL, NULL) > 0) {
+	    bu_vls_printf(s->gedp->ged_result_str,
+		    "NMG evaluation cannot preserve plate BoTs in '%s'. Use BoT output or run bot extrude explicitly.\n",
+		    argv[i]);
+	    return BRLCAD_ERROR;
+	}
+	plan.inputs.emplace_back(argv[i]);
     }
 
     if (plan.execution.writes_in_place()) {

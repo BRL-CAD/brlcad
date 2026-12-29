@@ -31,6 +31,40 @@ Each mesh represents one side of the contact plane, preserving the volume while 
 There are a number of different verbosity levels available for the facetize command. One or multiple specifications of the *-v* flag will increase reporting detail. Because full output from facetize can be quite verbose, the user has the option to specify a log file with the *--log-file* option - this will capture _all_ output from the command and allow for more detailed scrutiny of what took place after a conversion has finished.
 
 
+== Plate BoTs
+
+A BoT stores one mode for the whole mesh. A solid boundary and an open
+plate extending beyond it cannot in general share that mode. A plate's
+ray-dependent thickness and face placement also need not correspond to
+a fixed volume. For these reasons *facetize* preserves plate BoTs and
+requires an explicit *bot extrude* when a volume is intended.
+
+With Kigumi enabled, the default BoT evaluator cuts the plate's reference
+triangles using the same rules as *bot trim*. An implicit solid or solid
+subtree is evaluated first. Its mesh must be a closed, consistently wound,
+non-self-intersecting solid with a single connected shell.
+
+[cols="1,2",options="header"]
+|===
+|Expression |Result
+|plate - solid |Keep the plate outside or on the solid.
+|plate + solid or solid + plate |Keep the plate inside or on the solid.
+|plate u solid or solid u plate |Rejected because one BoT cannot preserve both modes.
+|solid - plate |Rejected because a reference surface removes no volume.
+|Two plate operands |Rejected because neither supplies a solid cutter.
+|===
+
+Cuts can be nested. Both selections keep coincident patches, and contact
+along an edge or at a point supplies no plate area. The result preserves
+plate or plate_nocos mode, face thickness, placement, normals and UVs.
+An empty selection follows the usual *--no-empty* policy.
+Clipping does not simulate ray-by-ray volume overlap.
+
+Without Kigumi, a plate can pass through unchanged but cuts are unavailable.
+The NMG Boolean evaluator rejects plate BoTs. Use *--leaves* to retain
+the original operators without evaluating them, or *--regions* to keep
+separate regions as separate meshes.
+
 [[facetize_output_modes]]
 == Output Characteristics and Processing Controls
 
@@ -196,7 +230,7 @@ Experimental overlap-threshold length used by *-B* mode.
 [[methods]]
 == Facetization Methods
 
-In broad, there are two stages to a facetization process. The first stage is the generation of mesh representations for individual geometric primitives - implicit ELL, ARB8, TOR, etc. solids must be represented by mesh approximations before they can become part of an evaluated mesh. Additionally, inputs that are already meshes are checked for suitability - all input meshes, whether generated from implicit shapes or pre-existing as BoTs, must be properly manifold before they can be used for facetization. Once all solids have been successfully converted, the next step is to evaluate the Boolean tree hierarchy by unioning, subtracting or intersecting the various meshes together to produce the evaluated shapes.
+In broad, there are two stages to a facetization process. The first stage is the generation of mesh representations for individual geometric primitives - implicit ELL, ARB8, TOR, etc. solids must be represented by mesh approximations before they can become part of an evaluated mesh. Additionally, inputs that are already meshes are checked for suitability - meshes used as solids must be manifold. Plate BoTs follow the surface clipping rules above. Once all solids have been successfully converted, the next step is to evaluate the Boolean tree hierarchy by unioning, subtracting or intersecting the various meshes together to produce the evaluated shapes.
 
 The process of individual primitive to mesh conversion can sometimes be problematic - routines may take extremely long lengths of time trying to resolve a conversion problem. In order to avoid the process hanging indefinitely with no progress, a timeout is established that limits how long each individual conversion process should take. Various methods have defaults defined internally, so this isn't something the user normally needs to concern themselves with, but if they wish to set a limit themselves (either allowing more time or forcing shorter cycles) they can do so with the *--max-time* option.
 
@@ -296,15 +330,23 @@ mged> lint -I model.f
 
 ====
 
-.Pre-extrude Plate Mode BoTs
+.Cut a plate using an implicit solid
 ====
-Use search -exec to extrude all plate mode bots before attempting a facetize operation.
+Given a plate BoT _panel.bot_ and a solid primitive _hole.s_, create
+two combinations and evaluate them separately.
 
 [source,console]
 ----
-mged> search model.f -type bot -type plate -exec bot extrude -i "{}" ";"
+mged> comb outside.c u panel.bot - hole.s
+mged> comb inside.c u panel.bot + hole.s
+mged> facetize outside.c panel_cut.bot
+mged> facetize inside.c patch.bot
 ----
 
+For a volume operation such as a union, first create a separate solid
+with *bot extrude panel.bot panel_volume.bot* and use it in the tree.
+For plate_nocos or append-mode faces, *bot extrude* requires *-F* to
+accept the change in ray behavior.
 ====
 
 

@@ -4,12 +4,12 @@ BRLCAD_Find_Package(TinyGLTF REQUIRED)
 set(BOT_LIBS libged libbg libbu tinygltf::tinygltf OpenVDB::openvdb ${WINSOCK_LIB})
 
 if(TARGET kigumi::kigumi)
-  # Isolate exact-kernel headers and floating-point flags from the other BoT commands.
-  add_library(ged-bot-trim OBJECT trim.cpp)
-  set_target_properties(ged-bot-trim PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  target_compile_definitions(ged-bot-trim PRIVATE BRLCADBUILD HAVE_CONFIG_H CGAL_LICENSE_ERROR)
-  target_link_libraries(ged-bot-trim PRIVATE kigumi::kigumi libged librt libbg libbu)
-  list(APPEND BOT_LIBS ged-bot-trim)
+  # Isolate exact-kernel headers and floating-point flags from the command and Boolean evaluators.
+  add_library(ged-plate-clip OBJECT trim.cpp)
+  set_target_properties(ged-plate-clip PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(ged-plate-clip PRIVATE BRLCADBUILD HAVE_CONFIG_H CGAL_LICENSE_ERROR)
+  target_link_libraries(ged-plate-clip PRIVATE kigumi::kigumi librt libbg libbu)
+  list(APPEND BOT_LIBS ged-plate-clip)
   set(BOT_TRIM_DEFS HAVE_KIGUMI)
 endif()
 
@@ -85,6 +85,7 @@ cmakefiles(
   dump/ged_bot_dump.h
   ged_bot.h
   trim.cpp
+  trim.h
 )
 
 # Local Variables:

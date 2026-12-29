@@ -2,7 +2,15 @@ brlcad_find_package(manifold REQUIRED)
 
 set(FACETIZE_LIBS libged libbu manifold::manifold)
 
+if(TARGET ged-plate-clip)
+  set(FACETIZE_TRIM_OBJECTS $<TARGET_OBJECTS:ged-plate-clip>)
+endif()
+
 add_subdirectory(subprocess)
+if(TARGET ged-plate-clip)
+  # The evaluator is built in the plugin or static core, and in the worker.
+  set_property(SOURCE tri.cpp DIRECTORY . .. subprocess APPEND PROPERTY COMPILE_DEFINITIONS HAVE_KIGUMI)
+endif()
 add_subdirectory(tests)
 
 set(
@@ -22,7 +30,7 @@ set(
 )
 
 ged_plugin_library(ged-facetize
-  ${FACETIZE_SRCS}
+  ${FACETIZE_SRCS} ${FACETIZE_TRIM_OBJECTS}
   INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
   LIBS ${FACETIZE_LIBS}
   RUNTIME_DEPENDS ged_exec facetize_process

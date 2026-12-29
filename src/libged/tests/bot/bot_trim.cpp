@@ -30,6 +30,7 @@
 #include "bu.h"
 #include "ged.h"
 #include "rt/geom.h"
+#include "rt/search.h"
 #include "wdb.h"
 
 
@@ -85,6 +86,38 @@ write_cutter(rt_wdb *wdbp, const char *name, double x, bool reverse, bool open,
 
 
 static void
+combination(rt_wdb *wdbp, const char *name, const char *left, int op, const char *right,
+	bool region = false)
+{
+    bu_list members;
+    BU_LIST_INIT(&members);
+    if (!mk_addmember(left, &members, NULL, WMOP_UNION) ||
+	!mk_addmember(right, &members, NULL, op) ||
+	mk_comb(wdbp, name, &members, region, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0) < 0)
+	bu_exit(EXIT_FAILURE, "Cannot create %s\n", name);
+}
+
+
+static void
+facetize(ged *gedp, const char *input, const char *output, int expected,
+	const char *option = NULL)
+{
+    const char *args[6] = {"facetize", "--jobs", "2"};
+    int argc = 3;
+    if (option)
+	args[argc++] = option;
+    args[argc++] = input;
+    args[argc++] = output;
+    int status = ged_exec_facetize(gedp, argc, args);
+    bool created = db_lookup(gedp->dbip, output, LOOKUP_QUIET) != RT_DIR_NULL;
+    bool want_output = expected == BRLCAD_OK && (!option || !BU_STR_EQUAL(option, "--no-empty"));
+    if (status != expected || created != want_output)
+	bu_exit(EXIT_FAILURE, "Unexpected facetize result for %s (%d, created %d): %s\n",
+		input, status, created, bu_vls_cstr(gedp->ged_result_str));
+}
+
+
+static void
 run_trim(ged *gedp, const char *plate, const char *solid, const char *output, int expected, bool inside = false)
 {
     bool exists = db_lookup(gedp->dbip, output, LOOKUP_QUIET) != RT_DIR_NULL;
@@ -113,10 +146,11 @@ check_plate(ged *gedp, const char *name, int mode, double z, double xmax,
 
     auto *bot = static_cast<rt_bot_internal *>(internal.idb_ptr);
     const char *attr = bu_avs_get(&internal.idb_avs, "trim_test");
+    const char *facetized = bu_avs_get(&internal.idb_avs, "facetized");
     if (bot->mode != mode || bot->orientation != RT_BOT_CCW || !bot->thickness ||
 	!bot->face_mode || !bot->face_normals || !bot->face_uvs ||
 	bot->num_face_normals != bot->num_faces || bot->num_face_uvs != bot->num_faces ||
-	!attr || !BU_STR_EQUAL(attr, "preserved"))
+	(!(attr && BU_STR_EQUAL(attr, "preserved")) && !(facetized && BU_STR_EQUAL(facetized, "1"))))
 	bu_exit(EXIT_FAILURE, "Missing plate data on %s\n", name);
 
     // The diagonal divides the square into two source faces. Measure
@@ -200,6 +234,21 @@ main(int argc, char **argv)
     // On a sloping wall the same tie in x and an upward rounding
     // in y reverse the sliver instead of flattening it.
     write_cutter(wdbp, "slope", 1, false, false, std::nextafter(0.5, 1.0), 1.25);
+    point_t min_pt = {1, -1, -1}, max_pt = {3, 3, 1};
+    if (mk_rpp(wdbp, "implicit", min_pt, max_pt))
+	bu_exit(EXIT_FAILURE, "Cannot write implicit cutter\n");
+    combination(wdbp, "cut", "plate", WMOP_SUBTRACT, "implicit", true);
+    combination(wdbp, "patch", "nocos", WMOP_INTERSECT, "reverse", true);
+    combination(wdbp, "swapped", "implicit", WMOP_INTERSECT, "plate");
+    combination(wdbp, "nested", "swapped", WMOP_INTERSECT, "all");
+    combination(wdbp, "solid_tree", "implicit", WMOP_INTERSECT, "all");
+    combination(wdbp, "tree_cut", "plate", WMOP_SUBTRACT, "solid_tree");
+    combination(wdbp, "mixed", "plate", WMOP_UNION, "box");
+    combination(wdbp, "wrong", "box", WMOP_SUBTRACT, "plate");
+    combination(wdbp, "sheets", "plate", WMOP_INTERSECT, "nocos");
+    combination(wdbp, "bad_tree", "mixed", WMOP_SUBTRACT, "box");
+    combination(wdbp, "removed", "plate", WMOP_SUBTRACT, "all");
+    combination(wdbp, "regions", "cut", WMOP_UNION, "patch");
     wdb_close(wdbp);
 
     ged *gedp = ged_open("db", argv[1], 1);
@@ -229,6 +278,17 @@ main(int argc, char **argv)
     run_trim(gedp, "plate", "nocos", "bad", BRLCAD_ERROR);
     run_trim(gedp, "box", "reverse", "bad", BRLCAD_ERROR);
     run_trim(gedp, "plate", "all", "empty", BRLCAD_ERROR);
+    facetize(gedp, "cut", "cut_result", BRLCAD_OK);
+    facetize(gedp, "patch", "patch_result", BRLCAD_OK);
+    facetize(gedp, "nested", "nested_result", BRLCAD_OK);
+    facetize(gedp, "tree_cut", "tree_result", BRLCAD_OK);
+    facetize(gedp, "cut", "nmg_rejected", BRLCAD_ERROR, "--nmg-booleval");
+    facetize(gedp, "removed", "no_result", BRLCAD_OK, "--no-empty");
+    facetize(gedp, "mixed", "invalid_union", BRLCAD_ERROR);
+    facetize(gedp, "wrong", "invalid_difference", BRLCAD_ERROR);
+    facetize(gedp, "sheets", "invalid_intersection", BRLCAD_ERROR);
+    facetize(gedp, "bad_tree", "invalid_tree", BRLCAD_ERROR, "--tolerate-failures");
+    facetize(gedp, "regions", "region_result", BRLCAD_OK, "--regions");
     ged_close(gedp);
 
     gedp = ged_open("db", argv[1], 1);
@@ -246,6 +306,14 @@ main(int argc, char **argv)
     check_plate(gedp, "overlap", RT_BOT_PLATE, 1, 2, 0, 1);
     check_plate(gedp, "whole", RT_BOT_PLATE, 0, 2);
     check_plate(gedp, "plate", RT_BOT_PLATE, 0, 2);
+    check_plate(gedp, "cut_result", RT_BOT_PLATE, 0, 1);
+    check_plate(gedp, "patch_result", RT_BOT_PLATE_NOCOS, 0, 2, 0, 1);
+    check_plate(gedp, "tree_result", RT_BOT_PLATE, 0, 1);
+    auto *group = db_lookup(gedp->dbip, "region_result", LOOKUP_QUIET);
+    if (!group || db_search(NULL, DB_SEARCH_QUIET, "-type bot -type plate",
+		1, &group, gedp->dbip, NULL, NULL, NULL) != 2)
+	bu_exit(EXIT_FAILURE, "Expected both output regions to contain plate BoTs\n");
+    check_plate(gedp, "nested_result", RT_BOT_PLATE, 0, 2, 0, 1);
     ged_close(gedp);
     return EXIT_SUCCESS;
 }
