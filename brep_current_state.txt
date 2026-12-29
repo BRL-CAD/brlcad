@@ -11,6 +11,111 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 PERFORMANCE GAP TO FAST MODE
+
+Measured full part autoviews on the one-sided restriction build
+(1e11c21b07, Windows Release). Used rt -v -B -R -P 4 -s 256 -a 35
+-e 25 -l 2 at depth 2. Used bench/brep_capture.py environment
+settings for fast, selective and refine-contract-early, with
+capture zero, profiling off, instance sharing on, disk and routing
+pack caches off. Selective uses direct routing, publication and
+deferred preparation. The early policy tries prepared intersections
+first on all calls. Its ratio includes that difference in coverage.
+
+Ran three rounds with fresh processes and output files. Rotated
+starting policy by part and round. Each mode ran in each position
+once per part. Sum times within each round before dividing by fast
+in that round. Report median paired ratios. The five M1917 parts
+were BR317_BodyNut625USS.s, E169_EP169Def_Wheel252A.s, TSD03032.s,
+TSD01695.s and TSD02973.s. Also rendered MI107D_BearingCage.s
+and the GTA02 GTC01_A_MCF01_PRT_item.s microphone separately.
+
+    SHOT / fast             selective       refine-contract-early
+                          CPU      wall         CPU      wall
+    five tank parts      1.382    1.563        7.949    7.934
+    bearing cage         1.667    1.802        9.160    9.083
+    microphone           2.250    4.808       38.111   32.378
+    all seven            1.476    1.847       10.025    9.832
+
+Median summed seconds, with upfront GETTREE + PREP shown separately.
+Deferred preparation is inside SHOT. Exclude directory loading from
+both measurements. Total process wall includes startup and shutdown.
+
+    mode                   SHOT CPU   SHOT wall   upfront wall   process
+    fast                      8.438       2.252          0.250    17.181
+    selective                12.703       4.184          0.227    19.678
+    refine-contract-early    86.469      22.278          1.330    38.105
+
+Selective SHOT ratios were 1.289, 1.623, 1.476 CPU and 1.800,
+2.041, 1.847 wall. All three exceed 1.20. For GETTREE + PREP +
+SHOT the median selective ratios were 1.438 CPU and 1.753 wall.
+Process wall alone (1.145) hides much of the difference. Timings
+varied and some fast shots were brief. Treat these as measurements
+of this workload, not a qualification result on large assemblies.
+
+Repeated at 512 square for the nut, bearing cage and microphone,
+comparing fast, selective and selective without DEFER_PREP (eager).
+Three rounds, same protocol. All 27 images matched their respective
+fast controls. For these same three parts at 256 square, selective
+used 1.709 times fast SHOT CPU and 2.932 times fast SHOT wall.
+
+    512 square      selective SHOT    eager SHOT    GETTREE + PREP + SHOT wall
+                      CPU    wall     CPU    wall     selective    eager
+    nut             0.994   1.101   1.028   1.021       1.097     1.158
+    bearing cage    1.486   1.541   1.490   1.508       1.529     1.574
+    microphone      1.515   2.264   1.081   1.084       2.023     1.958
+    three parts     1.182   1.329   1.064   1.017       1.295     1.298
+
+For these parts, selective SHOT wall ratios were 1.273, 1.329 and
+1.678. Removing deferral moves much of the microphone cost out of
+the shot timer. Median upfront wall rose from 0.154 to 0.916 s and
+SHOT wall fell from 1.554 to 0.749 s. The similar combined ratios
+give little reason to change the policy. One separate eager prep
+profile at 256 square attributed 446 ms to edge construction and
+419 ms to surface construction of 1104 ms total for the microphone.
+On the cage those stages took 18 and 4 ms of 97 ms total.
+
+Repeated all 21 part and policy combinations separately with
+prepared profiling and complete production capture. A diagnostic
+copy increased the per-outcome sample cap to 65536 for this view
+only. All captured images matched their uninstrumented controls.
+All three timed images per part and policy were byte-identical.
+
+Compared 188800 primitive calls per policy by pixel, checking the
+instance and exact ray. Both alternatives retained all 350 fast
+chords at most 0.032 mm, including 116 on the cage and 43 on the
+microphone. Where counts matched, no endpoint changed by more than
+2.06e-7 mm. The only partition count changes were six additional
+hits on TSD01695.s at x = 127 through 129 and y = 74 and 182.
+Checked these six calls in both directions against the original
+M1917.FCStd solid with bench/brep_fcstd_check.py. Both alternatives
+agreed with the source within 1.2e-9 mm. Fast missed a chord about
+3.25 mm long on each. The other 826 pixel differences relative to
+fast were confined to prepared-first on the nut (591), TSD03032
+(232) and TSD02973 (3), with channel differences of one level.
+On all 826, the source check in both directions agreed on partition
+counts. Fast and prepared-first endpoints were within 8e-8 mm of
+the forward source result. These checks cover the differing pixels.
+The microphone remains a stress case with invalid source geometry.
+
+    part            calls   selective published   prepared-first fallbacks
+    nut             29834                 0                   295
+    wheel           31507                 1                   855
+    TSD03032        27673                 0                   383
+    TSD01695        23631                22                     5
+    TSD02973        28857                 0                   319
+    cage            30213                 0                   724
+    microphone      17085                 0                  7855
+
+Selective recorded routing decisions on 152965 calls, published 23
+prepared results and recorded 60 general prepared failures, 56 on
+the microphone. Prepared-first published 178364 results, fell back
+10436 times and accepted 32695 early contractions with no rejections.
+Of summed profiled prepared solve time, isolation accounted for
+78.5% and restriction 40.5% (overlapping). The microphone accounted
+for 75.3% of prepared-first fallback calls. It had just 15 early
+acceptances. The profiles are diagnostic, outside the timed runs.
+
 2026-12-29 ONE-SIDED INTERVAL BEZIER SPLITS
 
 Restriction now keeps the left control points of the upper split

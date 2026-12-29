@@ -9,6 +9,31 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER LARGER FAST COMPARISONS
+
+Keep the current policies separate. Selective missed the 1.20 wall
+target in every round of both studies. Eager preparation brings
+the median 512-square SHOT ratio under 1.20 but leaves combined
+preparation and shooting wall near 1.30 times fast. Prepared-first
+with early contraction is still much more expensive. No default
+or proof policy changes follow from these timings.
+
+* Profile selective routing with deferred preparation intact.
+  The current route profiler disables waiting for root evidence
+  before acquiring metadata. Time the first build, waiting for
+  it, subsequent cache access, the fast solve, routing and optional
+  certification separately. Account for overlapping worker time.
+  Start with the microphone and bearing cage. Distinguish the
+  fixed costs of preparing edges and surfaces from per-ray work.
+* Investigate which preparation steps the routing decision needs
+  and which can safely wait for an actual proof request. Preserve
+  ownership, failure handling and publication authority. Compare
+  summed preparation plus shooting as well as SHOT on matched
+  views. Keep the 1.20 CPU and wall targets and the 1.10 goal.
+* Protect the six source-confirmed TSD01695.s hits at 256 square
+  and check the short chords. Fast alone misses all six. Keep
+  the microphone as a stress case outside valid-solid qualification.
+
 2026-12-29 AFTER ONE-SIDED INTERVAL SPLITS
 
 Keep in-place one-sided restriction. Paired prepared replay was
