@@ -11,6 +11,69 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 MATERIAL BETWEEN CERTIFIED SUPPORT ROOTS
+
+Use the same --edge-study replays as below. Retain the certified
+UV and ray boxes on diagnostic copies only. Use both oriented
+supports and both incident trim lifts to test the local half-space
+model. A convex turn intersects the inside regions and a reentrant
+turn takes their union. Keep the result conditional. It gives no
+authority to publish a hit or modify the recorded intervals.
+
+At each root take a constant-U or constant-V section reaching the
+incident trim. Require one monotone, strictly bracketed crossing
+of the entire root coordinate interval. Bound its varying UV
+coordinate by closed dyadic Bezier subdivision. Use the left side
+of the directed trim for the inward direction. Continue past the
+root by the same UV distance. Require domain containment and
+exclude all other trim control hulls along this section. Bound the
+oriented normals and inward derivatives over the complete path
+on every touched surface span, including both sides of knots.
+
+Project the separation of the roots onto each opposite normal
+hull. A strict, consistent ray derivative fixes the sign on the
+open interval. Check for additional incident support crossings
+even among the roots discarded by trimming. Use the mean-value
+bound on the section derivative to enclose the displacement
+from the root to the trim lift and the interior witness. The
+inward slopes against the opposite normals must agree on the
+turn and match the independent incident sector. Require the
+lift and witness on opposite strict sides. If a witness stops
+short, double that section's reach and recheck the entire path
+and both projections, subject to the 4096-cell work budget.
+
+The three reported margins are lower bounds in mm on the
+magnitudes of these normal projections at the ray midpoint,
+lifts and interior witnesses. They are local to the prepared
+surface and trim representation. They do not give distances
+to the complete curved surfaces or prove a unique geometric
+repair of a gapped BREP. The 3D edge remains a topology and
+orientation check. Its closest point does not choose the exit.
+
+The analytic material exit matched on all 80 displaced shots,
+including the eight wrong nearest-offset proposals. Unsheared
+controls check the exact midpoint clearance. Negative controls
+cover an overlapping pair, a reversed crossing, conflicting
+turns, an inconsistent lift, competing edges, a reduced work
+budget and reversal disagreement.
+
+Depths 2 and 3 each preserved all prior fields and all 98
+directed microphone intervals. On edge 879 the same 31 lines
+gave a conditional result in both directions. Lines 07, 08 and
+11 have competing roots. Line 35 lacks complete evidence.
+Eight lines needed longer sections. Work ranged from 162 to
+206 cells. Every accepted pair put the midpoint inside a
+reentrant union. This selects the later forward exit, face 160
+on 17 lines and 172 on 14. Fast cleanup selected the earlier
+exit on all 31. The differences span 0.000882 to 0.176795 mm.
+
+On microphone-40 both directions give face 172 under this
+hypothesis. The offset proposal and fast cleanup give 160.
+The forward exits differ by 0.002350686 mm. The projection
+margins exceed 0.00071051 mm at the midpoint, 0.05587874 mm
+at the lifts and 0.05926645 mm at the interior witnesses.
+The original sector_face and owner_face remain unset.
+
 2026-12-28 DISPLACED EDGES AND ROOT ORDER
 
 The closest offset can select the wrong support even with strict

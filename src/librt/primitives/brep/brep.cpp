@@ -19150,6 +19150,19 @@ struct brep_sector_geometry {
 };
 
 
+static bool
+brep_span_overlap(const brep_surface_span &span, const brep_interval uv[2], brep_interval part[2])
+{
+    for (int d = 0; d < 2; ++d) {
+	const auto &domain = span.surface_domain[d];
+	part[d] = {std::max(uv[d].minimum, domain.Min()), std::min(uv[d].maximum, domain.Max())};
+	if (part[d].minimum > part[d].maximum)
+	    return false;
+    }
+    return true;
+}
+
+
 // Restrict the UV box at every surface knot. Each closed piece sees
 // the entire trim derivative hull, including both sides of a touched
 // knot. A zero sign requests tighter bounds. Missing evidence or an
@@ -19189,13 +19202,7 @@ brep_frame_pieces(const brep_specific &bs, const brep_certification_data &scratc
     for (size_t i = 0; i < record->span_count; ++i) {
 	const auto &span = bs.surface_spans[record->span_begin + i];
 	brep_interval_edge_face_frame frame;
-	for (int d = 0; d < 2; ++d) {
-	    const auto &domain = span.surface_domain[d];
-	    frame.uv[d] = {std::max(uv[d].minimum, domain.Min()),
-		std::min(uv[d].maximum, domain.Max())};
-	}
-	if (frame.uv[0].minimum > frame.uv[0].maximum ||
-		frame.uv[1].minimum > frame.uv[1].maximum)
+	if (!brep_span_overlap(span, uv, frame.uv))
 	    continue;
 	if (study.surface_pieces >= limit) {
 	    study.exhausted = true;
@@ -27932,7 +27939,8 @@ brep_trace_tight_local_interval_enclosure_from_coefficients(
     const brep_surface_coefficients &coefficients,
     const struct rt_brep_trace_local_root &root, const double normalized[2],
     double initial_radius, double maximum_radius, double &t_minimum,
-    double &t_maximum, int &determinant_sign)
+    double &t_maximum, int &determinant_sign,
+    brep_subdivision_box *enclosure = nullptr)
 {
     if (!bs || !bs->brep || !normalized || !(initial_radius > 0.0) ||
 	!std::isfinite(initial_radius) || !(maximum_radius > 0.0) ||
@@ -27992,6 +28000,8 @@ brep_trace_tight_local_interval_enclosure_from_coefficients(
 		brep_hit::LEAVING;
 	    if (direction != root.direction)
 		return false;
+	    if (enclosure)
+		*enclosure = event_box;
 	    determinant_sign = event_sign;
 	    t_minimum = root.dist < event_t_minimum ?
 		std::nextafter(root.dist, -INFINITY) : event_t_minimum;
@@ -28015,7 +28025,8 @@ brep_trace_tight_local_interval_enclosure(const struct brep_specific *bs,
     const brep_surface_span &span, const ON_Ray &ray,
     const struct rt_brep_trace_local_root &root, const double normalized[2],
     double initial_radius, double maximum_radius, double &t_minimum,
-    double &t_maximum, int &determinant_sign)
+    double &t_maximum, int &determinant_sign,
+    brep_subdivision_box *enclosure = nullptr)
 {
     if (!bs || !bs->brep || !normalized || !(initial_radius > 0.0) ||
 	!std::isfinite(initial_radius) || !(maximum_radius > 0.0) ||
@@ -28030,7 +28041,7 @@ brep_trace_tight_local_interval_enclosure(const struct brep_specific *bs,
 	return false;
     return brep_trace_tight_local_interval_enclosure_from_coefficients(bs,
 	coefficients, root, normalized, initial_radius, maximum_radius,
-	t_minimum, t_maximum, determinant_sign);
+	t_minimum, t_maximum, determinant_sign, enclosure);
 }
 
 
@@ -28040,7 +28051,8 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
     bool exact_certificate, bool largest_certificate, double &t_minimum,
     double &t_maximum, int &determinant_sign,
     const brep_surface_coefficients *precomputed_coefficients = NULL,
-    const rt_brep_trace_surface_box *parent = nullptr)
+    const rt_brep_trace_surface_box *parent = nullptr,
+    brep_subdivision_box *enclosure = nullptr)
 {
     t_minimum = DBL_MAX;
     t_maximum = -DBL_MAX;
@@ -28092,10 +28104,10 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
 	if (precomputed_coefficients)
 	    return brep_trace_tight_local_interval_enclosure_from_coefficients(bs,
 		*precomputed_coefficients, root, normalized, initial_radius,
-		maximum_radius, t_minimum, t_maximum, determinant_sign);
+		maximum_radius, t_minimum, t_maximum, determinant_sign, enclosure);
 	return brep_trace_tight_local_interval_enclosure(bs, span, ray, root,
 	    normalized, initial_radius, maximum_radius, t_minimum, t_maximum,
-	    determinant_sign);
+	    determinant_sign, enclosure);
     }
 
     brep_surface_coefficients local_coefficients;
@@ -28133,7 +28145,7 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
 // Only narrow a diagnostic copy. The trace retains the original proof.
 extern "C" bool
 _rt_brep_edge_root_bounds_test(const struct soltab *stp, const fastf_t origin[3],
-    const fastf_t direction[3], const rt_brep_trace_surface_box *parent,
+    const fastf_t direction[3], rt_brep_trace_surface_box *parent,
     rt_brep_trace_local_root *root)
 {
     if (!stp || !origin || !direction || VINVALID(origin) || VINVALID(direction) ||
@@ -28146,11 +28158,24 @@ _rt_brep_edge_root_bounds_test(const struct soltab *stp, const fastf_t origin[3]
     const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
     double low, high;
     int sign;
+    brep_subdivision_box enclosure;
     if (!brep_trace_tight_local_event_mode(bs, ray, *root, false, false, low, high,
-	    sign, nullptr, parent) || sign != parent->determinant_sign)
+	    sign, nullptr, parent, &enclosure) || sign != parent->determinant_sign)
 	return false;
-    root->t_min = std::max(root->t_min, low);
-    root->t_max = std::min(root->t_max, high);
+    auto box = *parent;
+    for (int d = 0; d < 2; ++d) {
+	const auto &domain = bs->surface_spans[root->span_index].surface_domain[d];
+	const auto uv = brep_interval_add({domain.Min(), domain.Min()},
+	    brep_interval_multiply(brep_interval_difference(domain.Max(), domain.Min()),
+		{enclosure.minimum[d], enclosure.maximum[d]}));
+	if (!(parent->uv_min[d] < uv.minimum && uv.maximum < parent->uv_max[d]))
+	    return false;
+	box.uv_min[d] = uv.minimum;
+	box.uv_max[d] = uv.maximum;
+    }
+    box.t_min = root->t_min = std::max(root->t_min, low);
+    box.t_max = root->t_max = std::min(root->t_max, high);
+    *parent = box;
     return true;
 }
 
@@ -44088,6 +44113,323 @@ brep_trim_control_box(const ON_BrepTrim &trim, ON_BoundingBox &box)
 	return spans > 0 && brep_boundary_controls(*poly, 0, spans, box);
     }
     return false;
+}
+
+
+// Follow a constant-U or constant-V section through a certified root.
+// The trim must be a graph over that coordinate at the whole root box.
+// Its directed tangent chooses the interior (left) side in UV.
+struct brep_material_section {
+    const ON_BrepTrim *trim = nullptr;
+    const brep_face_record *record = nullptr;
+    int moving = 0;
+    int sign = 0;
+    brep_interval lift;
+    brep_interval_vector normal;
+    brep_interval_vector inward;
+    brep_interval reach;
+    double normal_upper = 0.0;
+    double extension = 1.0;
+    bool bounded = false;
+};
+
+
+static bool
+brep_section_trim(const std::vector<brep_trim_span> &spans, int fixed,
+    const brep_interval root[2], brep_interval &lift, int &inward, size_t &remaining)
+{
+    const auto &axis = root[fixed];
+    const int moving = 1 - fixed;
+    const ON_2dPoint zero(0.0, 0.0);
+    inward = 0;
+    for (const auto &span : spans) {
+	const int order = span.curve.CVCount();
+	brep_interval numerator[2][BREP_DIRECT_BEZIER_MAX_ORDER];
+	brep_interval weight[BREP_DIRECT_BEZIER_MAX_ORDER];
+	const auto bounds = [&](double low, double high, brep_interval uv[2]) {
+	    if (!remaining)
+		return false;
+	    --remaining;
+	    return brep_interval_trim_curve_data(span.curve, zero, low, high, numerator, weight) &&
+		brep_interval_trim_uv_hull(numerator, weight, order, zero, uv);
+	};
+	brep_interval full[2];
+	if (!bounds(0.0, 1.0, full))
+	    return false;
+	if (full[fixed].maximum < axis.minimum || full[fixed].minimum > axis.maximum)
+	    continue;
+	brep_interval start, end, speed;
+	if (inward || !brep_interval_divide(numerator[fixed][0], weight[0], start) ||
+		!brep_interval_divide(numerator[fixed][order - 1], weight[order - 1], end) ||
+		!brep_interval_rational_curve_derivative_hull(numerator[fixed], weight, order, speed))
+	    return false;
+	const int sign = brep_sector_sign(speed);
+	if (!sign || !(std::min(start.maximum, end.maximum) < axis.minimum &&
+		axis.maximum < std::max(start.minimum, end.minimum)))
+	    return false;
+	inward = fixed ? -sign : sign;
+
+	// Both closed children may cover the same root coordinate.
+	// Keep their union, even at an exact subdivision boundary.
+	lift = {DBL_MAX, -DBL_MAX};
+	const auto visit = [&](auto &&self, double low, double high, int levels) -> bool {
+	    brep_interval uv[2];
+	    if (!bounds(low, high, uv))
+		return false;
+	    if (uv[fixed].maximum < axis.minimum || uv[fixed].minimum > axis.maximum)
+		return true;
+	    const auto &v = uv[moving];
+	    // Stop when trim uncertainty is below the root resolution.
+	    if (levels && v.maximum - v.minimum > root[moving].maximum - root[moving].minimum) {
+		const double mid = 0.5 * (low + high);
+		return self(self, low, mid, levels - 1) && self(self, mid, high, levels - 1);
+	    }
+	    lift.minimum = std::min(lift.minimum, v.minimum);
+	    lift.maximum = std::max(lift.maximum, v.maximum);
+	    return true;
+	};
+	if (!visit(visit, 0.0, 1.0, BREP_DIRECT_SUBDIVISION_MAX_DEPTH) || lift.minimum > lift.maximum)
+	    return false;
+    }
+    return inward != 0;
+}
+
+
+static bool
+brep_section_clear(const ON_BrepTrim &target, const brep_interval uv[2], size_t &remaining)
+{
+    const auto *face = target.Face();
+    bool found = false;
+    for (int i = 0; i < face->LoopCount(); ++i) {
+	const auto *loop = face->Loop(i);
+	if (!loop || (loop->m_type != ON_BrepLoop::outer && loop->m_type != ON_BrepLoop::inner))
+	    return false;
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const auto *trim = loop->Trim(j);
+	    if (trim == &target) {
+		found = true;
+		continue;
+	    }
+	    ON_BoundingBox hull;
+	    if (!remaining || !trim || !brep_trim_control_box(*trim, hull) || !hull.IsValid())
+		return false;
+	    --remaining;
+	    if (hull.m_min.x <= uv[0].maximum && hull.m_max.x >= uv[0].minimum &&
+		    hull.m_min.y <= uv[1].maximum && hull.m_max.y >= uv[1].minimum)
+		return false;
+	}
+    }
+    return found;
+}
+
+
+static const char *
+brep_material_section_init(const brep_specific &bs, const ON_BrepTrim &trim,
+    const rt_brep_trace_surface_box &box, brep_material_section &section, size_t &remaining)
+{
+    const auto *record = brep_face_surface_record(&bs, box.face_index);
+    std::vector<brep_trim_span> spans;
+    if (!record || !brep_frame_grid_complete(bs, *record) ||
+	    !brep_prepare_trim_spans(trim, spans) ||
+	    !brep_trim_spans_cover(spans, 0, spans.size(), trim.Domain()))
+	return "trim-coverage";
+    brep_interval uv[2] = {{box.uv_min[0], box.uv_max[0]}, {box.uv_min[1], box.uv_max[1]}};
+    int fixed = 0;
+    int inward;
+    brep_interval lift;
+    if (!brep_section_trim(spans, fixed, uv, lift, inward, remaining)) {
+	fixed = 1;
+	if (!brep_section_trim(spans, fixed, uv, lift, inward, remaining))
+	    return "trim-section";
+    }
+    section.moving = 1 - fixed;
+    section.sign = inward;
+    section.trim = &trim;
+    section.record = record;
+    section.lift = lift;
+    section.reach = brep_interval_scale(inward,
+	brep_interval_add(uv[section.moving], brep_interval_scale(-1.0, lift)));
+    return section.reach.minimum > 0.0 ? nullptr : "trim-side";
+}
+
+
+static const char *
+brep_material_path(const brep_specific &bs, const rt_brep_trace_surface_box &box,
+    brep_material_section &section, size_t &remaining)
+{
+    const auto *record = section.record;
+    const auto &trim = *section.trim;
+    const int moving = section.moving;
+    const auto &lift = section.lift;
+    brep_interval uv[2] = {{box.uv_min[0], box.uv_max[0]}, {box.uv_min[1], box.uv_max[1]}};
+    auto &v = uv[moving];
+    // All extensions are checked from the original trim to the
+    // new witness. Never extrapolate beyond the surface domain.
+    const auto witness = brep_interval_add(v,
+	brep_interval_scale(section.sign * section.extension, section.reach));
+    // The polyline hull in brep_frame_uv_supported can clamp a lift
+    // to the domain boundary. It says nothing about the far witness.
+    const auto &domain = record->nurbs_domain[moving];
+    if (!(domain.Min() < witness.minimum && witness.maximum < domain.Max()))
+	return "domain";
+    v = {std::min(lift.minimum, witness.minimum), std::max(lift.maximum, witness.maximum)};
+    if (!brep_frame_uv_supported(trim, *record, uv))
+	return "domain";
+    if (!brep_section_clear(trim, uv, remaining))
+	return "competing-trim";
+
+    // Enclose the whole path on all touched knot rectangles. Use the
+    // derivative hull for the mean-value bound from root to either end.
+    bool covered = false;
+    for (size_t i = 0; i < record->span_count; ++i) {
+	const auto &span = bs.surface_spans[record->span_begin + i];
+	brep_interval part[2];
+	if (!brep_span_overlap(span, uv, part))
+	    continue;
+	if (!remaining)
+	    return "capacity";
+	--remaining;
+	brep_interval_vector derivative[2];
+	if (!brep_interval_surface_derivatives(span, part, derivative))
+	    return "derivative";
+	const auto normal = brep_interval_vector_scale(trim.Face()->m_bRev ? -1.0 : 1.0,
+	    brep_interval_vector_cross(derivative[0], derivative[1]));
+	const auto tangent = brep_interval_vector_scale(section.sign, derivative[moving]);
+	const auto include = [covered](brep_interval_vector &hull, const brep_interval_vector &value) {
+	    for (int d = 0; d < 3; ++d) {
+		auto &a = hull.component[d];
+		const auto &b = value.component[d];
+		a = covered ? brep_interval{std::min(a.minimum, b.minimum), std::max(a.maximum, b.maximum)} : b;
+	    }
+	};
+	include(section.normal, normal);
+	include(section.inward, tangent);
+	covered = true;
+    }
+    if (!covered || !brep_interval_vector_magnitude_upper(section.normal, section.normal_upper) ||
+	    !(section.normal_upper > 0.0))
+	return "normal";
+    section.bounded = true;
+    return nullptr;
+}
+
+
+static const char *
+brep_material_margins(const fastf_t direction[3], const rt_brep_trace_surface_box *boxes,
+    int crossing, brep_material_section section[2], brep_material_study &result)
+{
+    const auto line = brep_interval_vector_from_point(ON_3dPoint(direction));
+    const auto gap = brep_interval_add({boxes[1].t_min, boxes[1].t_max},
+	{-boxes[0].t_max, -boxes[0].t_min});
+    double midpoint = DBL_MAX, lift = DBL_MAX, interior = DBL_MAX;
+    int turn = 0;
+    int extend = 0;
+    for (int i = 0; i < 2; ++i) {
+	const auto &other = section[1 - i];
+	const auto rate = brep_interval_vector_dot(other.normal, line);
+	if (brep_sector_sign(rate) != crossing)
+	    return "fold";
+	// From the opposite root the entire open interval has one
+	// strict side. Report a lower clearance at the halfway point.
+	const auto offset = brep_interval_scale(i ? 1.0 : -1.0, brep_interval_multiply(rate, gap));
+	const auto slope = brep_interval_vector_dot(other.normal, section[i].inward);
+	const int side = brep_sector_sign(slope);
+	if (!side || (turn && turn != -side))
+	    return "turn";
+	turn = -side;
+	const auto step = brep_interval_scale(side, brep_interval_multiply(slope, section[i].reach));
+	const auto margin = [&](const brep_interval &value) {
+	    return brep_interval_step(value.minimum / other.normal_upper, false);
+	};
+	const double half = (i ? 0.5 : -0.5) * crossing;
+	midpoint = std::min(midpoint, margin(brep_interval_scale(half, offset)));
+	lift = std::min(lift, margin(brep_interval_add(step, brep_interval_scale(-side, offset))));
+	const double clearance = margin(brep_interval_add(
+	    brep_interval_scale(section[i].extension, step), brep_interval_scale(side, offset)));
+	if (!std::isfinite(clearance))
+	    return "continuation";
+	if (clearance < interior) {
+	    interior = clearance;
+	    extend = i;
+	}
+    }
+    if (!(midpoint > 0.0))
+	return "midpoint";
+    if (!(lift > 0.0))
+	return "lift";
+    if (!(interior > 0.0)) {
+	// Only the path still on the overlap side needs more reach.
+	// Double its length and recheck both sets of normal bounds.
+	section[extend].extension *= 2.0;
+	section[extend].bounded = false;
+	return nullptr;
+    }
+    result.midpoint_margin = midpoint;
+    result.lift_margin = lift;
+    result.interior_margin = interior;
+    result.turn = turn;
+    result.state = brep_sector_state(turn, -crossing, crossing);
+    result.proposal = boxes[result.state == crossing ? 1 : 0].face_index;
+    return "conditional";
+}
+
+
+// Test a local intersection/union of the two oriented supports. This
+// cannot establish that a particular closure of a gapped BREP is unique.
+extern "C" const char *
+_rt_brep_material_test(const struct soltab *stp, const fastf_t direction[3],
+    int edge_index, int crossing, const rt_brep_trace_surface_box *boxes,
+    size_t limit, brep_material_study *result)
+{
+    if (!result)
+	return "invalid";
+    *result = {};
+    const auto *bs = stp ? static_cast<const brep_specific *>(stp->st_specific) : nullptr;
+    if (!bs || !bs->brep || !direction || VINVALID(direction) || !boxes ||
+	    (crossing != 1 && crossing != -1) || edge_index < 0 ||
+	    edge_index >= bs->brep->m_E.Count() || boxes[0].face_index == boxes[1].face_index)
+	return "unavailable";
+    const auto &edge = bs->brep->m_E[edge_index];
+    if (edge.m_ti.Count() != 2 || !(boxes[0].t_max < boxes[1].t_min))
+	return "unordered";
+    const size_t budget = std::min(limit, BREP_SEAM_BOUND_CELL_BUDGET);
+    size_t remaining = budget;
+    brep_material_section section[2];
+
+    for (int i = 0; i < 2; ++i) {
+	const auto &box = boxes[i];
+	const ON_BrepTrim *target = nullptr;
+	if (!(box.t_min <= box.t_max) || !std::isfinite(box.t_min) || !std::isfinite(box.t_max) ||
+		!(box.uv_min[0] < box.uv_max[0]) || !(box.uv_min[1] < box.uv_max[1]))
+	    return "invalid";
+	for (int index : {edge.m_ti[0], edge.m_ti[1]}) {
+	    if (index < 0 || index >= bs->brep->m_T.Count())
+		return "incidence";
+	    const auto &trim = bs->brep->m_T[index];
+	    if (trim.FaceIndexOf() == box.face_index)
+		target = &trim;
+	}
+	if (!target || !target->Face() || box.disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR)
+	    return "incidence";
+	const char *failure = brep_material_section_init(*bs, *target, box, section[i], remaining);
+	result->cells = budget - remaining;
+	if (failure)
+	    return remaining ? failure : "capacity";
+    }
+
+    for (;;) {
+	for (int i = 0; i < 2; ++i) {
+	    if (section[i].bounded)
+		continue;
+	    const char *failure = brep_material_path(*bs, boxes[i], section[i], remaining);
+	    result->cells = budget - remaining;
+	    if (failure)
+		return remaining ? failure : "capacity";
+	}
+	const char *status = brep_material_margins(direction, boxes, crossing, section, *result);
+	if (status)
+	    return status;
+    }
 }
 
 

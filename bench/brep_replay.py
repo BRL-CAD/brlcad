@@ -244,14 +244,17 @@ EDGE_FIELDS = (
     "sector_pair_status", "sector_face", "pair_margin_lower_mm", "pair_margin_upper_mm",
     "refined_pair_status", "order_proposal", "order_clearance_mm",
     "source_first_width_mm", "source_last_width_mm", "tight_first_min", "tight_first_max",
-    "tight_last_min", "tight_last_max")
+    "tight_last_min", "tight_last_max", "material_status", "material_cells",
+    "material_turn", "material_state", "material_proposal", "midpoint_margin_mm",
+    "lift_margin_mm", "interior_margin_mm")
 
 
 def sector_reversal(forward, reverse, starts):
     """Require the same geometric decision in the two ray coordinates."""
     if forward["sector_status"] != "classified" and reverse["sector_status"] != "classified":
         return "unavailable"
-    for key in ("edge", "sector_status", "sector_turn", "offset_state", "sector_face", "order_proposal"):
+    for key in ("edge", "sector_status", "sector_turn", "offset_state", "sector_face",
+                "order_proposal", "material_turn", "material_state", "material_proposal"):
         if forward[key] != reverse[key]:
             return "disagree"
     if int(forward["sector_crossing"]) != -int(reverse["sector_crossing"]):
@@ -270,7 +273,7 @@ def sector_reversal(forward, reverse, starts):
 
     if not overlaps("closest_t", "closest_t"):
         return "disagree"
-    if int(forward["order_proposal"]) >= 0:
+    if int(forward["order_proposal"]) >= 0 or int(forward["material_proposal"]) >= 0:
         if not (overlaps("tight_first", "tight_last") and overlaps("tight_last", "tight_first")):
             return "disagree"
     return "agree"
@@ -302,6 +305,8 @@ def replay(args, region, rows, details=None):
                     observation["sector_pair_status"] = "reversal"
                     observation["order_proposal"] = "-1"
                     observation["refined_pair_status"] = "reversal"
+                    observation["material_proposal"] = "-1"
+                    observation["material_status"] = "reversal"
     elif args.experiment:
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
         actuals = [trial[args.primary] for trial in trials]

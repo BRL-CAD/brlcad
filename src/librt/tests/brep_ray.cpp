@@ -20068,14 +20068,10 @@ study_edge_ownership(const brep_specific &bs, const rt_brep_shot_trace &trace,
 }
 
 
-// An offset classification alone says nothing about a remote or
-// competing crossing. Keep this hypothesis separate from the planar
-// control and from the recorded hit intervals.
 static const char *
-sector_owner(const edge_ownership_study &pair, const brep_sector_study &sector,
-    const rt_brep_edge_filter_result &filter, double tol, int &face_index)
+sector_pair_failure(const edge_ownership_study &pair, const brep_sector_study &sector,
+    const rt_brep_edge_filter_result &filter)
 {
-    face_index = -1;
     if (!pair.first || !pair.last || !sector.crossing)
 	return "unavailable";
     if (pair.pair_failure)
@@ -20086,6 +20082,20 @@ sector_owner(const edge_ownership_study &pair, const brep_sector_study &sector,
     if (!(sector.crossing * pair.first->normal_dot > 0.0) ||
 	    !(sector.crossing * pair.last->normal_dot > 0.0))
 	return "direction";
+    return nullptr;
+}
+
+
+// An offset classification alone says nothing about a remote or
+// competing crossing. Keep this hypothesis separate from the planar
+// control and from the recorded hit intervals.
+static const char *
+sector_owner(const edge_ownership_study &pair, const brep_sector_study &sector,
+    const rt_brep_edge_filter_result &filter, double tol, int &face_index)
+{
+    face_index = -1;
+    if (const char *failure = sector_pair_failure(pair, sector, filter))
+	return failure;
     if (!(pair.first->dist + tol < sector.ray_min && sector.ray_max < pair.last->dist - tol))
 	return "outside-pair";
     if (!(pair.first->t_max < sector.ray_min && sector.ray_max < pair.last->t_min))
@@ -20096,6 +20106,9 @@ sector_owner(const edge_ownership_study &pair, const brep_sector_study &sector,
 
 
 struct edge_root_order {
+    brep_material_study material;
+    const char *material_status = "unavailable";
+    rt_brep_trace_surface_box boxes[2] = {};
     rt_brep_trace_local_root first = {};
     rt_brep_trace_local_root last = {};
     double clearance = 0.0;
@@ -20103,23 +20116,50 @@ struct edge_root_order {
 };
 
 
+// Exclude additional crossings of either support even when the trim
+// classifier dropped them from the physical event list.
+static const char *
+study_material(const soltab *stp, const sampled_ray &ray, const rt_brep_shot_trace &trace,
+    const edge_ownership_study &pair, const brep_sector_study &sector, edge_root_order &order)
+{
+    const auto &first = order.first;
+    const auto &last = order.last;
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	if (root.trim_status == 1 &&
+		(root.face_index == first.face_index || root.face_index == last.face_index) &&
+		!(root.t_max < first.t_min || root.t_min > last.t_max))
+	    return "competing-support";
+    }
+    const char *status = _rt_brep_material_test(stp, ray.direction, pair.edge->edge_index,
+	sector.crossing, order.boxes, SIZE_MAX, &order.material);
+    if (order.material.turn && order.material.turn != sector.turn) {
+	order.material = {};
+	return "conflict";
+    }
+    return status;
+}
+
+
 // A strict order can test the sector hypothesis, but cannot establish
 // which material boundary the two displaced trims were meant to model.
 static const char *
-study_root_order(const soltab *stp, const sampled_ray &ray, const edge_ownership_study &pair,
-    const brep_sector_study &sector, const rt_brep_edge_filter_result &filter,
-    double tol, edge_root_order &result)
+study_root_order(const soltab *stp, const sampled_ray &ray, const rt_brep_shot_trace &trace,
+    const edge_ownership_study &pair, const brep_sector_study &sector,
+    const rt_brep_edge_filter_result &filter, double tol, edge_root_order &result)
 {
     result = {};
-    if (!pair.first || !pair.last || !sector.crossing)
-	return "unavailable";
-    if (pair.pair_failure)
-	return pair.pair_failure;
+    if (const char *failure = sector_pair_failure(pair, sector, filter)) {
+	result.material_status = failure;
+	return failure;
+    }
+    result.boxes[0] = *pair.first_box;
+    result.boxes[1] = *pair.last_box;
     auto first = *pair.first;
     auto last = *pair.last;
-    if (!_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, pair.first_box, &first))
+    if (!_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, &result.boxes[0], &first))
 	return "first-unproved";
-    if (!_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, pair.last_box, &last))
+    if (!_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, &result.boxes[1], &last))
 	return "last-unproved";
     result.first = first;
     result.last = last;
@@ -20128,6 +20168,7 @@ study_root_order(const soltab *stp, const sampled_ray &ray, const edge_ownership
     auto tight = pair;
     tight.first = &first;
     tight.last = &last;
+    result.material_status = study_material(stp, ray, trace, pair, sector, result);
     const char *status = sector_owner(tight, sector, filter, tol, result.proposal);
     return result.proposal < 0 ? status : "ambiguous";
 }
@@ -20467,7 +20508,40 @@ encloses_crossings(const edge_root_order &order, double start, double other)
 
 
 static bool
+check_material_controls(const soltab *stp, const sampled_ray &ray, int edge,
+    const edge_root_order &order, int sign, double dx, double slope, double tol)
+{
+    const auto &material = order.material;
+    // The support distances at the midpoint are |dx|/2 and
+    // |dx/slope|/2 on the unsheared corners.
+    const double margin = 0.5 * std::min(fabs(dx), fabs(dx / slope));
+    if (!material.cells || !NEAR_EQUAL(material.midpoint_margin, margin, tol) ||
+	    !(material.lift_margin > tol && material.interior_margin > tol))
+	return false;
+    auto changed = order;
+    const auto rejects = [&](int crossing, size_t limit, const char *expected) {
+	brep_material_study test;
+	const char *status = _rt_brep_material_test(stp, ray.direction, edge, crossing,
+	    changed.boxes, limit, &test);
+	return BU_STR_EQUAL(status, expected) && test.proposal < 0 && !test.state;
+    };
+    if (!rejects(sign, material.cells - 1, "capacity") || !rejects(-sign, SIZE_MAX, "fold"))
+	return false;
+    changed.boxes[0].t_max = changed.boxes[1].t_min;
+    if (!rejects(sign, SIZE_MAX, "unordered"))
+	return false;
+    changed = order;
+    // Both supports have the same direction. Enlarging the gap
+    // enough moves one lifted endpoint to the wrong side.
+    changed.boxes[1].t_min += stp->st_aradius;
+    changed.boxes[1].t_max += stp->st_aradius;
+    return rejects(sign, SIZE_MAX, "lift");
+}
+
+
+static bool
 check_corner_sector(const soltab *stp, const brep_frame_study &frames, const sampled_ray &ray,
+    const rt_brep_shot_trace &trace,
     const rt_brep_edge_filter_result &filter, const edge_ownership_study &study,
     bool concave, int sign, double start, double dx, double slope, double tol)
 {
@@ -20492,26 +20566,34 @@ check_corner_sector(const soltab *stp, const brep_frame_study &frames, const sam
 	return false;
 
     edge_root_order order;
-    const char *refined = study_root_order(stp, ray, study, sector, filter, tol, order);
+    const char *refined = study_root_order(stp, ray, trace, study, sector, filter, tol, order);
     const double other = start - sign * dx * scale / slope;
     if (candidate != (BU_STR_EQUAL(pair, "root-bounds") ? -1 : study.owner->face_index) ||
 	    !BU_STR_EQUAL(refined, "ambiguous") || order.proposal != study.owner->face_index ||
-	    !encloses_crossings(order, start, other))
+	    order.material.proposal != study.owner->face_index || !encloses_crossings(order, start, other) ||
+	    !check_material_controls(stp, ray, study.edge->edge_index, order, sign, dx, slope, tol))
 	return false;
+    auto other_box = *study.last_box;
     auto box = *study.first_box;
     auto root = *study.first;
     box.uv_min[0] = root.uv[0];
     if (_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, &box, &root) ||
-	    _rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, study.last_box, &root))
+	    _rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, &other_box, &root))
 	return false;
     auto competing = filter;
     competing.measured_near++;
     sector_owner(study, sector, competing, tol, candidate);
-    return candidate < 0;
+    study_root_order(stp, ray, trace, study, sector, competing, tol, order);
+    if (candidate >= 0 || order.material.proposal >= 0)
+	return false;
+    sector.turn = -sector.turn;
+    study_root_order(stp, ray, trace, study, sector, filter, tol, order);
+    return BU_STR_EQUAL(order.material_status, "conflict") && order.material.proposal < 0;
 }
 
 
 struct displaced_results {
+    size_t material_matches = 0;
     size_t outside = 0;
     size_t correct = 0;
     size_t incorrect = 0;
@@ -20574,7 +20656,7 @@ check_displaced_corner(struct rt_i *rtip, struct resource *resource,
 		const char *status = _rt_brep_sector_test(stp, ray.origin, ray.direction,
 		    &frames, SIZE_MAX, &sector);
 		edge_root_order order;
-		const char *refined = study_root_order(stp, ray, study, sector, filter, tol, order);
+		const char *refined = study_root_order(stp, ray, trace, study, sector, filter, tol, order);
 		const double t = start + sign * closest;
 		bool valid = hits >= 0 && projected && filtered && study.edge &&
 		    study.edge->edge_index == edge && !study.owner && sector.crossing == sign &&
@@ -20582,6 +20664,15 @@ check_displaced_corner(struct rt_i *rtip, struct resource *resource,
 		    sector.ray_min <= t && t <= sector.ray_max &&
 		    sector.distance_lower <= distance && distance <= sector.distance_upper &&
 		    encloses_crossings(order, start, start + sign * other);
+		const auto &material = order.material;
+		const auto &boundary = material.proposal == order.first.face_index ?
+		    order.first : order.last;
+		const bool matches = material.state == (concave ? 1 : -1) &&
+		    material.proposal == boundary.face_index &&
+		    NEAR_EQUAL(boundary.dist, start + sign * exit_t, tol);
+		if (matches)
+		    ++results.material_matches;
+		valid = valid && matches;
 		if (between) {
 		    // Compare against the intersection/union of half spaces.
 		    // Both a wrong and a right proposal must survive reversal.
@@ -20603,9 +20694,9 @@ check_displaced_corner(struct rt_i *rtip, struct resource *resource,
 		}
 		if (!valid) {
 		    std::printf("FAIL: displaced concave=%d dx=%g fraction=%g state=%d sign=%d "
-			"ownership=%s sector=%s/%d order=%s face=%d hits=%d\n",
+			"ownership=%s sector=%s/%d order=%s face=%d hits=%d material=%s/%d\n",
 			concave, dx, fraction, state, sign, ownership, status, sector.state,
-			refined, order.proposal, hits);
+			refined, order.proposal, hits, order.material_status, material.proposal);
 		    ++failures;
 		}
 	    }
@@ -20694,7 +20785,7 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 		    edge_ownership_study study;
 		    const char *classification = study_edge_ownership(bs, *trace, tol, study);
 		    if (bow > 0.0)
-			valid = valid && check_corner_sector(stp, frames, ray, filter,
+			valid = valid && check_corner_sector(stp, frames, ray, *trace, filter,
 			    study, concave, sign, start, dx, x_slope, tol);
 		    if (crossing && bow > 0.0) {
 			valid = valid && study.owner && study.edge->edge_index == edge &&
@@ -20752,8 +20843,9 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 	    free_solid(stp);
 	}
     }
-    std::printf("Displaced edge proposals: correct=%zu incorrect=%zu at-or-outside=%zu\n",
-	displaced.correct, displaced.incorrect, displaced.outside);
+    std::printf("Displaced edge proposals: offset correct=%zu incorrect=%zu at-or-outside=%zu "
+	"material matches=%zu\n", displaced.correct, displaced.incorrect, displaced.outside,
+	displaced.material_matches);
     std::printf("Shared edge ownership: reentrant fallback endpoint differences=%zu\n",
 	fallback_differences);
     return failures;
@@ -25181,7 +25273,7 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
     const char *pair_status = sector_owner(study, sector, filter, model.rtip->rti_tol.dist,
 	candidate);
     edge_root_order order;
-    const char *refined = study_root_order(solid, ray, study, sector, filter,
+    const char *refined = study_root_order(solid, ray, trace, study, sector, filter,
 	model.rtip->rti_tol.dist, order);
     // The signed distance to the nearer observed crossing is positive
     // between the two roots. These are point observations, not root
@@ -25239,7 +25331,11 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	<< ' ' << (study.first ? study.first->t_max - study.first->t_min : 0.0)
 	<< ' ' << (study.last ? study.last->t_max - study.last->t_min : 0.0)
 	<< ' ' << order.first.t_min << ' ' << order.first.t_max
-	<< ' ' << order.last.t_min << ' ' << order.last.t_max;
+	<< ' ' << order.last.t_min << ' ' << order.last.t_max
+	<< ' ' << order.material_status << ' ' << order.material.cells
+	<< ' ' << order.material.turn << ' ' << order.material.state << ' ' << order.material.proposal
+	<< ' ' << order.material.midpoint_margin << ' ' << order.material.lift_margin
+	<< ' ' << order.material.interior_margin;
     report_shot_intervals(intervals);
     return std::cout.good();
 }

@@ -132,7 +132,23 @@ extern "C" RT_EXPORT const char *_rt_brep_sector_test(const struct soltab *stp,
 
 extern "C" RT_EXPORT bool _rt_brep_edge_root_bounds_test(const struct soltab *stp,
     const fastf_t origin[3], const fastf_t direction[3],
-    const struct rt_brep_trace_surface_box *parent, struct rt_brep_trace_local_root *root);
+    struct rt_brep_trace_surface_box *box, struct rt_brep_trace_local_root *root);
+
+
+struct brep_material_study {
+    size_t cells = 0;
+    int turn = 0;
+    int state = 0;
+    int proposal = -1;
+    double midpoint_margin = 0.0;
+    double lift_margin = 0.0;
+    double interior_margin = 0.0;
+};
+
+
+extern "C" RT_EXPORT const char *_rt_brep_material_test(const struct soltab *stp,
+    const fastf_t direction[3], int edge_index, int crossing,
+    const struct rt_brep_trace_surface_box *boxes, size_t limit, brep_material_study *result);
 
 
 struct brep_edge_record {

@@ -9,6 +9,32 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 TEST THE CLOSURE ASSUMPTION
+
+The two-support intersection/union hypothesis is invariant to
+the tested edge displacements. On every eligible edge 879 line
+it selects a different exit from fast cleanup. Keep both the
+conditional proposal and the nearest-offset control diagnostic.
+Neither agreement with the analytic wedge nor the BREP replay
+baseline identifies the intended closure of the microphone.
+
+Next test whether the two trims and the surface intersection
+admit a unique local closure. Start with a transverse section
+through the analytic fixtures and microphone-40. Isolate the
+intersection of the supports, bound its position relative to
+both lifted trim ends and check that trimming back the overlap
+can reach the unambiguous parts of both faces without crossing
+another boundary. Compare with an alternative connection of
+the trim ends within the permitted discrepancy. Check orientation,
+self-intersection, continuity and the resulting ray transitions.
+Where two admissible constructions differ, retain ambiguity and
+seek independent source geometry or an explicit repair policy.
+
+Keep the 31 lines as a reversal and depth comparison. Separately
+resolve the competing roots on 07, 08 and 11 and the incomplete
+evidence on 35. Preserve the thin tank chords and both analytic
+corner types throughout.
+
 2026-12-28 MATERIAL BETWEEN SUPPORT ROOTS
 
 The displaced corner fixtures disprove the closest-offset owner
