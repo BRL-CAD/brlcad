@@ -644,6 +644,9 @@ bg_trimesh_repair(
 	struct bg_trimesh_repair_opts *opts);
 
 
+/** Opt in to copying a unique congruent patch before local hole filling. */
+#define BG_TRIMESH_FILL_SYMMETRY 2
+
 /**
  * Conservative controls for triangle mesh repair.
  *
@@ -653,6 +656,10 @@ bg_trimesh_repair(
  * Absolute area limits take precedence over percentage limits.  A zero area
  * limit with fill_holes enabled permits holes of any area, subject to
  * max_hole_edges.  A zero max_hole_edges permits any boundary length.
+ * Set fill_holes to 1 for local filling or BG_TRIMESH_FILL_SYMMETRY to
+ * first try a rigidly matched patch from the input mesh. Use the latter
+ * only when repeated features are expected. Even identical boundaries
+ * can enclose different geometry.
  * union_components requests a regularized Manifold union of closed output
  * components, resolving compatible bounded overlaps; it is disabled by
  * default because it may change connectivity and triangulation.

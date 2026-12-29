@@ -1737,6 +1737,105 @@ test_compact_hole_search(void)
     return 0;
 }
 
+/* The two ends of an asymmetric sleeve are mirror images. A planar or
+ * ear-clipped cap can close the top but cannot restore the missing apex.
+ * Moving a middle vertex off the mirror plane changes only the collar. */
+static int
+test_symmetric_hole(void)
+{
+    const point_t rim[] = {
+	{-2, -1, 1}, {1, -2, 1.2}, {2, 0, 1}, {0.5, 1.5, 1.4}, {-1, 1, 1.1}
+    };
+    constexpr int sides = sizeof(rim) / sizeof(rim[0]);
+    constexpr int upper = sides;
+    constexpr int lower = 2 * sides;
+    constexpr int tip = 3 * sides;
+    constexpr int npts = tip + 1;
+    constexpr int nfaces = 5 * sides;
+    point_t pts[npts];
+    int faces[nfaces * 3];
+    for (int i = 0; i < sides; ++i) {
+	VSET(pts[i], rim[i][X], rim[i][Y], 0);
+	VMOVE(pts[upper+i], rim[i]);
+	VSET(pts[lower+i], rim[i][X], rim[i][Y], -rim[i][Z]);
+	const int j = (i + 1) % sides;
+	int *f = &faces[15*i];
+	VSET(f, i, j, upper+j);
+	VSET(&f[3], i, upper+j, upper+i);
+	VSET(&f[6], i, lower+j, j);
+	VSET(&f[9], i, lower+i, lower+j);
+	VSET(&f[12], lower+j, lower+i, tip);
+    }
+    VSET(pts[tip], 0, 0, -3);
+    const struct {
+	int mode;
+	double shift;
+	bool restore;
+    } cases[] = {
+	{1, 0, false},
+	{BG_TRIMESH_FILL_SYMMETRY, 0, true},
+	{BG_TRIMESH_FILL_SYMMETRY, 0.2, false}
+    };
+    for (const auto &c : cases) {
+	pts[0][Z] = c.shift;
+	struct bg_trimesh_repair_settings settings = BG_TRIMESH_REPAIR_SETTINGS_INIT;
+	settings.fill_holes = c.mode;
+	struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	int *ofaces = NULL;
+	point_t *opnts = NULL;
+	int nf = 0, nv = 0;
+	int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv, faces,
+		nfaces, pts, npts, &settings, &report);
+	const int added = c.restore ? sides : sides - 2;
+	bool valid = ret == 0 && report.solid && ofaces && opnts &&
+	    nf == nfaces + added && report.added_faces == added &&
+	    nv == npts + (c.restore ? 1 : 0) &&
+	    !bg_trimesh_self_isect(ofaces, nf, opnts, nv);
+	if (valid && c.restore) {
+	    const point_t apex = {0, 0, -pts[tip][Z]};
+	    bool found = false;
+	    for (int i = 0; i < nv; ++i)
+		if (VNEAR_EQUAL(opnts[i], apex, VUNITIZE_TOL))
+		    found = true;
+	    valid = found;
+	}
+	if (ofaces)
+	    bu_free(ofaces, "symmetric fill faces");
+	if (opnts)
+	    bu_free(opnts, "symmetric fill points");
+	if (!valid) {
+	    bu_log("FAIL test_symmetric_hole: mode=%d shift=%g ret=%d added=%d nv=%d\n",
+		    c.mode, c.shift, ret, report.added_faces, nv);
+	    return -1;
+	}
+    }
+    /* Two translated sleeves supply two equally good donors. Do not
+     * choose one by enumeration order. A rejected trial must leave no
+     * extra points, even if area screening ran after copying the patch. */
+    using Filler = gte::MeshHoleFilling<double>;
+    Filler::Parameters fp;
+    fp.method = Filler::TriangulationMethod::Symmetry;
+    pts[0][Z] = 0;
+    std::vector<gte::Vector3<double>> vertices;
+    std::vector<std::array<int32_t, 3>> triangles;
+    for (int copy = 0; copy < 2; ++copy) {
+	for (const auto &pt : pts)
+	    vertices.push_back({pt[X] + 10 * copy, pt[Y], pt[Z]});
+	const int base = npts * copy;
+	for (int i = 0; i < nfaces; ++i)
+	    triangles.push_back({base + faces[3*i], base + faces[3*i+1], base + faces[3*i+2]});
+	fp.maxArea = copy ? 0 : 1;
+	Filler::FillHoles(vertices, triangles, fp);
+	if (vertices.size() != (size_t)(copy + 1) * npts ||
+		triangles.size() != (size_t)(copy + 1) * nfaces) {
+	    bu_log("FAIL test_symmetric_hole: %s\n", copy ? "ambiguous donor" : "area limit");
+	    return -1;
+	}
+    }
+    bu_log("PASS test_symmetric_hole\n");
+    return 0;
+}
+
 /* A pyramid beneath an octagonal rim protrudes above every centered
  * cap. The shallow skirt supports a smooth lateral repair. A steep
  * skirt would instead make the same repair meet the rim at a crease. */
@@ -2421,6 +2520,7 @@ main(int UNUSED(argc), const char *argv[])
     failures += (test_steiner_hole_fan(false)        != 0) ? 1 : 0;
     failures += (test_steiner_hole_fan(true)         != 0) ? 1 : 0;
     failures += (test_compact_hole_search()            != 0) ? 1 : 0;
+    failures += (test_symmetric_hole()              != 0) ? 1 : 0;
     failures += (test_off_center_hole_search()         != 0) ? 1 : 0;
     failures += (test_component_orientation()         != 0) ? 1 : 0;
     failures += (test_overlapping_component_union() != 0) ? 1 : 0;

@@ -33,13 +33,14 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 // The MeshHoleFilling class provides hole detection and filling operations
 // ported from Geogram. It detects boundary loops in a triangle mesh and
 // fills them with new triangles using GTE's robust triangulation algorithms.
 //
-// Supports four triangulation methods (applied as a fallback chain):
+// Supports an opt-in symmetry pass and four local triangulation methods:
 // - PlanarProjection: preserves a nearly planar boundary's concave outline
 // - LSCM:          Arc-length boundary-to-circle mapping + EC; always
 //                  succeeds for any simple closed 3D loop regardless
@@ -76,7 +77,8 @@ namespace gte
             LSCM,           // Arc-length circle map + EC in 2D; works for any simple
                             // closed 3D boundary regardless of planarity (primary method)
             EarClipping3D,  // 3D ear clipping without any projection
-            SteinerFan      // One new centroid vertex with collision-gated fan triangles
+            SteinerFan,     // One new centroid vertex with collision-gated fan triangles
+            Symmetry        // Copy a unique matching disk from the input mesh
         };
 
         // Parameters for hole filling operations.
@@ -196,7 +198,17 @@ namespace gte
                 savedTriangles = triangles;
             }
 
-            // Step 3: Triangulate and add holes that meet criteria
+            // Never use a newly filled hole as evidence for another one.
+            // A repeated directed edge makes the donor adjacency ambiguous.
+            size_t const originalCount = vertices.size();
+            if (params.method == TriangulationMethod::Symmetry &&
+                edgeToThirdVert.size() != triangles.size() * 3)
+                return;
+
+            // Bound the total distance probes across all loops, including
+            // repetitive meshes where the anchor filter admits many frames.
+            constexpr size_t maxSymmetryProbes = 16 * 1024 * 1024;
+            size_t symmetryBudget = maxSymmetryProbes;
             size_t numFilled = 0;
             for (auto const& hole : holes)
             {
@@ -207,15 +219,23 @@ namespace gte
                     continue;
                 }
 
-                // Triangulate hole using the selected method.
-                // The dispatch is simple: LSCM (primary) or EarClipping3D (last resort).
-                // The former planar-projection paths (EarClipping 2D and CDT) have been
-                // removed — see class-level comment for rationale.
+                // Each method builds its cap before modifying the triangle list.
                 std::vector<std::array<int32_t, 3>> newTriangles;
                 size_t const holeVertexStart = vertices.size();
                 bool success = false;
 
-                if (params.steinerAboveEdges > 0 &&
+                if (params.method == TriangulationMethod::Symmetry)
+                {
+                    if (hole.vertices.size() > maxSearchEdges ||
+                        std::any_of(hole.vertices.begin(), hole.vertices.end(),
+                            [&](int32_t i) { return boundaryNext.at(i).size() != 1; }))
+                        continue;
+                    RimMatch match;
+                    success = FindRimMatch(vertices, hole.vertices, edgeToThirdVert,
+                        originalCount, symmetryBudget, match) &&
+                        TransferPatch(vertices, hole.vertices, edgeToThirdVert, match, newTriangles);
+                }
+                else if (params.steinerAboveEdges > 0 &&
                     hole.vertices.size() > params.steinerAboveEdges)
                 {
                     TriangleValidator validator;
@@ -1062,6 +1082,7 @@ namespace gte
 
         using Triangle = std::array<int32_t, 3>;
         using EdgeMap = std::unordered_map<int64_t, int32_t>;
+        static constexpr size_t maxSearchEdges = 48;
         enum class CompactMode { Axial, Smooth };
         enum class CapDecision { Retry, Accept, Decline };
 
@@ -1072,6 +1093,308 @@ namespace gte
             auto normal = Cross(vertices[face[1]] - a, vertices[face[2]] - a);
             Normalize(normal);
             return normal;
+        }
+
+        // A rigid frame from three non-collinear vertices determines two
+        // possible isometries. Both must be considered when testing uniqueness.
+        struct RimFrame
+        {
+            Vector3<Real> origin, x, y, z;
+
+            bool Set(Vector3<Real> const& a, Vector3<Real> const& b,
+                Vector3<Real> const& c)
+            {
+                // Center the fit on the diameter so swapping its endpoints
+                // does not change which end absorbs coordinate roundoff.
+                x = b - a;
+                origin = a + x / Real(2);
+                z = Cross(x, c - a);
+                if (!(Normalize(x) > 0 && Normalize(z) > 0))
+                    return false;
+                y = Cross(z, x);
+                return true;
+            }
+
+            Vector3<Real> Map(Vector3<Real> const& point, RimFrame const& to, Real sign) const
+            {
+                auto d = point - origin;
+                return to.origin + Dot(x, d) * to.x + Dot(y, d) * to.y + (sign * Dot(z, d)) * to.z;
+            }
+        };
+
+        struct RimMatch
+        {
+            RimFrame source, target;
+            Real sign = 1;
+            Real tolerance = 0;
+            std::vector<int32_t> image;
+
+            Vector3<Real> Inverse(Vector3<Real> const& point) const
+            {
+                return target.Map(point, source, sign);
+            }
+        };
+
+        static bool MapRing(std::vector<Vector3<Real>> const& vertices,
+            std::vector<int32_t> const& rim, EdgeMap const& edges,
+            std::vector<unsigned char> const& flags, RimMatch const& match,
+            RimFrame const& frame, Real sign, size_t& budget, std::vector<int32_t>& image)
+        {
+            image.clear();
+            size_t const n = rim.size(), originalCount = flags.size();
+            Real const tolerance = match.tolerance;
+            size_t moved = 0;
+            for (auto index : rim)
+            {
+                if (budget < originalCount)
+                {
+                    budget = 0;
+                    return false;
+                }
+                budget -= originalCount;
+                auto const point = match.source.Map(vertices[index], frame, sign);
+                int32_t nearest = -1;
+                Real best = tolerance * tolerance;
+                for (size_t q = 0; q < originalCount; ++q)
+                {
+                    if (!flags[q])
+                        continue;
+                    auto d = vertices[q] - point;
+                    Real const squared = Dot(d, d);
+                    if (squared < best)
+                    {
+                        best = squared;
+                        nearest = static_cast<int32_t>(q);
+                    }
+                }
+                if (nearest < 0 || std::find(image.begin(), image.end(), nearest) != image.end())
+                    break;
+                if (!image.empty() && (!edges.count(EdgeKey(image.back(), nearest)) ||
+                    !edges.count(EdgeKey(nearest, image.back()))))
+                    break;
+                image.push_back(nearest);
+                if (nearest != index)
+                    ++moved;
+            }
+            // Require at least a triangle's worth of independent matches.
+            return image.size() == n && moved >= 3 &&
+                edges.count(EdgeKey(image.back(), image.front())) &&
+                edges.count(EdgeKey(image.front(), image.back()));
+        }
+
+        // Match the complete ring before examining the patch on either side.
+        // A second match, even one with a different exterior, is ambiguous.
+        static bool FindRimMatch(std::vector<Vector3<Real>> const& vertices,
+            std::vector<int32_t> const& rim, EdgeMap const& edges, size_t originalCount,
+            size_t& budget, RimMatch& match)
+        {
+            size_t const n = rim.size();
+            if (edges.size() > budget || originalCount > budget - edges.size())
+                return false;
+            budget -= edges.size() + originalCount;
+
+            // Use a diameter and the point farthest from that line to keep
+            // the registration insensitive to short or nearly parallel edges.
+            size_t first = 0;
+            int32_t b = rim.front(), c = rim.front();
+            Real span = 0, spread = 0, radius = 0;
+            Vector3<Real> center{};
+            for (size_t i = 0; i < n; ++i)
+            {
+                center += vertices[rim[i]];
+                for (size_t j = i + 1; j < n; ++j)
+                {
+                    Real const distance = Length(vertices[rim[j]] - vertices[rim[i]]);
+                    if (distance > span)
+                    {
+                        first = i;
+                        b = rim[j];
+                        span = distance;
+                    }
+                }
+            }
+            auto const& a = vertices[rim[first]];
+            center /= static_cast<Real>(n);
+            for (auto index : rim)
+            {
+                radius = std::max(radius, Length(vertices[index] - center));
+                Real const area = Length(Cross(vertices[b] - a, vertices[index] - a));
+                if (area > spread)
+                {
+                    c = index;
+                    spread = area;
+                }
+            }
+
+            // Allow small differences from tessellation and coordinate rounding.
+            constexpr Real relativeTolerance = static_cast<Real>(0.001);
+            Real const tolerance = relativeTolerance * radius;
+            if (!(spread > span * tolerance) || !match.source.Set(a, vertices[b], vertices[c]))
+                return false;
+            match.tolerance = tolerance;
+
+            // Both incident edges must exist at the anchor of a two-sided
+            // donor loop. This avoids an all-pairs distance scan on most meshes.
+            Real const left = Length(vertices[rim[(first + n - 1) % n]] - a);
+            Real const right = Length(vertices[rim[(first + 1) % n]] - a);
+            enum { Live = 1, Left = 2, Right = 4 };
+            std::vector<unsigned char> flags(originalCount, 0);
+            for (auto const& edge : edges)
+            {
+                auto i = static_cast<int32_t>(edge.first >> 32);
+                auto j = static_cast<int32_t>(static_cast<uint32_t>(edge.first));
+                Real const len = Length(vertices[i] - vertices[j]);
+                flags[i] |= Live;
+                if (std::abs(len - left) <= 2 * tolerance)
+                    flags[i] |= Left;
+                if (std::abs(len - right) <= 2 * tolerance)
+                    flags[i] |= Right;
+            }
+
+            Real const ac = Length(vertices[c] - a), bc = Length(vertices[c] - vertices[b]);
+            std::vector<int32_t> far, third, image;
+            for (size_t i = 0; i < originalCount; ++i)
+            {
+                if (flags[i] != (Live | Left | Right))
+                    continue;
+                if (budget < originalCount)
+                    return false;
+                budget -= originalCount;
+                far.clear();
+                third.clear();
+                for (size_t j = 0; j < originalCount; ++j)
+                {
+                    if (!flags[j])
+                        continue;
+                    Real const d = Length(vertices[i] - vertices[j]);
+                    if (std::abs(d - span) < tolerance)
+                        far.push_back(static_cast<int32_t>(j));
+                    if (std::abs(d - ac) < tolerance)
+                        third.push_back(static_cast<int32_t>(j));
+                }
+                for (auto j : far)
+                {
+                    for (auto k : third)
+                    {
+                        if (!budget)
+                            return false;
+                        --budget;
+                        if (std::abs(Length(vertices[j] - vertices[k]) - bc) >= tolerance)
+                            continue;
+                        RimFrame frame;
+                        if (!frame.Set(vertices[i], vertices[j], vertices[k]))
+                            continue;
+                        for (Real sign : { Real(-1), Real(1) })
+                        {
+                            if (!MapRing(vertices, rim, edges, flags, match, frame, sign, budget, image))
+                            {
+                                if (!budget)
+                                    return false;
+                                continue;
+                            }
+                            if (!match.image.empty())
+                                return false;
+                            match.image = image;
+                            match.target = frame;
+                            match.sign = sign;
+                        }
+                    }
+                }
+            }
+            return !match.image.empty();
+        }
+
+        static bool TransferPatch(std::vector<Vector3<Real>>& vertices,
+            std::vector<int32_t> const& rim, EdgeMap const& edges,
+            RimMatch const& match, std::vector<Triangle>& triangles)
+        {
+            // Check the entire exterior collar, including the third vertices.
+            // Parallel normals alone can match unrelated details on a flat face.
+            // Limit the discrepancy in exterior normals to one degree.
+            Real const alignment = std::cos(std::acos(Real(-1)) / 180);
+            std::unordered_set<int64_t> boundary, seen;
+            std::unordered_map<int32_t, int32_t> back;
+            std::vector<std::pair<int32_t, int32_t>> pending;
+            size_t const n = rim.size();
+            for (size_t i = 0; i < n; ++i)
+            {
+                size_t const j = (i + 1) % n;
+                auto a = rim[i], b = rim[j];
+                auto x = match.image[i], y = match.image[j];
+                back.emplace(x, a);
+                if (match.sign < 0)
+                    std::swap(x, y);
+                auto const original = edges.find(EdgeKey(a, b));
+                if (original == edges.end())
+                    return false;
+                auto const other = match.Inverse(vertices[edges.at(EdgeKey(x, y))]);
+                if (!(Length(other - vertices[original->second]) <= match.tolerance))
+                    return false;
+                auto normal = Cross(vertices[b] - vertices[a], other - vertices[a]);
+                Normalize(normal);
+                if (!(Dot(normal, FaceNormal(vertices, { a, b, original->second })) >= alignment))
+                    return false;
+                boundary.insert(EdgeKey(y, x));
+                if (i == 0)
+                    pending.emplace_back(y, x);
+            }
+
+            // Traverse the donor disk without crossing the matched loop. All
+            // interior points are new. Only the original rim may be reused.
+            // A loop can enclose almost the whole mesh on the wrong side.
+            // Bound both the copied detail and the cost of collision checks.
+            constexpr size_t maxPatchFaces = 256;
+            auto const start = vertices.size();
+            while (!pending.empty())
+            {
+                auto [a, b] = pending.back();
+                pending.pop_back();
+                if (seen.count(EdgeKey(a, b)))
+                    continue;
+                auto const next = edges.find(EdgeKey(a, b));
+                if (next == edges.end() || triangles.size() >= maxPatchFaces)
+                    return false;
+                Triangle const donor{ a, b, next->second };
+                Triangle face;
+                for (size_t i = 0; i < donor.size(); ++i)
+                {
+                    auto u = donor[i], v = donor[(i + 1) % donor.size()];
+                    auto const key = EdgeKey(u, v);
+                    if (!seen.insert(key).second)
+                        return false;
+                    if (!boundary.count(key))
+                        pending.emplace_back(v, u);
+                    auto mapped = back.find(u);
+                    if (mapped == back.end())
+                    {
+                        if (std::find(rim.begin(), rim.end(), u) != rim.end() ||
+                            vertices.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+                            return false;
+                        mapped = back.emplace(u, static_cast<int32_t>(vertices.size())).first;
+                        vertices.push_back(match.Inverse(vertices[u]));
+                    }
+                    face[i] = mapped->second;
+                }
+                // A sharp feature may already have thin faces. Keep at least
+                // half the projected donor area when snapping to the rim.
+                auto const p = match.Inverse(vertices[donor[0]]);
+                auto const normal = Cross(match.Inverse(vertices[donor[1]]) - p,
+                    match.Inverse(vertices[donor[2]]) - p);
+                auto const snapped = Cross(vertices[face[1]] - vertices[face[0]],
+                    vertices[face[2]] - vertices[face[0]]);
+                constexpr Real minAreaFraction = static_cast<Real>(0.5);
+                if (IsGeometricallyDegenerate(vertices, face) ||
+                    !(Dot(normal, snapped) >= minAreaFraction * Dot(normal, normal)))
+                    return false;
+                // FillHoles reverses every cap on insertion.
+                if (match.sign > 0)
+                    std::swap(face[1], face[2]);
+                triangles.push_back(face);
+            }
+            for (auto edge : boundary)
+                if (!seen.count(edge))
+                    return false;
+            return triangles.size() == 2 * (vertices.size() - start) + n - 2;
         }
 
         // Reject folds before they displace a compatible interval in the table.
@@ -1241,7 +1564,6 @@ namespace gte
         {
             auto const& rim = hole.vertices;
             size_t const n = rim.size();
-            constexpr size_t maxSearchEdges = 48;
             if (n > maxSearchEdges)
                 return false;
 

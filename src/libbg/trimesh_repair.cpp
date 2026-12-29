@@ -1813,6 +1813,15 @@ bg_trimesh_repair_ex_impl(
     if (tris.empty())
 	return -1;
 
+    const auto hole_area_limit = [&]() {
+	if (settings->max_hole_area > SMALL_FASTF)
+	    return (double)settings->max_hole_area;
+	if (settings->max_hole_area_percent > SMALL_FASTF)
+	    return trimesh_gte_area(verts, tris) *
+		((double)settings->max_hole_area_percent / 100.0);
+	return 1e30;
+    };
+
     /* --- Pass 2b: pre-fill topology normalisation -----------------------
      * The old Geogram-based repair called mesh_repair(MESH_REPAIR_DEFAULT)
      * which includes G4 (connect) + G5 (reorient) + G6 (split non-manifold)
@@ -1825,14 +1834,33 @@ bg_trimesh_repair_ex_impl(
 	std::vector<int32_t> adj;
 	gte::MeshRepair<double>::ConnectFacets(tris, adj);
 	gte::MeshRepair<double>::ReorientFacetsAntiMoebius(verts, tris, adj);
+	/* Look only at the surviving mesh, before even the small-cycle
+	 * passes can synthesize a donor. A partial copy is never usable.
+	 * Roll back the entire trial on a collision or topology failure
+	 * and leave the openings to the ordinary local methods. */
+	if (settings->fill_holes == BG_TRIMESH_FILL_SYMMETRY &&
+		std::find(adj.begin(), adj.end(), -1) != adj.end()) {
+	    using Filler = gte::MeshHoleFilling<double>;
+	    Filler::Parameters fp;
+	    fp.method = Filler::TriangulationMethod::Symmetry;
+	    fp.maxArea = hole_area_limit();
+	    fp.maxEdges = settings->max_hole_edges;
+	    const size_t first = tris.size();
+	    const size_t vertex_count = verts.size();
+	    Filler::FillHoles(verts, tris, fp);
+	    const size_t added = tris.size() - first;
+	    if (trimesh_reject_intersecting_new_components(verts, tris, first, false) ||
+		    trimesh_reject_invalid_added_faces(tris, first) ||
+		    trimesh_reject_nonimproving_added_components(tris, first, verts.size())) {
+		report->rejected_hole_faces += (int)added;
+		tris.resize(first);
+		verts.resize(vertex_count);
+	    } else {
+		report->added_faces += (int)added;
+	    }
+	}
 	if (settings->fill_holes && settings->max_hole_edges >= 3) {
-	    const double area = trimesh_gte_area(verts, tris);
-	    double hole_limit = 1e30;
-	    if (settings->max_hole_area > SMALL_FASTF)
-		hole_limit = settings->max_hole_area;
-	    else if (settings->max_hole_area_percent > SMALL_FASTF)
-		hole_limit = area *
-		    (settings->max_hole_area_percent / 100.0);
+	    const double hole_limit = hole_area_limit();
 	    size_t rejected = 0;
 	    report->added_faces +=
 		(int)trimesh_fill_triangular_boundary_cycles(verts, tris,
@@ -1869,18 +1897,8 @@ bg_trimesh_repair_ex_impl(
 
 	/* Pass 3: hole filling */
 	if (settings->fill_holes) {
-	    double area = trimesh_gte_area(verts, tris);
-
-	    double hole_limit = 1e30; /* default: attempt to fill all holes */
-	    if (settings->max_hole_area > SMALL_FASTF) {
-		hole_limit = (double)settings->max_hole_area;
-	    } else if (settings->max_hole_area_percent > SMALL_FASTF) {
-		hole_limit = area *
-		    ((double)settings->max_hole_area_percent / 100.0);
-	    }
-
 	    gte::MeshHoleFilling<double>::Parameters fp;
-	    fp.maxArea      = hole_limit;
+	    fp.maxArea      = hole_area_limit();
 	    fp.maxEdges     = settings->max_hole_edges;
 	    /* Exact ear selection is quadratic in the boundary size.  When the
 	     * caller explicitly permits crossings, very large boundaries are
@@ -2063,10 +2081,7 @@ bg_trimesh_repair_ex_impl(
 	    report->rejected_hole_faces += (int)quad_rejected;
 	    gte::MeshHoleFilling<double>::Parameters parameters;
 	    parameters.maxEdges = settings->max_hole_edges;
-	    parameters.maxArea = settings->max_hole_area > SMALL_FASTF ?
-		settings->max_hole_area : (settings->max_hole_area_percent >
-		SMALL_FASTF ? trimesh_gte_area(verts, tris) *
-		settings->max_hole_area_percent / 100.0 : 1e30);
+	    parameters.maxArea = hole_area_limit();
 	    if (tris.size() == first_added) {
 		parameters.method = gte::MeshHoleFilling<double>::
 		    TriangulationMethod::PlanarProjection;
