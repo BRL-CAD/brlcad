@@ -452,19 +452,23 @@ validate_bot_face(fastf_t centroid_out[3], fastf_t bounds_out[6], const struct r
     return 1;
 }
 
+/* Keep the triangle origin fixed. Reordering all three corners changes
+ * the arithmetic used to decide hits along shared edges. */
+static size_t
+bot_corner(size_t corner, int swap_winding)
+{
+    return (swap_winding && corner) ? 3 - corner : corner;
+}
+
 static void
 copy_bot_tri(triangle_s* tris, fastf_t* tri_norms, const struct rt_bot_internal *bot_ip, 
 	     const struct soltab* stp, size_t i, size_t bot_ip_index)
 {
-    fastf_t *v0, *v1, *v2;
-    v0 = (bot_ip->vertices+3*bot_ip->faces[bot_ip_index*3+0]);
-    if (bot_ip->orientation == RT_BOT_CW) {
-	v2 = (bot_ip->vertices+3*bot_ip->faces[bot_ip_index*3+1]);
-	v1 = (bot_ip->vertices+3*bot_ip->faces[bot_ip_index*3+2]);
-    } else {
-	v1 = (bot_ip->vertices+3*bot_ip->faces[bot_ip_index*3+1]);
-	v2 = (bot_ip->vertices+3*bot_ip->faces[bot_ip_index*3+2]);
-    }
+    const int cw = bot_ip->orientation == RT_BOT_CW;
+    const int *face = bot_ip->faces + 3*bot_ip_index;
+    const fastf_t *v0 = bot_ip->vertices + 3*face[0];
+    const fastf_t *v1 = bot_ip->vertices + 3*face[bot_corner(1, cw)];
+    const fastf_t *v2 = bot_ip->vertices + 3*face[bot_corner(2, cw)];
     VMOVE(tris[i].A, v0);
     VSUB2(tris[i].AB, v1, v0);
     VSUB2(tris[i].AC, v2, v0);
@@ -486,9 +490,10 @@ copy_bot_tri(triangle_s* tris, fastf_t* tri_norms, const struct rt_bot_internal 
 	    idx[2] >= 0 && idx[2] < (long)bot_ip->num_normals)
 	{
 	    tris[i].norms = &tri_norms[i*9];
-	    VMOVE(&tris[i].norms[0*3], &bot_ip->normals[idx[0]*3]);
-	    VMOVE(&tris[i].norms[1*3], &bot_ip->normals[idx[1]*3]);
-	    VMOVE(&tris[i].norms[2*3], &bot_ip->normals[idx[2]*3]);
+	    for (size_t j = 0; j < 3; ++j) {
+		long index = idx[bot_corner(j, cw)];
+		VMOVE(&tris[i].norms[j*3], &bot_ip->normals[index*3]);
+	    }
 	} else if (RT_G_DEBUG & RT_DEBUG_SHOOT) {
 	    bu_log("%s: facet #%zu tried to have normals, but gave incorrect indexes\n", stp->st_dp?stp->st_name:"_unnamed_", bot_ip_index);
 	    bu_log("\t%ld %ld %ld a max number of %zu\n", V3ARGS(idx), bot_ip->num_normals);
@@ -1414,8 +1419,8 @@ rt_bot_uv(struct application *ap, struct soltab *stp, struct hit *hitp, struct u
     /* The prepared triangle swaps its last two corners for clockwise BoTs. */
     const int clockwise = bot->bot_orientation == RT_BOT_CW;
     const fastf_t *a = sps->uvs[indices[0]];
-    const fastf_t *b = sps->uvs[indices[clockwise ? 2 : 1]];
-    const fastf_t *c = sps->uvs[indices[clockwise ? 1 : 2]];
+    const fastf_t *b = sps->uvs[indices[bot_corner(1, clockwise)]];
+    const fastf_t *c = sps->uvs[indices[bot_corner(2, clockwise)]];
     const fastf_t wb = FMIN(1.0, FMAX(0.0, hitp->hit_vpriv[Y]));
     const fastf_t wc = FMIN(1.0 - wb, FMAX(0.0, hitp->hit_vpriv[Z]));
     const fastf_t wa = 1.0 - wb - wc;
@@ -5995,7 +6000,8 @@ rt_bot_merge(size_t num_bots, const struct rt_bot_internal * const *bots)
 	goto fail;
 
     result->mode = bots[0]->mode;
-    result->orientation = RT_BOT_UNORIENTED;
+    const int plate_mode = result->mode == RT_BOT_PLATE || result->mode == RT_BOT_PLATE_NOCOS;
+    result->orientation = plate_mode ? bots[0]->orientation : RT_BOT_UNORIENTED;
     result->bot_flags = bots[0]->bot_flags;
     for (size_t i = 0; i < num_bots; ++i) {
 	if (!bots[i])
@@ -6004,6 +6010,12 @@ rt_bot_merge(size_t num_bots, const struct rt_bot_internal * const *bots)
 	if (bots[i]->mode != result->mode) {
 	    bu_log("rt_bot_merge(): all BoTs must use the same mode\n");
 	    goto fail;
+	}
+	if (plate_mode && bots[i]->orientation != result->orientation) {
+	    if (bots[i]->orientation == RT_BOT_UNORIENTED || result->orientation == RT_BOT_UNORIENTED)
+		result->orientation = RT_BOT_UNORIENTED;
+	    else
+		result->orientation = RT_BOT_CCW;
 	}
 	if (bots[i]->num_vertices > (size_t)INT_MAX - result->num_vertices) {
 	    bu_log("rt_bot_merge(): merged vertex count exceeds BoT index capacity\n");
@@ -6029,8 +6041,7 @@ rt_bot_merge(size_t num_bots, const struct rt_bot_internal * const *bots)
 	    bots[i]->num_face_uvs == bots[i]->num_faces;
 	result->num_normals += bots[i]->num_normals;
 	result->num_uvs += bots[i]->num_uvs;
-	if ((result->mode == RT_BOT_PLATE || result->mode == RT_BOT_PLATE_NOCOS) &&
-	    !bots[i]->thickness) {
+	if (plate_mode && !bots[i]->thickness) {
 	    bu_log("rt_bot_merge(): plate BoTs must define face thickness\n");
 	    goto fail;
 	}
@@ -6049,7 +6060,7 @@ rt_bot_merge(size_t num_bots, const struct rt_bot_internal * const *bots)
     result->vertices = (fastf_t *)bu_calloc(result->num_vertices, 3 * sizeof(fastf_t), "BOT merge vertices");
     result->faces = (int *)bu_calloc(result->num_faces, 3 * sizeof(int), "BOT merge faces");
 
-    if (result->mode == RT_BOT_PLATE || result->mode == RT_BOT_PLATE_NOCOS) {
+    if (plate_mode) {
 	result->thickness = (fastf_t *)bu_calloc(result->num_faces, sizeof(fastf_t), "BOT merge thickness");
 	result->face_mode = bu_bitv_new(result->num_faces);
     }
@@ -6076,11 +6087,15 @@ rt_bot_merge(size_t num_bots, const struct rt_bot_internal * const *bots)
 	    memcpy(&result->uvs[uv_offset * 3], input->uvs,
 		input->num_uvs * 3 * sizeof(fastf_t));
 
-	int reverse = input->orientation != RT_BOT_UNORIENTED;
+	/* Preserve the prepared order for plates. Leave the existing solid
+	 * and surface merge convention unchanged. */
+	const int swap_plate = (input->orientation == RT_BOT_CW) != (result->orientation == RT_BOT_CW);
 	for (size_t face = 0; face < input->num_faces; ++face) {
 	    size_t output_face = face_offset + face;
 	    for (size_t corner = 0; corner < 3; ++corner) {
-		size_t input_corner = reverse ? 2 - corner : corner;
+		size_t input_corner = bot_corner(corner, swap_plate);
+		if (!plate_mode)
+		    input_corner = input->orientation == RT_BOT_UNORIENTED ? corner : 2 - corner;
 		result->faces[output_face * 3 + corner] =
 		    input->faces[face * 3 + input_corner] + (int)vertex_offset;
 		if (preserve_normals)

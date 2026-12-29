@@ -17,6 +17,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "bu.h"
 #include "ged.h"
@@ -218,6 +219,85 @@ check_preserved_bot(struct ged *gedp, const char *name,
 }
 
 
+// Overlapping unit-thickness faces with opposite vertex orders. Distinct
+// corner normals expose a mismatch between prepared vertices and indices.
+static void
+write_overlap(rt_wdb *wdbp)
+{
+    fastf_t vertices[] = {0,0,0, 1,0,0, 0,1,0};
+    fastf_t normals[] = {0,0,1, 0.6,0,0.8, 0,0.6,0.8};
+    fastf_t uvs[] = {0,0,0, 1,0,0, 0,1,0};
+    int ccw[] = {0,1,2}, cw[] = {0,2,1};
+    fastf_t thickness = 1;
+    auto *bits = bu_bitv_new(1);
+    unsigned char flags = RT_BOT_HAS_SURFACE_NORMALS | RT_BOT_USE_NORMALS | RT_BOT_HAS_TEXTURE_UVS;
+    bu_list members;
+    BU_LIST_INIT(&members);
+    for (bool upper : {false, true}) {
+	const char *name = upper ? "upper.bot" : "lower.bot";
+	int *indices = upper ? cw : ccw;
+	if (upper)
+	    vertices[2] = vertices[5] = vertices[8] = 0.25;
+	CHECK(mk_bot_w_normals_and_uvs(wdbp, name, RT_BOT_PLATE,
+		    upper ? RT_BOT_CW : RT_BOT_CCW, flags, 3, 1, vertices, indices,
+		    &thickness, bits, 3, normals, indices, 3, uvs, indices) == 0,
+		"cannot write overlap plate");
+	CHECK(mk_addmember(name, &members, NULL, WMOP_UNION), "cannot add plate");
+    }
+    bu_bitv_free(bits);
+    CHECK(mk_comb(wdbp, "overlap.r", &members, 1, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0) == 0,
+	    "cannot write plate union");
+}
+
+
+static int
+check_overlap_hit(application *ap, partition *head, seg *)
+{
+    auto *part = head->pt_forw;
+    if (part == head || part->pt_forw != head)
+	return 0;
+    CHECK(EQUAL(part->pt_inhit->hit_dist, 1.25) && EQUAL(part->pt_outhit->hit_dist, 2.5),
+	    "plate union returned the wrong interval");
+    vect_t expected = {0.15, 0.3, 0.85}, actual;
+    VUNITIZE(expected);
+    RT_HIT_NORMAL(actual, part->pt_inhit, part->pt_inseg->seg_stp, NULL, part->pt_inflip);
+    CHECK(VNEAR_EQUAL(actual, expected, VUNITIZE_TOL), "plate normal at entry");
+    RT_HIT_NORMAL(actual, part->pt_outhit, part->pt_outseg->seg_stp, NULL, part->pt_outflip);
+    VREVERSE(expected, expected);
+    CHECK(VNEAR_EQUAL(actual, expected, VUNITIZE_TOL), "plate normal at exit");
+    uvcoord uv = {};
+    RT_HIT_UVCOORD(ap, part->pt_inseg->seg_stp, part->pt_inhit, &uv);
+    CHECK(EQUAL(uv.uv_u, 0.25) && EQUAL(uv.uv_v, 0.5), "plate UV at entry");
+    return 1;
+}
+
+
+static void
+check_overlap(ged *gedp)
+{
+    const char *args[] = {"bot", "merge", "overlap.bot", "lower.bot", "upper.bot"};
+    CHECK(ged_exec_bot(gedp, 5, args) == BRLCAD_OK, "merge opposite plate windings");
+    for (auto name : {"overlap.r", "overlap.bot"}) {
+	auto *rtip = rt_i_create(gedp->dbip);
+	if (!rtip || rt_gettree(rtip, name))
+	    bu_exit(EXIT_FAILURE, "Cannot prepare %s\n", name);
+	rt_prep_parallel(rtip, 1);
+	struct resource res = {};
+	rt_init_resource(&res, 0, rtip);
+	struct application ap;
+	RT_APPLICATION_INIT(&ap);
+	ap.a_rt_i = rtip;
+	ap.a_resource = &res;
+	ap.a_hit = check_overlap_hit;
+	ap.a_miss = [](application *) { return 0; };
+	VSET(ap.a_ray.r_pt, 0.25, 0.5, 2);
+	VSET(ap.a_ray.r_dir, 0, 0, -1);
+	CHECK(rt_shootray(&ap) == 1, "expected one plate interval");
+	rt_i_destroy(rtip);
+    }
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -247,6 +327,7 @@ main(int argc, char **argv)
 	"failed to create incremented group-name collision");
     CHECK(mk_sph(wdbp, "taken.group", center, 1.0) == 0,
 	"failed to create explicit group-name collision");
+    write_overlap(wdbp);
     wdb_close(wdbp);
 
     struct ged *gedp = ged_open("db", argv[1], 1);
@@ -365,12 +446,12 @@ main(int argc, char **argv)
     };
     CHECK(ged_exec_bot(gedp, 4, merge_argv) == BRLCAD_OK,
 	"bot merge command failed");
-    check_preserved_bot(gedp, "plate.merged", RT_BOT_UNORIENTED);
+    check_preserved_bot(gedp, "plate.merged", RT_BOT_CCW);
 
     const char *sort_argv[] = {"bot", "sort", "2", "plate.merged"};
     CHECK(ged_exec_bot(gedp, 4, sort_argv) == BRLCAD_OK,
 	"bot sort command failed");
-    check_preserved_bot(gedp, "plate.merged", RT_BOT_UNORIENTED);
+    check_preserved_bot(gedp, "plate.merged", RT_BOT_CCW);
 
     const char *normals_argv[] = {
 	"bot", "normals", "-t", "60", "plate.bot", "plate.normals"
@@ -388,6 +469,7 @@ main(int argc, char **argv)
 	    LOOKUP_QUIET) == RT_DIR_NULL,
 	"deprecated bot_split unexpectedly changed its output hierarchy");
 
+    check_overlap(gedp);
     ged_close(gedp);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

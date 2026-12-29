@@ -296,7 +296,12 @@ targeted duplicate removal.
 
 *merge*::
 Combines the geometry of one or more BoTs into a new output BoT without
-fusing coincident vertices.
+fusing coincident vertices. All inputs must have the same mode.
+A plate merge preserves the common orientation. Mixing clockwise and
+counterclockwise plates produces counterclockwise faces. If any plate
+is unoriented, the output is unoriented. The merge preserves per-face
+thickness and placement. It retains normals or texture coordinates
+only when every input supplies the corresponding channel.
 
 *normals*::
 Computes and stores surface normals.  The *-t* option specifies the maximum
