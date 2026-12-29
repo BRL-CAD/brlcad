@@ -28435,6 +28435,411 @@ brep_trace_adjacent_span_box_touches_boundary(
 }
 
 
+/* A diagnostic for crossings on shared parameter boundaries. Each side
+ * must independently exclude the rest of its entire Bezier span. The
+ * observations identify candidate spans, never the number of roots. */
+struct brep_boundary_incidence {
+    const brep_surface_span *span;
+    int fixed;
+    bool maximum;
+    int direction;
+    double t_min;
+    double t_max;
+};
+
+
+static size_t
+brep_boundary_cv_index(const int order[2], int fixed, int row, int column)
+{
+    return fixed ? (size_t)column * order[1] + row :
+	(size_t)row * order[1] + column;
+}
+
+
+/* One plane contains the entire side. Its Bernstein coefficients must
+ * be strictly one-signed away from it, including the first derivative
+ * row. A transverse end (e.g. a pole) can instead be excluded outright
+ * by the other plane. A bound straddling zero never proves equality. */
+static int
+brep_boundary_interior_sign(const brep_surface_coefficients &c,
+    int fixed, int side, int plane)
+{
+    const int rows = c.order[fixed];
+    const int count = c.order[1 - fixed];
+    const auto *field = c.value_interval[plane];
+    const auto exact_zero = [](const brep_interval &value) {
+	return std::fpclassify(value.minimum) == FP_ZERO &&
+	    std::fpclassify(value.maximum) == FP_ZERO;
+    };
+    int sign = 0;
+    for (int j = 0; j < count; ++j) {
+	const auto index = [&](int row) {
+	    return brep_boundary_cv_index(c.order, fixed, row, j);
+	};
+	if (!exact_zero(field[index(side)]))
+	    return 0;
+	const int adjacent = side ? side - 1 : 1;
+	if (exact_zero(field[index(adjacent)])) {
+	    if (j != 0 && j != count - 1)
+		return 0;
+	    const auto *other = c.value_interval[1 - plane];
+	    const int end_sign = brep_sector_sign(other[index(side)]);
+	    for (int i = 0; i < rows; ++i)
+		if (!end_sign || !exact_zero(field[index(i)]) ||
+		    brep_sector_sign(other[index(i)]) != end_sign)
+		    return 0;
+	    continue;
+	}
+	for (int i = 0; i < rows; ++i) {
+	    if (i == side)
+		continue;
+	    const int current = brep_sector_sign(field[index(i)]);
+	    if (!current || (sign && current != sign))
+		return 0;
+	    sign = current;
+	}
+    }
+    return sign;
+}
+
+
+/* A single sign variation gives at most one root with multiplicity.
+ * Strictly opposite endpoint signs give existence and its orientation.
+ * Keep the last proven bracket if rounding obscures a midpoint sign. */
+static int
+brep_boundary_scalar_root(const brep_surface_coefficients &c, int fixed,
+    int side, int plane, brep_subdivision_box &bracket)
+{
+    const int count = c.order[1 - fixed];
+    brep_interval curve[BREP_DIRECT_BEZIER_MAX_ORDER];
+    int sign = 0;
+    int changes = 0;
+    for (int j = 0; j < count; ++j) {
+	curve[j] = c.value_interval[plane][brep_boundary_cv_index(
+	    c.order, fixed, side, j)];
+	const int current = brep_sector_sign(curve[j]);
+	if (!current)
+	    return 0;
+	if (sign && sign != current)
+	    ++changes;
+	sign = current;
+    }
+    if (changes != 1)
+	return 0;
+
+    double &lo = bracket.minimum[1 - fixed];
+    double &hi = bracket.maximum[1 - fixed];
+    lo = 0.0;
+    hi = 1.0;
+    // Dyadic midpoints are exact through the binary64 significand.
+    for (int level = 0; level < std::numeric_limits<double>::digits; ++level) {
+	brep_interval left[BREP_DIRECT_BEZIER_MAX_ORDER];
+	brep_interval right[BREP_DIRECT_BEZIER_MAX_ORDER];
+	brep_interval_bezier_split(curve, count, {0.5, 0.5}, left, right);
+	const int middle = brep_sector_sign(left[count - 1]);
+	if (!middle)
+	    break;
+	const double midpoint = 0.5 * (lo + hi);
+	if (middle == sign) {
+	    hi = midpoint;
+	    std::copy_n(left, count, curve);
+	} else {
+	    lo = midpoint;
+	    std::copy_n(right, count, curve);
+	}
+    }
+    // The surface range evaluator requires a positive-width rectangle.
+    // Include a thin strip on the incident side, enclosing the boundary.
+    bracket.minimum[fixed] = side ? 1.0 - DBL_EPSILON : 0.0;
+    bracket.maximum[fixed] = side ? 1.0 : DBL_EPSILON;
+    return sign;
+}
+
+
+static bool
+brep_boundary_incident_root(const brep_surface_span &span,
+    const brep_surface_coefficients &c, const rt_brep_trace_surface_box &box,
+    const rt_brep_trace_local_root &root, int orientation,
+    brep_boundary_incidence &incident)
+{
+    for (int fixed = 0; fixed < 2; ++fixed) {
+	for (bool maximum : {false, true}) {
+	    const auto &domain = span.surface_domain[fixed];
+	    const double boundary = maximum ? domain.Max() : domain.Min();
+	    if (!(box.uv_min[fixed] <= boundary && boundary <= box.uv_max[fixed]))
+		continue;
+	    const int side = maximum ? c.order[fixed] - 1 : 0;
+	    for (int plane = 0; plane < 2; ++plane) {
+		const int interior = brep_boundary_interior_sign(c, fixed, side, plane);
+		if (!interior)
+		    continue;
+		brep_subdivision_box bracket = {};
+		const int along = brep_boundary_scalar_root(c, fixed, side,
+		    1 - plane, bracket);
+		if (!along)
+		    continue;
+
+		// The constant equation's tangential derivative vanishes.
+		// The two remaining derivatives determine the Jacobian sign.
+		const int determinant = interior * along * (maximum ? -1 : 1) *
+		    (fixed == plane ? 1 : -1);
+		const int direction = orientation * determinant < 0 ?
+		    RT_BREP_TRACE_ENTERING : RT_BREP_TRACE_LEAVING;
+		const int varying = 1 - fixed;
+		const auto &range = span.surface_domain[varying];
+		const auto uv = brep_interval_add({range.Min(), range.Min()},
+		    brep_interval_multiply(brep_interval_difference(range.Max(), range.Min()),
+			{bracket.minimum[varying], bracket.maximum[varying]}));
+		double low, high;
+		if (!(box.uv_min[varying] <= uv.minimum && uv.maximum <= box.uv_max[varying]) ||
+		    direction != root.direction ||
+		    !brep_surface_box_t_range(c, bracket, low, high) ||
+		    !(box.t_min <= low && high <= box.t_max))
+		    return false;
+		incident = {&span, fixed, maximum, direction, low, high};
+		return true;
+	    }
+	}
+    }
+    return false;
+}
+
+
+/* A closed surface alone does not identify a topological seam. Require
+ * the two full sides of the natural loop to traverse one edge oppositely.
+ * Restrict this diagnostic to single-piece monotone seam trims. */
+static bool
+brep_boundary_seam(const ON_BrepFace &face, int fixed, double low, double high)
+{
+    const auto *surface = face.SurfaceOf();
+    const auto *loop = face.OuterLoop();
+    if (!surface || !surface->IsClosed(fixed) || !loop ||
+	!brep_exact_equal(low, surface->Domain(fixed).Min()) ||
+	!brep_exact_equal(high, surface->Domain(fixed).Max()))
+	return false;
+
+    const int varying = 1 - fixed;
+    const auto range = surface->Domain(varying);
+    const ON_BrepTrim *sides[2] = {};
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const auto *trim = loop->Trim(i);
+	if (!trim)
+	    return false;
+	const bool minimum = trim->m_iso == (fixed ? ON_Surface::S_iso : ON_Surface::W_iso);
+	const bool maximum = trim->m_iso == (fixed ? ON_Surface::N_iso : ON_Surface::E_iso);
+	if (!minimum && !maximum)
+	    continue;
+	std::vector<brep_trim_span> spans;
+	if (sides[maximum] || !trim->IsSeam() || !brep_prepare_trim_spans(*trim, spans) ||
+	    spans.size() != 1)
+	    return false;
+	const auto &curve = spans.front().curve;
+	const bool increasing = fixed ? minimum : maximum;
+	int sign = 0;
+	if (!brep_trim_control_constant(curve, fixed, maximum ? high : low) ||
+	    !brep_scalar_curve_control_sign(curve, varying, sign) ||
+	    sign != (increasing ? 1 : -1) ||
+	    !brep_exact_equal(trim->PointAtStart()[varying], range[!increasing]) ||
+	    !brep_exact_equal(trim->PointAtEnd()[varying], range[increasing]))
+	    return false;
+	sides[maximum] = trim;
+    }
+    const auto *edge = sides[0] ? sides[0]->Edge() : nullptr;
+    return edge && sides[1] && edge == sides[1]->Edge() && edge->TrimCount() == 2 &&
+	sides[0]->m_bRev3d != sides[1]->m_bRev3d;
+}
+
+
+/* Match the complete homogeneous curve and its parameterization, not
+ * corrected points or nearby distances. */
+static bool
+brep_boundary_partners(const ON_Brep &brep, const brep_boundary_incidence &a,
+    const brep_boundary_incidence &b, bool &seam)
+{
+    const auto &first = *a.span;
+    const auto &second = *b.span;
+    const int fixed = a.fixed;
+    const int varying = 1 - fixed;
+    if (first.face_index != second.face_index || b.fixed != fixed ||
+	a.maximum == b.maximum || a.direction != b.direction)
+	return false;
+    for (int end = 0; end < 2; ++end)
+	if (!brep_exact_equal(first.surface_domain[varying][end],
+		second.surface_domain[varying][end]))
+	    return false;
+
+    const double low = (a.maximum ? second : first).surface_domain[fixed].Min();
+    const double high = (a.maximum ? first : second).surface_domain[fixed].Max();
+    seam = !brep_exact_equal(low, high);
+    if (seam && !brep_boundary_seam(brep.m_F[first.face_index], fixed, low, high))
+	return false;
+
+    const int count = first.surface.Order(varying);
+    if (count != second.surface.Order(varying))
+	return false;
+    for (int j = 0; j < count; ++j) {
+	const auto control = [&](const brep_boundary_incidence &inc, ON_4dPoint &cv) {
+	    const auto &surface = inc.span->surface;
+	    const int side = inc.maximum ? surface.Order(fixed) - 1 : 0;
+	    return surface.GetCV(fixed ? j : side, fixed ? side : j, cv);
+	};
+	ON_4dPoint left, right;
+	if (!control(a, left) || !control(b, right))
+	    return false;
+	for (int k = 0; k < 4; ++k)
+	    if (!brep_exact_equal(left[k], right[k]))
+		return false;
+    }
+    return true;
+}
+
+
+extern "C" const char *
+_rt_brep_shared_boundary_test(const struct soltab *stp, const fastf_t origin[3],
+    const fastf_t direction[3], const struct bn_tol *tol,
+    const rt_brep_shot_trace *trace, brep_shared_study *result)
+{
+    if (!result)
+	return "invalid";
+    result->crossings.clear();
+    const auto *bs = stp ? static_cast<const brep_specific *>(stp->st_specific) : nullptr;
+    if (!bs || !bs->brep || !bs->is_solid || bs->plate_mode || !trace ||
+	!origin || !direction || VINVALID(origin) || VINVALID(direction) ||
+	!tol || !std::isfinite(tol->dist) || !(tol->dist > 0.0))
+	return "invalid";
+    const size_t count = trace->stored_surface_boxes;
+    if (!count || count % 2 || count > RT_BREP_TRACE_MAX_SURFACE_BOXES ||
+	count > RT_BREP_TRACE_MAX_LOCAL_ROOTS || count != trace->stored_local_roots ||
+	count != trace->surface_isolated_boxes || count != trace->local_root_candidates ||
+	trace->local_root_overflow || trace->surface_box_overflow ||
+	trace->surface_workspace_exhausted || trace->surface_clip_restriction_failures ||
+	trace->local_trim_failures || trace->local_cluster_overflow ||
+	trace->surface_singular_span_overflow || trace->stored_surface_singular_spans ||
+	trace->surface_fold_root_overflow || trace->surface_fold_root_failures ||
+	trace->stored_surface_fold_roots || trace->unsupported_surface_faces ||
+	trace->supported_surface_faces != bs->face_records.size() ||
+	trace->prepared_surface_spans != bs->surface_spans.size() ||
+	trace->candidate_surface_spans + trace->excluded_surface_spans !=
+	    trace->prepared_surface_spans)
+	return "incomplete";
+
+    // Two coordinate eliminations preserve the supplied line exactly.
+    // Their cross product is direction[pivot] times the ray direction.
+    const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
+    const int pivot = ray.m_dir.MaximumCoordinateIndex();
+    ON_3dVector plane[2] = {ON_3dVector::ZeroVector, ON_3dVector::ZeroVector};
+    for (int i = 0; i < 2; ++i) {
+	const int axis = (pivot + i + 1) % 3;
+	plane[i][axis] = direction[pivot];
+	plane[i][pivot] = -direction[axis];
+    }
+    brep_ray_coefficient_context context;
+    brep_ray_coefficient_context_init(context, ray, plane[0], plane[1]);
+    if (!context.valid)
+	return "invalid";
+
+    const brep_interval length = {
+	brep_interval_step(sqrt(context.direction_squared_interval.minimum), false),
+	brep_interval_step(sqrt(context.direction_squared_interval.maximum), true)
+    };
+    const auto distance = [&](double high, double low) {
+	return brep_interval_multiply(length, brep_interval_difference(high, low));
+    };
+
+    // Singular-side attempts may have failed. Recheck every span, including
+    // those omitted from the original ledger, before claiming coverage.
+    std::vector<brep_boundary_incidence> sides;
+    for (const auto &span : bs->surface_spans) {
+	const auto *record = brep_face_surface_record(bs, span.face_index);
+	if (!record || !record->supported || record->nurb_form_status != 1)
+	    return "surface";
+	brep_surface_coefficients c;
+	if (!brep_surface_coefficients_init(c, span, context, false))
+	    return "coefficients";
+	const rt_brep_trace_surface_box *box = nullptr;
+	for (size_t i = 0; i < count; ++i) {
+	    if (trace->surface_boxes[i].span_index != span.span_index)
+		continue;
+	    if (box)
+		return "multiple-boxes";
+	    box = &trace->surface_boxes[i];
+	}
+	if (!box) {
+	    if (!brep_surface_coefficients_excluded(c))
+		return "uncovered-span";
+	    continue;
+	}
+	if (box->face_index != span.face_index ||
+	    !bs->brep->FaceIsSurface(span.face_index))
+	    return "trim";
+	const rt_brep_trace_local_root *root = nullptr;
+	for (size_t i = 0; i < count; ++i) {
+	    const auto &candidate = trace->local_roots[i];
+	    if (!brep_prepared_box_matches_local_root(*box, candidate, ray, tol))
+		continue;
+	    if (root)
+		return "multiple-roots";
+	    root = &candidate;
+	}
+	if (!root || root->trim_status != 0 ||
+	    (root->hit_class != brep_hit::CLEAN_HIT && root->hit_class != brep_hit::NEAR_HIT) ||
+	    !std::isfinite(root->normal_dot) || fabs(root->normal_dot) <= BREP_GRAZING_DOT_TOL ||
+	    root->direction != (root->normal_dot < 0.0 ? RT_BREP_TRACE_ENTERING : RT_BREP_TRACE_LEAVING))
+	    return "observation";
+	if (!brep_surface_coefficients_expansion_init(c, span, context) || !c.expansion_available)
+	    return "coefficients";
+	const int orientation = (direction[pivot] < 0.0 ? -1 : 1) *
+	    (bs->brep->m_F[span.face_index].m_bRev ? -1 : 1);
+	brep_boundary_incidence incident;
+	if (!brep_boundary_incident_root(span, c, *box, *root, orientation, incident))
+	    return "incidence";
+	if (!(distance(incident.t_max, root->dist).maximum < tol->dist &&
+		distance(root->dist, incident.t_min).maximum < tol->dist))
+	    return "witness";
+	sides.push_back(incident);
+    }
+    if (sides.size() != count)
+	return "coverage";
+
+    std::vector<brep_shared_crossing> crossings;
+    for (const auto &a : sides) {
+	const brep_boundary_incidence *partner = nullptr;
+	bool seam = false;
+	for (const auto &b : sides) {
+	    bool periodic = false;
+	    if (!brep_boundary_partners(*bs->brep, a, b, periodic))
+		continue;
+	    if (partner)
+		return "ambiguous";
+	    partner = &b;
+	    seam = periodic;
+	}
+	if (!partner)
+	    return "unpaired";
+	// Require unique partners in both directions, emit once per pair.
+	if (a.maximum)
+	    continue;
+	const double lo = std::max(a.t_min, partner->t_min);
+	const double hi = std::min(a.t_max, partner->t_max);
+	if (!(lo <= hi && distance(hi, lo).maximum < tol->dist))
+	    return "bounds";
+	crossings.push_back({lo, hi, a.direction, seam});
+    }
+    std::sort(crossings.begin(), crossings.end(), [](const auto &a, const auto &b) {
+	return a.t_min < b.t_min;
+    });
+    if (crossings.size() % 2)
+	return "odd";
+    for (size_t i = 0; i < crossings.size(); ++i) {
+	if (crossings[i].direction != (i % 2 ? RT_BREP_TRACE_LEAVING : RT_BREP_TRACE_ENTERING) ||
+	    (i && !(distance(crossings[i].t_min, crossings[i - 1].t_max).minimum > tol->dist)))
+	    return "order";
+    }
+    result->crossings.swap(crossings);
+    return "certified";
+}
+
+
 /* A smooth crossing at the intersection of two internal knot lines is
  * represented by one root in each quadrant of the tensor-product span grid.
  * The four source spans must meet at both exact NURBS boundaries, with one

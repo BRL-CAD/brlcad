@@ -135,6 +135,23 @@ extern "C" RT_EXPORT bool _rt_brep_edge_root_bounds_test(const struct soltab *st
     struct rt_brep_trace_surface_box *box, struct rt_brep_trace_local_root *root);
 
 
+// Test-only witnesses. No event or box in the shot trace is changed.
+struct brep_shared_crossing {
+    double t_min;
+    double t_max;
+    int direction;
+    bool seam;
+};
+
+struct brep_shared_study {
+    std::vector<brep_shared_crossing> crossings;
+};
+
+extern "C" RT_EXPORT const char *_rt_brep_shared_boundary_test(const struct soltab *stp,
+    const fastf_t origin[3], const fastf_t direction[3], const struct bn_tol *tol,
+    const struct rt_brep_shot_trace *trace, brep_shared_study *result);
+
+
 struct brep_closure_study {
     const char *status = "unavailable";
     double width = 0.0;

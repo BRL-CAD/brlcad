@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER THE SHARED-BOUNDARY DIAGNOSTIC
+
+Keep shared-boundary certification diagnostic. The proof works
+on the 40 intended NURBS sphere cases at each depth. The tank
+sample has no complete qualifying streams. Retain the shift,
+reversal and ownership controls. Production publication would
+also need source conversion bounds and verified integration with
+the regular, fold, trim and singular event paths.
+
+Next inventory fallback reasons across representative renders of
+independently verified solids. Count candidate shared pairs within
+mixed streams separately from complete qualifying shots. Prioritize
+actual interval differences and valid thin chords. In particular,
+distinguish proof cost, box exhaustion and wrong fast partitions
+before generalizing a proof or changing dispatch. Keep the
+refinement-only midpoint setting and default as separate controls.
+
 2026-12-28 AFTER THE COMPONENT EXCLUSION RETRY
 
 Keep the retry bounded and retain both the oblique proof assertions

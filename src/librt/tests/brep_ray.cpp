@@ -25296,6 +25296,16 @@ inventory_shot(soltab *solid, rt_i *rtip, resource *resp, rt_brep_shot_trace &tr
 	std::cout << root.face_index << '/' << root.span_index << '/' << root.uv[0]
 	    << '/' << root.uv[1] << '/' << root.hit_class << '/' << root.adjacent_face_index;
     }
+    brep_shared_study shared;
+    const char *status = _rt_brep_shared_boundary_test(solid, ray.origin, ray.direction,
+	&rtip->rti_tol, &trace, &shared);
+    std::cout << ',' << status << ',';
+    for (size_t i = 0; i < shared.crossings.size(); ++i) {
+	const auto &event = shared.crossings[i];
+	if (i)
+	    std::cout << ' ';
+	std::cout << (event.seam ? "seam" : "knot") << '/' << event.t_min << '/' << event.t_max;
+    }
     std::cout << '\n';
     return std::cout.good();
 }
@@ -25307,6 +25317,93 @@ static double
 circle_half_chord(double radius, double offset)
 {
     return sqrt((radius - offset) * (radius + offset));
+}
+
+
+// Sub-tolerance control, just above T, then doublings to tank chord scales.
+static constexpr double chord_widths[] = {
+    0.5, 1.25, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0
+};
+
+
+// The reference is computed from the represented ray height, independent
+// of the prepared control net and either solver's reported distances.
+static int
+check_shared_boundaries(soltab *solid, rt_i *rtip, resource *resp, double radius)
+{
+    const double start = 3.0 * radius;
+    const double tolerance = rtip->rti_tol.dist;
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    brep_shared_study study;
+    int failures = 0;
+    for (double ratio : chord_widths) {
+	const double height = circle_half_chord(radius, 0.5 * ratio * tolerance);
+	const double half = circle_half_chord(radius, height);
+	for (bool pole : {false, true}) {
+	    for (int sign : {1, -1}) {
+		sampled_ray ray = {};
+		VSET(ray.origin, -sign * start, pole ? 0.0 : height, pole ? height : 0.0);
+		VSET(ray.direction, sign, 0.0, 0.0);
+		if (shoot_brep_trace(solid, rtip, resp, ray, *trace) < 0)
+		    return 1;
+		const auto diagnose = [&]() {
+		    return _rt_brep_shared_boundary_test(solid, ray.origin, ray.direction,
+			&rtip->rti_tol, trace.get(), &study);
+		};
+		const auto &events = study.crossings;
+		const char *status = diagnose();
+		bool valid = ratio < 1.0 ? !BU_STR_EQUAL(status, "certified") && events.empty() :
+		    BU_STR_EQUAL(status, "certified") && events.size() == 2;
+		for (size_t i = 0; valid && i < events.size(); ++i) {
+		    const double t = i ? start + half : start - half;
+		    const auto &event = events[i];
+		    // Only the positive X meridian crosses the seam.
+		    const bool seam = pole && (i ? sign > 0 : sign < 0);
+		    valid = event.seam == seam && event.t_min <= t && t <= event.t_max &&
+			event.direction == (i ? RT_BREP_TRACE_LEAVING : RT_BREP_TRACE_ENTERING);
+		}
+		if (!valid) {
+		    bu_log("Shared boundary %s pole=%d sign=%d width=%gT events=%zu\n",
+			status, (int)pole, sign, ratio, events.size());
+		    ++failures;
+		}
+		if (events.empty())
+		    continue;
+
+		// Keep the exact same observations. A tiny displacement across
+		// the knot or seam must invalidate the coefficient identity.
+		const auto reject = [&](const char *label) {
+		    const char *outcome = diagnose();
+		    if (BU_STR_EQUAL(outcome, "certified") || !events.empty()) {
+			bu_log("Shared boundary accepted %s at width=%gT\n", label, ratio);
+			++failures;
+		    }
+		};
+		const int across = pole ? Y : Z;
+		for (int offset : {-1, 1}) {
+		    ray.origin[across] = offset * DBL_EPSILON * radius;
+		    reject("shifted ray");
+		}
+		ray.origin[across] = 0.0;
+		// Each source can be consumed once, independent of trace order.
+		std::swap(trace->local_roots[0], trace->local_roots[1]);
+		if (!BU_STR_EQUAL(diagnose(), "certified")) {
+		    bu_log("Shared boundary changed after reordering observations\n");
+		    ++failures;
+		}
+		auto &root = trace->local_roots[0];
+		const auto original = root;
+		root.direction = original.direction == RT_BREP_TRACE_ENTERING ?
+		    RT_BREP_TRACE_LEAVING : RT_BREP_TRACE_ENTERING;
+		root.normal_dot = -original.normal_dot;
+		reject("opposite incidence");
+		root = original;
+		trace->surface_boxes[0] = trace->surface_boxes[1];
+		reject("duplicate source box");
+	    }
+	}
+    }
+    return failures;
 }
 
 
@@ -25390,7 +25487,8 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
 	"fast_raw,fast_after_grazing,fast_after_duplicates,fast_after_direction,fast_cleaned,"
 	"roots,root_mm,retained,events,selected,fallback,uncertified_reason,"
 	"boxes,regular_boxes,refinements,stream_attempts,stream_failure_stage,"
-	"singular_span_failures,root_face_span_u_v_class_neighbor\n";
+	"singular_span_failures,root_face_span_u_v_class_neighbor,"
+	"shared_status,shared_kind_t_min_t_max\n";
     const auto survey = [&](const char *name, ON_Brep *brep, auto cases) {
 	bool oriented = false, boundary = true;
 	if (!brep || !brep->IsManifold(&oriented, &boundary) || !oriented || boundary) {
@@ -25400,10 +25498,8 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
 	auto *solid = prep_brep_test_solid(rtip, brep);
 	if (!solid)
 	    return false;
-	// Include a sub-tolerance control and both sides of the
-	// single-tolerance transition, then double to tank chord scales.
 	bool ok = true;
-	for (double ratio : {0.5, 1.25, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0}) {
+	for (double ratio : chord_widths) {
 	    const auto check = [&](const char *feature, const ON_3dPoint &center,
 		    const ON_3dVector &axis, const shot_intervals &spans) {
 		const double start = 2.0 * radius_guard;
@@ -25711,6 +25807,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     const bool hybrid = study || BU_STR_EQUAL(mode, "--hybrid");
     const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
     const bool edge_study = BU_STR_EQUAL(mode, "--edge-study");
+    const bool shared_study = BU_STR_EQUAL(mode, "--shared-boundary-study");
     size_t shot = 0;
     prepared_model model;
     struct bn_tol tol = BN_TOL_INIT_TOL;
@@ -25737,7 +25834,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     edge_replay_cache edge_cache;
     struct soltab *solid = nullptr;
     std::unique_ptr<rt_brep_shot_trace> trace;
-    if (audit_planes || hybrid || edge_study) {
+    if (audit_planes || hybrid || edge_study || shared_study) {
 	const auto solids = prepared_model_brep_solids(model);
 	if (solids.size() != 1 || model.rtip->stats.nsolids != 1) {
 	    free_prepared_model(model);
@@ -25778,6 +25875,23 @@ replay_partitions(const char *database, const char *region, const char *distance
 		break;
 	    continue;
 	}
+	if (shared_study) {
+	    // The unassisted trace supplies evidence only. Fall through
+	    // to normal replay so solver settings still govern actual_mm.
+	    if (shoot_brep_trace(solid, model.rtip, &model.resp, ray, *trace) < 0)
+		break;
+	    brep_shared_study shared;
+	    const char *status = _rt_brep_shared_boundary_test(solid, ray.origin,
+		ray.direction, &tol, trace.get(), &shared);
+	    size_t seams = 0;
+	    double width = 0.0;
+	    for (const auto &event : shared.crossings) {
+		seams += event.seam;
+		width = std::max(width, event.t_max - event.t_min);
+	    }
+	    std::cout << status << ' ' << shared.crossings.size() - seams
+		<< ' ' << seams << ' ' << width << ' ';
+	}
 	distances.clear();
 	shoot_partition_ray(model, ray, replay_hit, &distances);
 	std::cout << distances.size() / 2;
@@ -25816,6 +25930,7 @@ main(int argc, char **argv)
 	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--hybrid") ||
 		    BU_STR_EQUAL(argv[arg_index], "--edge-study") ||
+		    BU_STR_EQUAL(argv[arg_index], "--shared-boundary-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--midpoint-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
 		(arg_index + 3 == argc || arg_index + 4 == argc)) {
@@ -25933,7 +26048,7 @@ main(int argc, char **argv)
 	    "--nonisoparametric-only|--contact-trim-only|--defect-only|"
 	    "--throughput-only|--throughput-contact-only|--moving-planes-test] "
 	    "[--surface-tree-depth=0..%d]\n"
-	    "       %s [--surface-tree-depth=N] --replay|--moving-planes "
+	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study "
 	    "database object [tolerance]\n",
 	    argv[0], BREP_MAX_FT_DEPTH, argv[0]);
     if (interval_only) {
@@ -26265,6 +26380,7 @@ main(int argc, char **argv)
     }
     if (pole_only) {
 	failures += check_pole_chords(brep_stp, rtip, &resp, radius);
+	failures += check_shared_boundaries(brep_stp, rtip, &resp, radius);
 	// Shared Crofton sphere line 8897 loses the crossing near the
 	// south pole at depth 2. Its mate is transverse, so a grazing
 	// test alone cannot identify this incomplete chord.

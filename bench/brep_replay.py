@@ -284,22 +284,36 @@ def sector_reversal(forward, reverse, starts):
     return "agree"
 
 
-def edge_shots(args, region, data, starts):
-    outputs = run_replay(args, region, data, None, "--edge-study")
+SHARED_FIELDS = ("shared_status", "shared_knots", "shared_seams", "max_width_mm")
+
+
+def diagnostic_shots(args, region, data, starts):
+    mode, names = (("--edge-study", EDGE_FIELDS) if args.edge_study else
+                   ("--shared-boundary-study", SHARED_FIELDS))
+    outputs = run_replay(args, region, data, None, mode)
     if len(outputs) != len(starts):
-        raise ValueError(f"Incomplete edge study of {region}")
+        raise ValueError(f"Incomplete {mode} replay of {region}")
     for index, (line, start) in enumerate(zip(outputs, starts)):
         fields = line.split()
-        metrics = dict(zip(EDGE_FIELDS, fields))
-        actual = endpoints(fields[len(EDGE_FIELDS):], start, index, region)
+        metrics = dict(zip(names, fields))
+        actual = endpoints(fields[len(names):], start, index, region)
         yield actual, metrics
 
 
 def replay(args, region, rows, details=None):
     rays, starts = zip(*(ray for row in rows for ray in lines(row, args.offset)))
     data = "\n".join(rays) + "\n"
+    if args.edge_study or args.shared_boundary_study:
+        actuals, metrics = zip(*diagnostic_shots(args, region, data, starts))
+    elif args.experiment:
+        trials, metrics = zip(*hybrid_shots(args, region, data, starts))
+        actuals = [trial[args.primary] for trial in trials]
+    else:
+        modes = solver_environments() if args.compare_solvers else {"current": None}
+        shots = {mode: list(shoot(args, region, data, starts, env))
+                 for mode, env in modes.items()}
+        actuals = shots["selective" if args.compare_solvers else "current"]
     if args.edge_study:
-        actuals, metrics = zip(*edge_shots(args, region, data, starts))
         for i in range(0, len(metrics), 2):
             pair = metrics[i:i + 2]
             reversal = sector_reversal(*pair, starts[i:i + 2])
@@ -313,14 +327,6 @@ def replay(args, region, rows, details=None):
                     observation["material_proposal"] = "-1"
                     observation["material_status"] = "reversal"
                     observation["closure_status"] = "reversal"
-    elif args.experiment:
-        trials, metrics = zip(*hybrid_shots(args, region, data, starts))
-        actuals = [trial[args.primary] for trial in trials]
-    else:
-        modes = solver_environments() if args.compare_solvers else {"current": None}
-        shots = {mode: list(shoot(args, region, data, starts, env))
-                 for mode, env in modes.items()}
-        actuals = shots["selective" if args.compare_solvers else "current"]
     if details:
         planes = plane_shots(args, region, data, starts)
     for index, actual in enumerate(actuals):
@@ -338,7 +344,7 @@ def replay(args, region, rows, details=None):
         result = dict(component=region, ray=row["ray"], comparison=row["comparison"],
                       direction=direction, status=status, expected_mm=reference,
                       actual_mm=" ".join(map(str, actual)))
-        if args.edge_study or args.experiment:
+        if args.edge_study or args.shared_boundary_study or args.experiment:
             result.update(metrics[index])
         if args.experiment:
             base = trials[index]["base"]
@@ -377,6 +383,8 @@ def main():
     parser.add_argument("survey", help="CSV with csg_mm or expected_mm intervals")
     parser.add_argument("--depth", type=int, default=3)
     trials = parser.add_mutually_exclusive_group()
+    trials.add_argument("--shared-boundary-study", action="store_true",
+                        help="audit unassisted shared knot and seam proofs alongside normal replay")
     trials.add_argument("--edge-study", action="store_true",
                         help="audit shared edges, projection proofs and line-box filtering "
                              "on one B-Rep per component without replacing intervals")
@@ -404,8 +412,8 @@ def main():
                         help="override the raytracer's model tolerance in mm "
                              "without changing the comparison threshold")
     args = parser.parse_args()
-    if args.edge_study and (args.compare_solvers or args.moving_planes):
-        parser.error("--edge-study runs its own prepared trace")
+    if (args.edge_study or args.shared_boundary_study) and (args.compare_solvers or args.moving_planes):
+        parser.error("Boundary and edge studies run their own prepared trace")
     if args.warm_cycles < 0 or (args.warm_cycles and not args.experiment):
         parser.error("--warm-cycles requires a nonnegative count and a trial comparison")
     if args.experiment:
@@ -440,6 +448,8 @@ def report(parser, args, groups, details):
               "expected_mm", "actual_mm")
     if args.edge_study:
         header += EDGE_FIELDS + ("sector_reversal",)
+    if args.shared_boundary_study:
+        header += SHARED_FIELDS
     if args.experiment:
         references = ("base", *args.controls)
         header += tuple(f"{mode}_mm" for mode in references)

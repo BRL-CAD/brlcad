@@ -11,6 +11,80 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 DIAGNOSTIC SHARED-BOUNDARY CERTIFICATE
+
+The new test helper reads a prepared trace without changing any
+box, hit, event, dispatch setting or published partition. It works
+on the prepared homogeneous Bezier spans of identity NURBS faces.
+It assumes valid solid topology. A successful diagnostic is limited
+to that representation. It does not bound conversion from arbitrary
+source surfaces or authorize production publication.
+
+* Construct two ray equations by eliminating the largest direction
+  component. No normalization of a plane normal is required.
+* On each incident span require one equation to have exactly zero
+  expansion bounds at every control of the shared side. Its remaining
+  coefficients have strict common sign, including the adjacent row.
+  An all-zero transverse end is allowed only when the other equation
+  strictly excludes that entire end. This handles collapsed poles.
+* One Bernstein sign variation with strict opposite endpoint signs
+  proves exactly one simple root of the other equation along the
+  boundary. Bisect with outward intervals and use the last proved
+  bracket for UV and ray bounds. Derive orientation from the signs
+  of the two derivatives, plane order, chart order and face reversal.
+* Require the whole natural face, identical homogeneous boundary
+  controls and matching transverse domains. Internal knots meet at
+  the identical parameter. A seam additionally requires closure,
+  opposite domain ends, paired opposite trims of one edge, and
+  single-piece monotone isoparametric trims covering both sides.
+* Recheck omitted spans by coefficient exclusion. Each incident
+  span owns exactly one source box and one consistent observation.
+  Require unique reciprocal partners, overlapping enclosures and
+  alternating crossings separated by more than T. Discard the
+  whole diagnostic on failure. Singular-span failures remain in
+  the original trace.
+
+At depth 3 the internal-knot proof alone certified 20 equator
+shots. All 20 axial shots stopped at the missing seam partner.
+With the seam extension the same 40 shots certified at each of
+depths 2, 3 and 4. All 240 endpoint intervals contained the
+analytic reference. Maximum interval width was 5.19e-13 mm.
+All earlier columns of the 418-row inventory at each depth were
+unchanged. These 40 remain part of the 108 above-T production
+fallbacks. Prepared selection stays at 272 of 380.
+
+--pole-only checks the two families in both directions, including
+the half-T control. Reordering observations preserves the proof.
+Moving a ray by one machine epsilon times the radius in either
+direction across the boundary invalidates the proof even with the
+original observations. Reversing a single incident direction or
+duplicating a source box must also reject the whole result.
+
+--chord-inventory appends shared_status and one kind/min/max triple
+per certified crossing in ray order. For single-solid surveys run
+
+    python bench/brep_replay.py rt_brep_ray M1917.g bench/brep_m1917.csv \
+        --shared-boundary-study --offset 100 --model-tolerance 0.0005 --depth 3
+
+The unassisted trace supplies shared_status, shared_knots,
+shared_seams and max_width_mm. Normal replay supplies actual_mm
+using the configured solver. A zero width with no crossings means
+no certificate.
+
+The first diagnostic replay returned the unassisted trace's
+intervals. That bypassed the configured production guide and lost
+one interval on all six shifted bearing shots. The replay now runs
+the normal partition query separately from the study.
+
+At depth 3 with LIBRT_BREP_REFINEMENT_MIDPOINT=1, none of the
+16 M1917, six shifted bearing or 44 Mark VIII directed shots
+qualified. First stops across the 66 replays were surface (44),
+incomplete (16), uncovered-span (4) and trim (2). The diagnostic
+requires a complete stream of shared crossings. It can stop on
+an unrelated span or an ordinary interior root. These counts
+measure eligibility of entire shots, not incidence frequency.
+The Mark VIII data are stability references.
+
 2026-12-28 REGULAR COMPONENT EXCLUSION AND AXIAL OWNERSHIP
 
 On oblique 1.25T and 128T chords near the NURBS sphere pole,
