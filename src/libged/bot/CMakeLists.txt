@@ -3,15 +3,11 @@ BRLCAD_Find_Package(TinyGLTF REQUIRED)
 
 set(BOT_LIBS libged libbg libbu tinygltf::tinygltf OpenVDB::openvdb ${WINSOCK_LIB})
 
-# Point at an unpacked standalone bundle until bext supplies the target.
-set(BRLCAD_KIGUMI_SOURCE_DIR "" CACHE PATH "Standalone Kigumi source directory for bot trim")
-if(BRLCAD_KIGUMI_SOURCE_DIR)
-  add_subdirectory("${BRLCAD_KIGUMI_SOURCE_DIR}" kigumi EXCLUDE_FROM_ALL)
-
+if(TARGET kigumi::kigumi)
   # Isolate exact-kernel headers and floating-point flags from the other BoT commands.
   add_library(ged-bot-trim OBJECT trim.cpp)
   set_target_properties(ged-bot-trim PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  target_compile_definitions(ged-bot-trim PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  target_compile_definitions(ged-bot-trim PRIVATE BRLCADBUILD HAVE_CONFIG_H CGAL_LICENSE_ERROR)
   target_link_libraries(ged-bot-trim PRIVATE kigumi::kigumi libged librt libbg libbu)
   list(APPEND BOT_LIBS ged-bot-trim)
   set(BOT_TRIM_DEFS HAVE_KIGUMI)

@@ -263,7 +263,9 @@ Extracts the outward-facing shell of a solid BoT.
 
 
 *extrude*::
-Generates an ARB6 representation of the specified plate mode BoT object
+Generates a volumetric BoT from a plate, or a CSG tree with *-C*.
+The command refuses plate_nocos and plates with append-mode faces by
+default.  Use *-F* only if a fixed-volume approximation is acceptable.
 
 *face-fuse*::
 Removes duplicate faces while preserving face-indexed plate, normal, and
@@ -397,9 +399,10 @@ Specifies the level of subdivision refinement iterations. Note that the number o
 Synchronizes connected BoT triangle orientations.
 
 *trim*::
-With Kigumi enabled, split a plate or plate_nocos BoT at the boundary of a
-closed, consistently wound, single-shell solid BoT. Remove only plate pieces
-strictly inside the solid. Keep coincident pieces. The output is a new plate
+This subcommand requires Kigumi with one-sided corefinement.
+Split a plate or plate_nocos BoT at the boundary of a closed, consistently
+wound, single-shell solid BoT without self-intersections. Remove only plate
+pieces strictly inside the solid. Keep coincident pieces. The output is a new plate
 with the original orientation, per-face thickness and append or center settings.
 The cut follows the reference triangles, independent of thickness or view.
 Exactly zero-area plate faces are ignored. Use *bot --verbose trim* to report how
@@ -452,6 +455,26 @@ mged> bot stat bot_solid.s
 
 Returns information about bot_solid.s.
 
+====
+
+
+.Cut an opening in a plate using a solid BoT
+====
+[source,console]
+----
+mged> bot --verbose trim panel.bot cutter.bot panel_cut.bot
+----
+
+Use a plate or plate_nocos BoT named _panel.bot_ and a solid BoT named
+_cutter.bot_ in the same coordinate system.  If the cutter is an implicit
+primitive, first use *facetize* to make a closed, single-shell solid BoT.
+The command creates _panel_cut.bot_ and leaves both inputs unchanged.
+Choose an unused output name.  If the cutter removes the entire plate,
+the command reports an error and creates no object.
+
+Trimming cuts only the reference surface.  To use a plate as a solid
+cutter, see *bot extrude*.  A fixed volume cannot reproduce view-dependent
+plate behavior exactly.
 ====
 
 

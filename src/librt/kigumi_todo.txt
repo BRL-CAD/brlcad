@@ -1,3 +1,19 @@
+Status of the Kigumi investigation
+=================================
+
+The brlcad branch of https://github.com/BRL-CAD/kigumi implements the
+triangulation replacement discussed below.  It uses detria with exact
+predicates, a subset of CGAL's LGPL kernel headers and Boost.Multiprecision.
+The fork's README describes its C++17 build and dependency versions.
+
+BRL-CAD uses one-sided corefinement in src/libged/bot/trim.cpp to cut
+a plate with a solid BoT.  See INSTALL for configuration and the bot
+manual page for the command's limits.  General solid Booleans continue
+to use Manifold.
+
+Original investigation (historical)
+====================================
+
 Our current mesh boolean evaluation depends on the Manifold library, which (as
 the name implies) is restricted to manifold mesh inputs.
 https://github.com/unageek/kigumi is an interesting additional option to explore

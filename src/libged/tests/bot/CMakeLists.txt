@@ -40,7 +40,7 @@ if(TARGET ged_test_bot_check)
 endif()
 distclean(${CMAKE_CURRENT_BINARY_DIR}/bot_check.g)
 
-if(BRLCAD_KIGUMI_SOURCE_DIR)
+if(TARGET kigumi::kigumi)
   brlcad_addexec(ged_test_bot_trim "bot_trim.cpp" "libged;libwdb;librt;libbu" TEST)
   if(TARGET ged_test_bot_trim)
     add_dependencies(ged_test_bot_trim ged-bot)

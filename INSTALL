@@ -177,6 +177,30 @@ cmake .. -DBRLCAD_COMPONENTS=librt
 cmake .. -DBRLCAD_EXT_SOURCE_DIR=/home/user/bext -DBRLCAD_COMPONENTS=librt
 
 
+Optional plate trimming with Kigumi
+
+The "bot trim" command requires one-sided corefinement in C++17.
+BRL-CAD uses find_package(kigumi CONFIG) to locate the staged bext
+package or a system installation.  A separate configure and build checks
+that the exported kigumi::kigumi target supports the required operations
+without raising the language standard.  If that check fails, the build
+continues without "bot trim".  CMake reports the diagnostic log path.
+
+To enable trimming, follow the Kigumi snapshot instructions in the bext
+README before building bext.  Point BRLCAD_EXT_DIR at the completed bext
+build as described above.  To select a specific installation, set
+kigumi_DIR to the directory containing its CMake package configuration.
+BRLCAD_KIGUMI_SOURCE_DIR bypasses package discovery for developers
+testing a checkout of the BRL-CAD fork.
+
+With BUILD_TESTING enabled, verify the command after building.  For a
+multi-configuration build, add -C and the configuration name to ctest.
+
+  ctest --test-dir brlcad-build -R "^ged_test_bot_trim$" --no-tests=error --output-on-failure
+
+See the bot manual page for input requirements and an example.
+
+
 By default, the build system will prepare a Debug build and install into the
 /usr/brlcad/dev-X.Y.Z directory.   The CMAKE_INSTALL_PREFIX option may be used
 to change that directory, or a Release build type may be specified to install

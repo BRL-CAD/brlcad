@@ -449,6 +449,15 @@ endif()
 # for debugging purposes if necessary.)
 brlcad_addexec(ged_exec ged_exec.cpp libged NO_MAN)
 
+# The tests and BoT plugin must agree on whether one-sided cuts are available.
+set(BRLCAD_KIGUMI_SOURCE_DIR "" CACHE PATH "Override the installed Kigumi package with a BRL-CAD fork checkout")
+if(BRLCAD_KIGUMI_SOURCE_DIR)
+  add_subdirectory("${BRLCAD_KIGUMI_SOURCE_DIR}" bot/kigumi EXCLUDE_FROM_ALL)
+else()
+  include(kigumi/check.cmake)
+  ged_find_kigumi()
+endif()
+
 add_subdirectory(tests)
 
 brlcad_addexec(test_help help/test_help.c libged TEST)
@@ -785,6 +794,8 @@ set(
   ged_private.h
   include/plugin.h
   joint/joint.h
+  kigumi/CMakeLists.txt
+  kigumi/check.cmake
   osg.cpp
   pnts_util.h
   qray.h
