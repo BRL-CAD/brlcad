@@ -152,6 +152,18 @@ extern "C" RT_EXPORT const char *_rt_brep_shared_boundary_test(const struct solt
     const struct rt_brep_shot_trace *trace, brep_shared_study *result);
 
 
+// Numerical observations only. Keep these separate from certified events.
+struct brep_boundary_census {
+    size_t knots = 0;
+    size_t seams = 0;
+    size_t ambiguous_roots = 0;
+    size_t other_roots = 0;
+};
+
+extern "C" RT_EXPORT brep_boundary_census _rt_brep_boundary_census(
+    const struct soltab *stp, const struct rt_brep_shot_trace *trace);
+
+
 struct brep_closure_study {
     const char *status = "unavailable";
     double width = 0.0;

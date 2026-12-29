@@ -25221,6 +25221,19 @@ chord_status(const shot_intervals &expected, const shot_intervals &actual)
 }
 
 
+static void
+write_interval_field(const shot_intervals &spans)
+{
+    char separator = ',';
+    for (const auto &span : spans) {
+	std::cout << separator << span.first << ' ' << span.second;
+	separator = ' ';
+    }
+    if (spans.empty())
+	std::cout << ',';
+}
+
+
 // Use the same prepared object and ray for all paths. Traces are
 // evidence about the stage of a loss, never the expected partition.
 static bool
@@ -25254,19 +25267,10 @@ inventory_shot(soltab *solid, rt_i *rtip, resource *resp, rt_brep_shot_trace &tr
 	return false;
     std::cout << brep_test_surface_tree_depth << ',' << name << ',' << feature << ',' << ratio
 	<< ',' << (sign > 0 ? "forward" : "reverse");
-    const auto write = [](const shot_intervals &spans) {
-	char separator = ',';
-	for (const auto &span : spans) {
-	    std::cout << separator << span.first << ' ' << span.second;
-	    separator = ' ';
-	}
-	if (spans.empty())
-	    std::cout << ',';
-    };
-    write(expected);
+    write_interval_field(expected);
     for (const auto *out : {&fast, &production, &selective, &prepared}) {
 	std::cout << ',' << chord_status(expected, *out);
-	write(*out);
+	write_interval_field(*out);
     }
     std::cout << ',' << raw << ',' << grazing << ',' << duplicates << ',' << direction
 	<< ',' << cleaned << ',' << trace.stored_local_roots << ',';
@@ -25370,6 +25374,14 @@ check_shared_boundaries(soltab *solid, rt_i *rtip, resource *resp, double radius
 		if (events.empty())
 		    continue;
 
+		const auto observed = _rt_brep_boundary_census(solid, trace.get());
+		if (observed.seams != (size_t)pole || observed.knots + observed.seams != 2 ||
+		    observed.other_roots || observed.ambiguous_roots) {
+		    bu_log("Boundary census missed %s pair at width=%gT\n",
+			pole ? "axial" : "equator", ratio);
+		    ++failures;
+		}
+
 		// Keep the exact same observations. A tiny displacement across
 		// the knot or seam must invalidate the coefficient identity.
 		const auto reject = [&](const char *label) {
@@ -25398,11 +25410,63 @@ check_shared_boundaries(soltab *solid, rt_i *rtip, resource *resp, double radius
 		root.normal_dot = -original.normal_dot;
 		reject("opposite incidence");
 		root = original;
+		// A third owner invalidates only this pair. The other
+		// crossing must still be counted exactly once.
+		trace->local_roots[trace->stored_local_roots++] = original;
+		const auto duplicate = _rt_brep_boundary_census(solid, trace.get());
+		--trace->stored_local_roots;
+		if (duplicate.ambiguous_roots != 3 || duplicate.other_roots ||
+		    duplicate.knots + duplicate.seams != 1) {
+		    bu_log("Boundary census miscounted duplicate owner\n");
+		    ++failures;
+		}
 		trace->surface_boxes[0] = trace->surface_boxes[1];
 		reject("duplicate source box");
 	    }
 	}
     }
+    return failures;
+}
+
+
+// A line through one equator also crosses two ordinary patches on
+// the displaced sphere. The complete shared-only proof must decline.
+static int
+check_mixed_census(rt_i *rtip, resource *resp, rt_ell_internal sphere)
+{
+    const double radius = MAGNITUDE(sphere.a);
+    std::unique_ptr<ON_Brep> pair(nurbs_ellipsoid_fixture(sphere));
+    VSET(sphere.v, 3.0 * radius, 0.0, 0.25 * radius);
+    std::unique_ptr<ON_Brep> other(nurbs_ellipsoid_fixture(sphere));
+    if (!pair || !other)
+	return 1;
+    pair->Append(*other);
+    auto *solid = prep_brep_test_solid(rtip, pair.release());
+    if (!solid)
+	return 1;
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    int failures = 0;
+    for (int sign : {1, -1}) {
+	sampled_ray ray = {};
+	VSET(ray.origin, (sign > 0 ? -2.0 : 5.0) * radius, 0.5 * radius, 0.0);
+	VSET(ray.direction, sign, 0.0, 0.0);
+	if (shoot_brep_trace(solid, rtip, resp, ray, *trace) < 0) {
+	    ++failures;
+	    continue;
+	}
+	const auto observed = _rt_brep_boundary_census(solid, trace.get());
+	brep_shared_study study;
+	const char *status = _rt_brep_shared_boundary_test(solid, ray.origin, ray.direction,
+	    &rtip->rti_tol, trace.get(), &study);
+	if (observed.knots != 2 || observed.seams || observed.other_roots != 2 ||
+	    observed.ambiguous_roots || BU_STR_EQUAL(status, "certified")) {
+	    bu_log("Mixed census sign=%d knots=%zu seams=%zu other=%zu ambiguous=%zu %s\n",
+		sign, observed.knots, observed.seams, observed.other_roots,
+		observed.ambiguous_roots, status);
+	    ++failures;
+	}
+    }
+    free_solid(solid);
     return failures;
 }
 
@@ -25607,6 +25671,71 @@ report_shot_intervals(const shot_intervals &intervals)
 }
 
 
+// One row per ray and prepared policy. Keep the numerical screen and
+// optional complete proof outside the timed solver calls.
+static bool
+replay_census(soltab *solid, prepared_model &model, const sampled_ray &ray,
+    rt_brep_shot_trace &trace, size_t shot)
+{
+    if (!shot) {
+	const auto *bs = static_cast<const brep_specific *>(solid->st_specific);
+	bool oriented = false, boundary = true;
+	if (!bs || !bs->brep || !bs->brep->IsValid() || !bs->brep->IsSolid() ||
+	    !bs->brep->IsManifold(&oriented, &boundary) || !oriented || boundary) {
+	    bu_log("Census requires a valid oriented closed BREP\n");
+	    return false;
+	}
+	std::cout << "shot,policy,fast_us,solve_us,screen_us,proof_us,selected,fallback,"
+	    "uncertified,boxes,box_overflow,workspace_exhausted,expansion_exhausted,"
+	    "roots,root_overflow,events,knots,seams,ambiguous_roots,other_roots,"
+	    "shared_status,fast_mm,actual_mm\n";
+    }
+    shot_intervals fast;
+    const int64_t start = bu_gettime();
+    if (shoot_test_intervals(model.rtip, &model.resp, ray, &fast,
+	    [&](xray *rp, application *ap, seg *head) {
+		return _rt_brep_shot_legacy(solid, rp, ap, head);
+	    }) < 0)
+	return false;
+    const int64_t fast_us = bu_gettime() - start;
+    rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
+    const bool refine_first = shot % 2;
+    for (bool guided : {refine_first, !refine_first}) {
+	shot_intervals actual;
+	const int64_t begin = bu_gettime();
+	if (shoot_brep_trace(solid, model.rtip, &model.resp, ray, trace,
+		guided ? &refine : nullptr, &actual) < 0)
+	    return false;
+	const int64_t solved = bu_gettime();
+	const auto pairs = _rt_brep_boundary_census(solid, &trace);
+	const int64_t screened = bu_gettime();
+	const char *status = "no-pair";
+	int64_t proof_us = 0;
+	if (pairs.knots || pairs.seams) {
+	    brep_shared_study study;
+	    status = _rt_brep_shared_boundary_test(solid, ray.origin, ray.direction,
+		&model.rtip->rti_tol, &trace, &study);
+	    proof_us = bu_gettime() - screened;
+	}
+	std::cout << shot << ',' << (guided ? "refine" : "base") << ',' << fast_us
+	    << ',' << solved - begin << ',' << screened - solved << ',' << proof_us
+	    << ',' << trace.prepared_production_selected
+	    << ',' << trace.prepared_production_fallback
+	    << ',' << trace.prepared_production_uncertified_reason
+	    << ',' << trace.stored_surface_boxes << ',' << trace.surface_box_overflow
+	    << ',' << trace.surface_workspace_exhausted
+	    << ',' << trace.surface_terminal_expansion_budget_exhausted
+	    << ',' << trace.stored_local_roots << ',' << trace.local_root_overflow
+	    << ',' << trace.stored_physical_events << ',' << pairs.knots << ',' << pairs.seams
+	    << ',' << pairs.ambiguous_roots << ',' << pairs.other_roots << ',' << status;
+	write_interval_field(fast);
+	write_interval_field(actual);
+	std::cout << '\n';
+    }
+    return std::cout.good();
+}
+
+
 static bool
 replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ray,
     rt_brep_shot_trace &trace, moving_plane_audit &audit, size_t shot, bool study)
@@ -25807,6 +25936,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     const bool hybrid = study || BU_STR_EQUAL(mode, "--hybrid");
     const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
     const bool edge_study = BU_STR_EQUAL(mode, "--edge-study");
+    const bool census = BU_STR_EQUAL(mode, "--ray-census");
     const bool shared_study = BU_STR_EQUAL(mode, "--shared-boundary-study");
     size_t shot = 0;
     prepared_model model;
@@ -25834,7 +25964,7 @@ replay_partitions(const char *database, const char *region, const char *distance
     edge_replay_cache edge_cache;
     struct soltab *solid = nullptr;
     std::unique_ptr<rt_brep_shot_trace> trace;
-    if (audit_planes || hybrid || edge_study || shared_study) {
+    if (audit_planes || hybrid || edge_study || shared_study || census) {
 	const auto solids = prepared_model_brep_solids(model);
 	if (solids.size() != 1 || model.rtip->stats.nsolids != 1) {
 	    free_prepared_model(model);
@@ -25856,6 +25986,12 @@ replay_partitions(const char *database, const char *region, const char *distance
 		MAGNITUDE(ray.direction) <= VDIVIDE_TOL)
 	    break;
 	VUNITIZE(ray.direction);
+	if (census) {
+	    valid = replay_census(solid, model, ray, *trace, shot++);
+	    if (!valid)
+		break;
+	    continue;
+	}
 	if (hybrid) {
 	    valid = replay_hybrid(solid, model, ray, *trace, audit, shot++, study);
 	    if (!valid)
@@ -25930,6 +26066,7 @@ main(int argc, char **argv)
 	} else if (!mode && (BU_STR_EQUAL(argv[arg_index], "--replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--hybrid") ||
 		    BU_STR_EQUAL(argv[arg_index], "--edge-study") ||
+		    BU_STR_EQUAL(argv[arg_index], "--ray-census") ||
 		    BU_STR_EQUAL(argv[arg_index], "--shared-boundary-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--midpoint-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
@@ -26048,7 +26185,7 @@ main(int argc, char **argv)
 	    "--nonisoparametric-only|--contact-trim-only|--defect-only|"
 	    "--throughput-only|--throughput-contact-only|--moving-planes-test] "
 	    "[--surface-tree-depth=0..%d]\n"
-	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study "
+	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study|--ray-census "
 	    "database object [tolerance]\n",
 	    argv[0], BREP_MAX_FT_DEPTH, argv[0]);
     if (interval_only) {
@@ -26381,6 +26518,7 @@ main(int argc, char **argv)
     if (pole_only) {
 	failures += check_pole_chords(brep_stp, rtip, &resp, radius);
 	failures += check_shared_boundaries(brep_stp, rtip, &resp, radius);
+	failures += check_mixed_census(rtip, &resp, ell);
 	// Shared Crofton sphere line 8897 loses the crossing near the
 	// south pole at depth 2. Its mate is transverse, so a grazing
 	// test alone cannot identify this incomplete chord.

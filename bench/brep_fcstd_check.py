@@ -105,17 +105,24 @@ def partition(solid, point, direction):
     return result
 
 
-def check_ray(solid, row):
+def source_partitions(solid, row):
     point = list(map(float, row["origin_mm"].split()))
     vector = list(map(float, row["direction"].split()))
-    expected = list(map(float, row["expected_mm"].split()))
     length = math.hypot(*vector)
-    if (len(point) != 3 or len(vector) != 3 or not length or len(expected) % 2 or
-            not all(map(math.isfinite, point + vector + expected + [length]))):
+    if (len(point) != 3 or len(vector) != 3 or not length or
+            not all(map(math.isfinite, point + vector + [length]))):
         raise ValueError("invalid ray or reference")
     unit = [d / length for d in vector]
     forward = partition(solid, point, unit)
     reverse = [-v for v in reversed(partition(solid, point, [-d for d in unit]))]
+    return forward, reverse
+
+
+def check_ray(solid, row):
+    expected = list(map(float, row["expected_mm"].split()))
+    if len(expected) % 2 or not all(map(math.isfinite, expected)):
+        raise ValueError("invalid reference")
+    forward, reverse = source_partitions(solid, row)
     if len(forward) != len(expected) or len(reverse) != len(expected):
         raise ValueError(f"partition counts differ: {expected}, {forward}, {reverse}")
     errors = [abs(a - b) for a, b in zip(forward, reverse)]

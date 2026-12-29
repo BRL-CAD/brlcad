@@ -11,6 +11,100 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 SHARED BOUNDARIES IN MIXED CROSSING STREAMS
+
+The test executable accepts --ray-census database object tolerance.
+Its stdin is the existing six-number replay format. CSV rows are
+keyed by zero-based shot and policy. Fast runs once per shot.
+Its time and intervals are repeated in both rows. Base and
+refinement-only midpoint alternate order. These are explicit
+primitive calls including any fallback. They do not go through
+the CSG evaluator or the production routing policy.
+
+Before the whole-shot proof, count reciprocal pairs among retained
+transverse clean or near-hit observations. Require different spans
+of the same face, matching direction, opposite limits of a knot or
+closed chart, strict transverse overlap and agreement of UV and
+ray witnesses at the corrector scale. A pair is numerical evidence.
+It need not satisfy exact control-net identity or own the crossing.
+Count multiply matched observations separately. A mixed shot has
+a pair and an unpaired retained root at a different ray distance.
+An unpaired root could be missing its own partner. Neither this
+count nor the number of reported intervals proves completeness.
+
+Only run the existing whole-shot diagnostic on candidate shots.
+Its result stays separate. The pole tests cover duplicate owners
+and both directions through two offset NURBS spheres with two
+knot pairs and two ordinary roots. No production solver changes.
+
+Run once per distinct component in bench/brep_m1917.csv, e.g.
+
+    python bench/brep_ray_census.py rt_brep_ray M1917.g M1917.FCStd \
+        TSD01695.s results --size 65 --depth 2 --tolerance 0.0005 \
+        --check-thin 0.032
+
+Use separate output directories. The driver checks the saved
+source solid and the test executable checks the converted solid.
+The two 65 by 65 orthographic thickness renders per part use
+the source box diagonal as view size. Oblique is 35/25 degrees.
+Axial looks along negative X. Both have a center sample, with
+near-zero center coordinates snapped to zero at source precision.
+All pixels enter the census, including misses outside the part.
+These are controlled part-local views, not assembly frequencies.
+
+At depth 2 there were 59150 shots with 15506 nonempty results.
+Multiple means more than one material interval. Shared and mixed
+are shots, not counts of pairs. Both policies found the same pairs.
+
+    view       hits   multiple   shared   mixed   base fallbacks   refine
+    oblique    9296       1591        0       0             1518     1318
+    axial      6210       2072       81      40             1308      447
+
+All 81 fell back on Krawczyk uniqueness. No complete certificate.
+Of 121 candidate pairs, 73 were knots and 48 seams. TSD01695.s
+had 36 mixed one-interval shots, each with a seam pair, and 37
+more shots rejected at the surface check. Its central ray also
+had four multiply matched observations. TSD01980.s had four
+uncovered-span shots. TSD03032.s had four mixed two-interval
+shots, each with a seam pair. All 40 mixed traces stopped at the
+initial completeness gate. The remaining four parts had no pairs.
+
+    terminal fallback                    base    refine
+    Krawczyk uniqueness                  1392       379
+    corrector                             193        47
+    event class                          1239      1336
+    local workspace                         2         3
+    total                                2826      1765
+
+No surface workspace exhaustion, surface box overflow, local
+root overflow or terminal expansion budget exhaustion recorded.
+Filter on fallback before using the uncertified detail column.
+Refinement recovered 1069 selections and lost eight. The losses
+were TSD01695.s shot 5829 (local workspace), TSD02973.s shots
+1208, 1742, 3016, 5426 (corrector) and TSD03032.s shots 5628,
+6396, 6408 (uniqueness). Shot numbers start at zero in rays.csv.
+
+Fast, base and refine agreed pairwise on all interval counts and
+endpoints within 5e-6 mm. Checked the 81 candidate shots and 39
+additional rays with chords up to 64T against saved Open CASCADE
+solids in both directions. The shortest was 0.00213106 mm on
+E169_EP169Def_Wheel252A.s. Also checked the eight losses above.
+All matched. Agreement elsewhere cannot exclude common misses.
+
+Of 609.4 and 597.7 summed seconds in traced base and refine calls,
+only 1.80 and 1.78 were on shared shots. Numerical screening took
+50 and 49 ms total. Whole-shot checks took under 1 ms per policy
+because of early rejection. This does not time successful proofs.
+Selected empty rays alone took 387 seconds per policy. Many such
+rays would never reach the primitive in a real render.
+
+On TSD01695.s three separate runs per mode over both views gave
+median elapsed 12.55 seconds for --ray-census versus 7.60 base,
+5.19 refine and 4.70 fast for --replay. Each includes startup,
+prep and I/O. Other tests ran concurrently. These are diagnostic
+costs, not production render throughput. Keep multi-policy and
+source comparisons offline.
+
 2026-12-28 DIAGNOSTIC SHARED-BOUNDARY CERTIFICATE
 
 The new test helper reads a prepared trace without changing any

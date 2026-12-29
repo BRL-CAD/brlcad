@@ -9,6 +9,26 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER THE MIXED-STREAM CENSUS
+
+Keep the boundary proof diagnostic. Concentrate on a reusable
+measurement path before adding more special-purpose solvers.
+
+* Reuse the profile counters for low-cost per-worker aggregates
+  on actual renders. Record the terminal decision separately
+  from attempted stages. Quantify overhead against disabled runs.
+* Save a bounded sample of replayable rays per reason plus an
+  unbiased control. Include view and pixel, primitive instance
+  and transform, model revision, tolerance, build and settings.
+  Preserve inclusion rates and dropped counts.
+* Use the same shot key for compact policy rows and opt-in detail
+  about boxes, roots and events. Compare intervals before shading.
+  Include source checks on a sample of agreements and empty rays
+  to catch common misses. Track inconclusive checks separately.
+* First test that replay reproduces the observed production paths
+  and intervals on the seven parts. Measure cost per failure class
+  before spending more on shared-root certification or Eigen.
+
 2026-12-28 AFTER THE SHARED-BOUNDARY DIAGNOSTIC
 
 Keep shared-boundary certification diagnostic. The proof works

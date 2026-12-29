@@ -28694,6 +28694,120 @@ brep_boundary_partners(const ON_Brep &brep, const brep_boundary_incidence &a,
 }
 
 
+static bool
+brep_boundary_observation(const rt_brep_trace_local_root &root)
+{
+    return root.trim_status == 0 &&
+	(root.hit_class == brep_hit::CLEAN_HIT || root.hit_class == brep_hit::NEAR_HIT) &&
+	std::isfinite(root.normal_dot) && fabs(root.normal_dot) > BREP_GRAZING_DOT_TOL &&
+	root.direction == (root.normal_dot < 0.0 ? RT_BREP_TRACE_ENTERING : RT_BREP_TRACE_LEAVING);
+}
+
+
+// A candidate can survive unrelated trim or coverage failures. Require
+// opposite sides of the same knot or closed chart, with a common witness
+// strictly inside the transverse overlap. Junctions need a separate census.
+static bool
+brep_boundary_candidate(const brep_specific &bs, const rt_brep_trace_local_root &a,
+    const rt_brep_trace_local_root &b, bool &seam)
+{
+    const auto close = brep_trace_adjacent_span_corrector_value_equivalent;
+    if (a.face_index != b.face_index || a.span_index == b.span_index ||
+	a.direction != b.direction || !close(a.dist, b.dist))
+	return false;
+
+    const auto &left = bs.surface_spans[a.span_index];
+    const auto &right = bs.surface_spans[b.span_index];
+    for (int axis = 0; axis < 2; ++axis) {
+	const int across = 1 - axis;
+	const double low = std::max(left.surface_domain[across].Min(),
+	    right.surface_domain[across].Min());
+	const double high = std::min(left.surface_domain[across].Max(),
+	    right.surface_domain[across].Max());
+	if (!(low < a.uv[across] && a.uv[across] < high &&
+		low < b.uv[across] && b.uv[across] < high &&
+		close(a.uv[across], b.uv[across])))
+	    continue;
+	for (int end = 0; end < 2; ++end) {
+	    const double x = left.surface_domain[axis][end];
+	    const double y = right.surface_domain[axis][1 - end];
+	    if (!close(a.uv[axis], x) || !close(b.uv[axis], y))
+		continue;
+	    seam = !brep_exact_equal(x, y);
+	    if (!seam)
+		return true;
+	    const auto *surface = bs.brep->m_F[a.face_index].SurfaceOf();
+	    if (surface && surface->IsClosed(axis) &&
+		brep_exact_equal(x, surface->Domain(axis)[end]) &&
+		brep_exact_equal(y, surface->Domain(axis)[1 - end]))
+		return true;
+	}
+    }
+    return false;
+}
+
+
+extern "C" brep_boundary_census
+_rt_brep_boundary_census(const soltab *stp, const rt_brep_shot_trace *trace)
+{
+    brep_boundary_census result;
+    if (!stp || !stp->st_specific || !trace || trace->stored_local_roots > RT_BREP_TRACE_MAX_LOCAL_ROOTS)
+	return result;
+    const auto &bs = *static_cast<const brep_specific *>(stp->st_specific);
+    if (!bs.brep)
+	return result;
+    const auto *roots = trace->local_roots;
+    const size_t count = trace->stored_local_roots;
+    struct observation {
+	bool retained = false;
+	size_t degree = 0;
+	size_t partner = 0;
+	bool seam = false;
+    } obs[RT_BREP_TRACE_MAX_LOCAL_ROOTS] = {};
+    for (size_t i = 0; i < count; ++i) {
+	const auto &root = roots[i];
+	if (!brep_boundary_observation(root) || !std::isfinite(root.dist) ||
+	    root.face_index < 0 || root.face_index >= bs.brep->m_F.Count() ||
+	    (size_t)root.span_index >= bs.surface_spans.size() ||
+	    bs.surface_spans[root.span_index].face_index != root.face_index)
+	    continue;
+	obs[i].retained = true;
+	for (size_t j = 0; j < i; ++j) {
+	    bool seam = false;
+	    if (!obs[j].retained || !brep_boundary_candidate(bs, root, roots[j], seam))
+		continue;
+	    ++obs[i].degree;
+	    ++obs[j].degree;
+	    obs[i].partner = j;
+	    obs[j].partner = i;
+	    obs[i].seam = obs[j].seam = seam;
+	}
+    }
+    for (size_t i = 0; i < count; ++i) {
+	const auto &a = obs[i];
+	if (!a.retained)
+	    continue;
+	if (!a.degree) {
+	    // A third observation of the same crossing is not a mixed stream.
+	    bool distinct = true;
+	    for (size_t j = 0; j < count; ++j) {
+		if (obs[j].degree && brep_trace_adjacent_span_corrector_value_equivalent(
+			roots[i].dist, roots[j].dist)) {
+		    distinct = false;
+		    break;
+		}
+	    }
+	    result.other_roots += distinct;
+	} else if (a.degree != 1 || obs[a.partner].degree != 1) {
+	    ++result.ambiguous_roots;
+	} else if (i < a.partner) {
+	    ++(a.seam ? result.seams : result.knots);
+	}
+    }
+    return result;
+}
+
+
 extern "C" const char *
 _rt_brep_shared_boundary_test(const struct soltab *stp, const fastf_t origin[3],
     const fastf_t direction[3], const struct bn_tol *tol,
@@ -28781,10 +28895,7 @@ _rt_brep_shared_boundary_test(const struct soltab *stp, const fastf_t origin[3],
 		return "multiple-roots";
 	    root = &candidate;
 	}
-	if (!root || root->trim_status != 0 ||
-	    (root->hit_class != brep_hit::CLEAN_HIT && root->hit_class != brep_hit::NEAR_HIT) ||
-	    !std::isfinite(root->normal_dot) || fabs(root->normal_dot) <= BREP_GRAZING_DOT_TOL ||
-	    root->direction != (root->normal_dot < 0.0 ? RT_BREP_TRACE_ENTERING : RT_BREP_TRACE_LEAVING))
+	if (!root || !brep_boundary_observation(*root))
 	    return "observation";
 	if (!brep_surface_coefficients_expansion_init(c, span, context) || !c.expansion_available)
 	    return "coefficients";
