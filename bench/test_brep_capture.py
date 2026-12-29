@@ -55,6 +55,17 @@ class CaptureTest(unittest.TestCase):
             return result, archive
 
         base, archive = by_ray("base")
+        # The early proof replaces expansion work on regular streams.
+        # With the late retry off, even the original stops must survive.
+        early, _ = by_ray("early")
+        self.assertEqual(base.keys(), early.keys())
+        for key, (before, group) in base.items():
+            after, outcome = early[key]
+            for field in ("published", "fallback", "detail", "hit", "reason"):
+                self.assertEqual(group[field], outcome[field], (key, field))
+            for field in (*brep_capture.DECISIONS, "event_stop", "endpoints"):
+                self.assertEqual(before[field], after[field], (key, field))
+
         trial, _ = by_ray("contract")
         self.assertEqual(base.keys(), trial.keys())
         recovered = set()
@@ -92,7 +103,9 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(group["published"], "fast")
             return record["event_stop"], record["endpoints"]
 
-        self.assertEqual(at_threshold("base"), at_threshold("contract"))
+        original = at_threshold("base")
+        for policy in ("contract", "early"):
+            self.assertEqual(original, at_threshold(policy))
 
     def test_production_replay(self):
         data, path, command = self.capture("base", 4)

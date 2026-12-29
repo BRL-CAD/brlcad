@@ -14,6 +14,8 @@ execute_process(
     "LIBRT_CACHE=off"
     "LIBRT_BREP_SOLVER="
     "LIBRT_BREP_PROFILE=prepared"
+    "LIBRT_BREP_EARLY_CONTRACTION=1"
+    "LIBRT_BREP_EVENT_CONTRACTION="
     "LIBRT_BREP_CAPTURE=2"
     "LIBRT_BREP_ROUTE_DIRECT="
     "LIBRT_BREP_ROUTE_PUBLISH="
@@ -98,7 +100,9 @@ endfunction()
 require_detail(hit prepared 1)
 require_detail(miss prepared 0)
 require_detail(fallback fast "[01]")
-foreach(stage isolate restriction krawczyk local-root taylor-term first-radius grow-radius)
+# The fixture exercises both the bounded proof and an exact rerun.
+foreach(stage isolate restriction krawczyk early-accepted early-rejected
+              local-root taylor-term first-radius grow-radius)
   if(NOT profile_log MATCHES "BREP prepared detail group=hit stage=${stage} calls=[1-9]")
     message(FATAL_ERROR "Missing prepared hit timings for ${stage}")
   endif()

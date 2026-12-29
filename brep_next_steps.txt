@@ -9,6 +9,25 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER EARLY REGULAR STREAM CONTRACTION
+
+Keep early contraction opt-in. The two views accepted 4883 trials
+without a change in any of the 32382 compared calls. The repository
+fixture covers rejection. Before defaulting, exercise longer
+streams, near contacts, grazing and mixed streams on other models.
+Keep exact recovery available. Retain the eight-event cap.
+
+* Profile coefficient restriction in isolation next. Separate
+  full-span copies, one-axis clips, two-axis restrictions, and
+  distance bounds. Count how often the coefficient error needs
+  a fresh interval restriction. Look first for repeated work on
+  the same box and for reusable conservative error bounds.
+* Measure both proof success and time. A wider error bound can
+  force extra subdivision or destroy a uniqueness certificate.
+  Compare with refine-contract-early on the two views, retaining
+  exact capture and thin chord checks. Use larger capture-free
+  renders to check scaling against fast mode.
+
 2026-12-28 AFTER PREPARED INTERSECTION PROFILING
 
 * Try one bounded contraction before the exact local proof in

@@ -5793,7 +5793,8 @@ enum stage {
     interval_restriction, expansion_restriction, distance, newton, krawczyk,
     roots, events, regular_stream, tighten, reconstruct, component,
     expansion_coefficients, local_root, taylor_term, first_radius,
-    grow_radius, enclosure, contract, partition, stage_count
+    grow_radius, enclosure, contract, early_accepted, early_rejected,
+    partition, stage_count
 };
 
 struct counter {
@@ -5835,6 +5836,13 @@ public:
 	entry->self += elapsed - children;
 	if (parent)
 	    parent->children += elapsed;
+    }
+
+    // A speculative stage knows its outcome only after all children finish.
+    void classify(stage id)
+    {
+	if (entry)
+	    entry = &data[id];
     }
 
     scope(const scope &) = delete;
@@ -5890,7 +5898,7 @@ report()
 	"distance", "newton", "krawczyk", "roots", "events", "regular-stream",
 	"tighten", "reconstruct", "component", "expansion-coefficients",
 	"local-root", "taylor-term", "first-radius", "grow-radius",
-	"enclosure", "contract", "partition"
+	"enclosure", "contract", "early-accepted", "early-rejected", "partition"
     };
     static_assert(sizeof(groups)/sizeof(groups[0]) == outcome_count, "missing group");
     static_assert(sizeof(names)/sizeof(names[0]) == stage_count, "missing stage");
@@ -7106,6 +7114,7 @@ brep_surface_control_point(const brep_surface_control_access &access,
 // Keep the exact normalized isolation bounds. Round-tripping through
 // surface parameters can move a face of the certified box inward.
 struct brep_event_retry {
+    static constexpr size_t max_events = 8; // At most four chords per trial.
     const brep_specific *bs;
     struct bounds {
 	double minimum[2], maximum[2];
@@ -23846,8 +23855,8 @@ brep_stop_event(rt_brep_shot_trace *trace, const char *reason, size_t index)
 // identifies the root without assuming any accuracy of the point.
 static bool
 brep_contract_event(rt_brep_trace_physical_event &event,
-    const brep_event_retry &retry, const brep_ray_coefficient_context &context,
-    double minimum_t)
+    const brep_event_retry &retry, const brep_surface_coefficients &coefficients,
+    double minimum_t, int required_sign = 0)
 {
     const auto &span = retry.bs->surface_spans[event.span_index];
     const auto &parent = retry.boxes[event.source_box];
@@ -23871,9 +23880,6 @@ brep_contract_event(rt_brep_trace_physical_event &event,
 	local[i] = (uv - box.minimum[i]) / (box.maximum[i] - box.minimum[i]);
     }
 
-    brep_surface_coefficients coefficients;
-    if (!brep_surface_coefficients_init(coefficients, span, context, false))
-	return false;
     double restricted[2][BREP_DIRECT_BEZIER_MAX_CVS];
     double error[2];
     for (int i = 0; i < 2; ++i) {
@@ -23884,8 +23890,10 @@ brep_contract_event(rt_brep_trace_physical_event &event,
 	    return false;
     }
     double lower, upper;
+    int sign = 0;
     if (!brep_surface_krawczyk_certified(restricted, coefficients.order[0],
-	    coefficients.order[1], error, local) ||
+	    coefficients.order[1], error, local, required_sign ? &sign : nullptr) ||
+	(required_sign && sign != required_sign) ||
 	!brep_surface_box_t_range(coefficients, box, lower, upper) ||
 	!(lower <= event.dist && event.dist <= upper))
 	return false;
@@ -23982,9 +23990,8 @@ brep_retry_event_order(rt_brep_shot_trace *trace, const brep_event_retry &retry,
     const ON_Ray &ray, const brep_interval &minimum_t, brep_event_order &order)
 {
     brep_prepared_profile::scope timer(brep_prepared_profile::contract);
-    constexpr size_t max_events = 8; // At most four chords per retry.
     const size_t count = trace->stored_physical_events;
-    if (count > max_events || count % 2 || order.contacts)
+    if (count > brep_event_retry::max_events || count % 2 || order.contacts)
 	return;
 
     ON_3dVector first, second;
@@ -23995,7 +24002,7 @@ brep_retry_event_order(rt_brep_shot_trace *trace, const brep_event_retry &retry,
     if (!context.valid)
 	return;
 
-    rt_brep_trace_physical_event candidate[max_events];
+    rt_brep_trace_physical_event candidate[brep_event_retry::max_events];
     bool improved = false;
     for (size_t i = 0; i < count; ++i) {
 	auto &event = candidate[i];
@@ -24006,7 +24013,10 @@ brep_retry_event_order(rt_brep_shot_trace *trace, const brep_event_retry &retry,
 	    trace->surface_boxes[event.source_box].span_index != event.span_index ||
 	    trace->surface_boxes[event.source_box].disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR)
 	    return;
-	if (brep_contract_event(event, retry, context, minimum_t.minimum))
+	brep_surface_coefficients coefficients;
+	const auto &span = retry.bs->surface_spans[event.span_index];
+	if (brep_surface_coefficients_init(coefficients, span, context, false) &&
+		brep_contract_event(event, retry, coefficients, minimum_t.minimum))
 	    improved = true;
     }
     if (!improved)
@@ -30077,7 +30087,7 @@ brep_trace_adjacent_span_regular_stream_physical_events(
 static bool
 brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
-    const struct bn_tol *tol, bool allow_singular_events,
+    const struct bn_tol *tol, const brep_event_retry *early, bool allow_singular_events,
     const bool regular_root_mask[RT_BREP_TRACE_MAX_LOCAL_ROOTS] = NULL,
     const bool regular_box_mask[RT_BREP_TRACE_MAX_SURFACE_BOXES] = NULL,
     bool allow_fold_events = false)
@@ -30219,14 +30229,20 @@ brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
 	needs_tightening = needs_tightening ||
 	    root_t_maximum[previous] >= root_t_minimum[current];
     }
-	if (!selected_box_count ||
+    if (!selected_box_count ||
 	    (!has_unresolved && !needs_tightening && !allow_fold_events))
 	return false;
 
     brep_prepared_profile::scope stream_timer(!has_unresolved && !allow_existing_events ?
 	brep_prepared_profile::tighten : brep_prepared_profile::reconstruct);
     trace->physical_event_regular_stream_attempts++;
-    int failure_stage = 1;
+    // Preserve the stage numbers recorded in production captures.
+    enum stream_failure {
+	incomplete_input = 1, event_proof = 3, duplicate_box = 4,
+	missing_root = 5, missing_box = 6, odd_stream = 8,
+	unsigned_box = 9, event_order = 10, component_base = 20,
+	coefficient_setup = 23
+    };
     const bool base_complete = trace->prepared_surface_spans &&
 	!trace->unsupported_surface_faces &&
 	trace->supported_surface_faces == bs->face_records.size() &&
@@ -30240,7 +30256,7 @@ brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
 	!trace->local_cluster_overflow &&
 	trace->local_root_candidates == trace->stored_local_roots;
     if (!base_complete) {
-	trace->physical_event_regular_stream_failure_stage = failure_stage;
+	trace->physical_event_regular_stream_failure_stage = incomplete_input;
 	return false;
     }
 
@@ -30248,171 +30264,188 @@ brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
     ON_3dVector second;
     brep_ray_coefficient_context coefficient_context;
     if (!brep_ray_plane_frame(ray, first, second)) {
-	trace->physical_event_regular_stream_failure_stage = failure_stage;
+	trace->physical_event_regular_stream_failure_stage = incomplete_input;
 	return false;
     }
     brep_ray_coefficient_context_init(coefficient_context, ray, first,
 	second);
     if (!coefficient_context.valid) {
-	trace->physical_event_regular_stream_failure_stage = failure_stage;
+	trace->physical_event_regular_stream_failure_stage = incomplete_input;
 	return false;
     }
 
-    bool root_owned[RT_BREP_TRACE_MAX_LOCAL_ROOTS] = {};
-    bool box_owned[RT_BREP_TRACE_MAX_SURFACE_BOXES] = {};
-    for (size_t box_index = 0;
-	 box_index < trace->stored_surface_boxes; ++box_index)
-	box_owned[box_index] = !box_selected(box_index);
-    bool staged_box[RT_BREP_TRACE_MAX_SURFACE_BOXES] = {};
     int staged_sign[RT_BREP_TRACE_MAX_SURFACE_BOXES] = {};
-    struct rt_brep_trace_physical_event
-	staged_events[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS] = {};
+    rt_brep_trace_physical_event staged_events[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS] = {};
     size_t event_count = 0;
-    size_t component_count = 0;
-    size_t owned_boxes = 0;
-    size_t owned_roots = 0;
-    int coefficient_span_index = -1;
-    brep_surface_coefficients coefficients;
 
-    for (size_t order_index = 0;
-	    order_index < selected_root_count; ++order_index) {
-	const size_t canonical_index = order[order_index];
-	if (root_owned[canonical_index])
-	    continue;
-	const struct rt_brep_trace_local_root &canonical =
-	    trace->local_roots[canonical_index];
-	bool component_root[RT_BREP_TRACE_MAX_LOCAL_ROOTS] = {};
-	const double duplicate_tolerance = 4096.0 * DBL_EPSILON *
-	    std::max(1.0, fabs(canonical.dist));
-	for (size_t root_index = 0;
-		root_index < trace->stored_local_roots; ++root_index) {
-	    const struct rt_brep_trace_local_root &candidate =
-		trace->local_roots[root_index];
-	    if (root_selected(root_index) && !root_owned[root_index] &&
-		    candidate.face_index == canonical.face_index &&
-		    candidate.span_index == canonical.span_index &&
-		    candidate.direction == canonical.direction &&
-		    fabs(candidate.dist - canonical.dist) <= duplicate_tolerance)
-		component_root[root_index] = true;
-	}
-	bool component_box[RT_BREP_TRACE_MAX_SURFACE_BOXES] = {};
-	size_t first_box = (size_t)-1;
-	size_t component_roots = 0;
-	size_t component_boxes = 0;
-	double component_t_minimum = DBL_MAX;
-	double component_t_maximum = -DBL_MAX;
-	int component_sign = 0;
-	int component_failure_stage = 0;
-	failure_stage = 2;
-	const brep_surface_span &span =
-	    bs->surface_spans[canonical.span_index];
-	if (coefficient_span_index != canonical.span_index) {
-	    if (!brep_surface_coefficients_init(coefficients, span,
-		    coefficient_context, false)) {
-		trace->physical_event_regular_stream_failure_stage = 23;
-		return false;
+    // Both proofs must account for every selected box and root. Only
+    // publish a complete stream. Rebuild ownership from scratch if the
+    // bounded trial fails, preserving the original failure stage.
+    const auto stage_stream = [&](const brep_interval *minimum_t) -> int {
+	event_count = 0;
+	bool root_owned[RT_BREP_TRACE_MAX_LOCAL_ROOTS] = {};
+	bool box_owned[RT_BREP_TRACE_MAX_SURFACE_BOXES] = {};
+	for (size_t i = 0; i < trace->stored_surface_boxes; ++i)
+	    box_owned[i] = !box_selected(i);
+	size_t owned_boxes = 0;
+	size_t owned_roots = 0;
+	int coefficient_span_index = -1;
+	brep_surface_coefficients coefficients;
+
+	for (size_t order_index = 0;
+		order_index < selected_root_count; ++order_index) {
+	    const size_t canonical_index = order[order_index];
+	    if (root_owned[canonical_index])
+		continue;
+	    const struct rt_brep_trace_local_root &canonical =
+		trace->local_roots[canonical_index];
+	    bool component_root[RT_BREP_TRACE_MAX_LOCAL_ROOTS] = {};
+	    const double duplicate_tolerance = BREP_REGULAR_STREAM_DUPLICATE_ULPS *
+		DBL_EPSILON * std::max(1.0, fabs(canonical.dist));
+	    for (size_t root_index = 0;
+		    root_index < trace->stored_local_roots; ++root_index) {
+		const struct rt_brep_trace_local_root &candidate =
+		    trace->local_roots[root_index];
+		if (root_selected(root_index) && !root_owned[root_index] &&
+			candidate.face_index == canonical.face_index &&
+			candidate.span_index == canonical.span_index &&
+			candidate.direction == canonical.direction &&
+			fabs(candidate.dist - canonical.dist) <= duplicate_tolerance)
+		    component_root[root_index] = true;
 	    }
-	    coefficient_span_index = canonical.span_index;
-	}
-	if (!brep_trace_regular_root_component(trace, bs, ray, tol,
-		component_root, box_owned, component_box, first_box,
-		component_roots, component_boxes, component_t_minimum,
-		component_t_maximum, component_sign,
-		component_failure_stage, coefficients,
-		coefficient_context) || !component_roots ||
-		!component_boxes) {
-	    trace->physical_event_regular_stream_failure_stage =
-		20 + component_failure_stage;
-	    return false;
+	    bool component_box[RT_BREP_TRACE_MAX_SURFACE_BOXES] = {};
+	    size_t first_box = (size_t)-1;
+	    size_t component_roots = 0;
+	    size_t component_boxes = 0;
+	    double component_t_minimum = DBL_MAX;
+	    double component_t_maximum = -DBL_MAX;
+	    int component_sign = 0;
+	    int component_failure_stage = 0;
+	    const brep_surface_span &span =
+		bs->surface_spans[canonical.span_index];
+	    if (coefficient_span_index != canonical.span_index) {
+		if (!brep_surface_coefficients_init(coefficients, span,
+			coefficient_context, false)) {
+		    return coefficient_setup;
+		}
+		coefficient_span_index = canonical.span_index;
+	    }
+	    if (!brep_trace_regular_root_component(trace, bs, ray, tol,
+		    component_root, box_owned, component_box, first_box,
+		    component_roots, component_boxes, component_t_minimum,
+		    component_t_maximum, component_sign,
+		    component_failure_stage, coefficients,
+		    coefficient_context) || !component_roots ||
+		    !component_boxes) {
+		return component_base + component_failure_stage;
+	    }
+
+	    if (trace->stored_physical_events + event_count >=
+		    RT_BREP_TRACE_MAX_PHYSICAL_EVENTS)
+		return event_proof;
+	    auto &event = staged_events[event_count++];
+	    event.dist = canonical.dist;
+	    event.uv[0] = canonical.uv[0];
+	    event.uv[1] = canonical.uv[1];
+	    event.source_box = first_box;
+	    event.source_box_count = component_boxes;
+	    event.source_root = canonical_index;
+	    event.source_kind = RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT;
+	    event.edge_index = -1;
+	    event.vertex_index = -1;
+	    event.face_index = canonical.face_index;
+	    event.span_index = canonical.span_index;
+	    event.certificate = canonical.hit_class == brep_hit::NEAR_HIT ?
+		RT_BREP_TRACE_EVENT_REGULAR_NEAR_TRIM :
+		RT_BREP_TRACE_EVENT_REGULAR_INTERIOR;
+	    event.determinant_sign = component_sign;
+	    event.hit_class = canonical.hit_class;
+	    event.trim_status = canonical.trim_status;
+	    event.adjacent_face_index = canonical.adjacent_face_index;
+	    event.direction = canonical.direction;
+
+	    if (minimum_t) {
+		// One unique parent per event. The component proof and the
+		// nested box must agree on orientation before replacing the
+		// expansion proof, including on reversed faces.
+		const auto &parent = trace->surface_boxes[first_box];
+		const int oriented = bs->brep->m_F[canonical.face_index].m_bRev ?
+		    -component_sign : component_sign;
+		const int direction = oriented < 0 ? brep_hit::ENTERING : brep_hit::LEAVING;
+		event.t_min = parent.t_min;
+		event.t_max = parent.t_max;
+		if (component_roots != 1 || component_boxes != 1 ||
+			parent.determinant_sign != component_sign ||
+			direction != canonical.direction ||
+			!brep_contract_event(event, *early, coefficients,
+			    minimum_t->minimum, component_sign))
+		    return event_proof;
+	    } else {
+		int sign = 0;
+		if (!brep_surface_coefficients_expansion_init(coefficients, span,
+			coefficient_context) ||
+			!brep_trace_tight_local_event_mode(bs, ray, canonical, true,
+			    true, event.t_min, event.t_max, sign, &coefficients) ||
+			!sign || sign != component_sign)
+		    return event_proof;
+	    }
+
+	    for (size_t root_index = 0;
+		    root_index < trace->stored_local_roots; ++root_index) {
+		if (!component_root[root_index])
+		    continue;
+		root_owned[root_index] = true;
+		owned_roots++;
+	    }
+	    for (size_t box_index = 0;
+		    box_index < trace->stored_surface_boxes; ++box_index) {
+		if (!component_box[box_index])
+		    continue;
+		if (box_owned[box_index])
+		    return duplicate_box;
+		box_owned[box_index] = true;
+		staged_sign[box_index] = component_sign;
+		owned_boxes++;
+	    }
 	}
 
-	double event_t_minimum = DBL_MAX;
-	double event_t_maximum = -DBL_MAX;
-	int event_sign = 0;
-	failure_stage = 3;
-	if (!brep_surface_coefficients_expansion_init(coefficients, span,
-		coefficient_context) ||
-		!brep_trace_tight_local_event_mode(bs, ray, canonical, true,
-		    true, event_t_minimum, event_t_maximum, event_sign,
-		    &coefficients) ||
-		!event_sign || event_sign != component_sign ||
-		trace->stored_physical_events + event_count >=
-		RT_BREP_TRACE_MAX_PHYSICAL_EVENTS) {
+	if (owned_roots != selected_root_count)
+	    return missing_root;
+	if (owned_boxes != selected_box_count)
+	    return missing_box;
+	if ((trace->stored_physical_events + event_count) % 2)
+	    return odd_stream;
+	for (size_t i = 0; i < trace->stored_surface_boxes; ++i)
+	    if (box_selected(i) && (!box_owned[i] || !staged_sign[i]))
+		return unsigned_box;
+	return 0;
+    };
+
+    bool contracted = false;
+    if (early && !allow_existing_events && !has_unresolved && needs_tightening &&
+	    selected_box_count == selected_root_count &&
+	    selected_root_count <= brep_event_retry::max_events) {
+	brep_prepared_profile::scope trial(brep_prepared_profile::early_rejected);
+	brep_interval minimum_t;
+	if (brep_fold_minimum_t_interval(ray, tol, minimum_t) &&
+		stage_stream(&minimum_t) == 0) {
+	    brep_sort_events(staged_events, event_count);
+	    const auto check = brep_check_event_order(staged_events, event_count, minimum_t);
+	    contracted = !check.failure && !check.contacts;
+	    if (contracted)
+		trial.classify(brep_prepared_profile::early_accepted);
+	}
+    }
+    if (!contracted) {
+	const int failure_stage = stage_stream(nullptr);
+	if (failure_stage) {
 	    trace->physical_event_regular_stream_failure_stage = failure_stage;
 	    return false;
 	}
-
-	struct rt_brep_trace_physical_event &event =
-	    staged_events[event_count++];
-	event.dist = canonical.dist;
-	event.t_min = event_t_minimum;
-	event.t_max = event_t_maximum;
-	event.uv[0] = canonical.uv[0];
-	event.uv[1] = canonical.uv[1];
-	event.source_box = first_box;
-	event.source_box_count = component_boxes;
-	event.source_root = canonical_index;
-	event.source_kind = RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT;
-	event.edge_index = -1;
-	event.vertex_index = -1;
-	event.face_index = canonical.face_index;
-	event.span_index = canonical.span_index;
-	event.certificate = canonical.hit_class == brep_hit::NEAR_HIT ?
-	    RT_BREP_TRACE_EVENT_REGULAR_NEAR_TRIM :
-	    RT_BREP_TRACE_EVENT_REGULAR_INTERIOR;
-	event.determinant_sign = event_sign;
-	event.hit_class = canonical.hit_class;
-	event.trim_status = canonical.trim_status;
-	event.adjacent_face_index = canonical.adjacent_face_index;
-	event.direction = canonical.direction;
-	for (size_t root_index = 0;
-		root_index < trace->stored_local_roots; ++root_index) {
-	    if (!component_root[root_index])
-		continue;
-	    root_owned[root_index] = true;
-	    owned_roots++;
-	}
-	for (size_t box_index = 0;
-		box_index < trace->stored_surface_boxes; ++box_index) {
-	    if (!component_box[box_index])
-		continue;
-	    if (box_owned[box_index]) {
-		trace->physical_event_regular_stream_failure_stage = 4;
-		return false;
-	    }
-	    box_owned[box_index] = true;
-	    staged_box[box_index] = true;
-	    staged_sign[box_index] = component_sign;
-	    owned_boxes++;
-	}
-	component_count++;
     }
-
-    failure_stage = 5;
-	if (owned_roots != selected_root_count) {
-	trace->physical_event_regular_stream_failure_stage = 5;
-	return false;
-    }
-	if (owned_boxes != selected_box_count) {
-	trace->physical_event_regular_stream_failure_stage = 6;
-	return false;
-    }
-    if (event_count != component_count) {
-	trace->physical_event_regular_stream_failure_stage = 7;
-	return false;
-    }
-    if ((trace->stored_physical_events + event_count) % 2) {
-	trace->physical_event_regular_stream_failure_stage = 8;
-	return false;
-    }
-    for (size_t box_index = 0;
-	    box_index < trace->stored_surface_boxes; ++box_index) {
+    for (size_t box_index = 0; box_index < trace->stored_surface_boxes; ++box_index) {
 	if (!box_selected(box_index))
 	    continue;
-	if (!staged_box[box_index] || !staged_sign[box_index]) {
-	    trace->physical_event_regular_stream_failure_stage = 9;
-	    return false;
-	}
 	trace->surface_boxes[box_index].disposition =
 	    RT_BREP_TRACE_BOX_RESOLVED_REGULAR_STREAM;
 	trace->surface_boxes[box_index].determinant_sign =
@@ -30421,19 +30454,19 @@ brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
     for (size_t event_index = 0; event_index < event_count; ++event_index)
 	trace->physical_events[trace->stored_physical_events++] =
 	    staged_events[event_index];
-    trace->physical_event_attempts += owned_boxes;
+    trace->physical_event_attempts += selected_box_count;
     trace->physical_event_regular += event_count;
     for (size_t event_index = 0; event_index < event_count; ++event_index)
 	trace->physical_event_near_trim +=
 	    staged_events[event_index].certificate ==
 	    RT_BREP_TRACE_EVENT_REGULAR_NEAR_TRIM ? 1 : 0;
-    trace->physical_event_direction_checks += owned_roots;
-    trace->physical_event_regular_stream_components += component_count;
-    trace->physical_event_regular_stream_boxes += owned_boxes;
-    trace->physical_event_regular_stream_roots += owned_roots;
+    trace->physical_event_direction_checks += selected_root_count;
+    trace->physical_event_regular_stream_components += event_count;
+    trace->physical_event_regular_stream_boxes += selected_box_count;
+    trace->physical_event_regular_stream_roots += selected_root_count;
     brep_trace_finalize_physical_events(trace, ray, tol, true);
     if (trace->physical_event_complete != 1) {
-	trace->physical_event_regular_stream_failure_stage = 10;
+	trace->physical_event_regular_stream_failure_stage = event_order;
 	return true;
     }
     trace->physical_event_regular_stream_certified++;
@@ -33729,7 +33762,7 @@ brep_trace_mixed_fold_regular_stream_physical_events(
     trace->physical_event_boundary += fold_count;
     trace->physical_event_direction_checks += fold_count;
     (void)brep_trace_regular_stream_physical_events(trace, bs, ray, tol,
-	false, regular_root, regular_box, true);
+	nullptr, false, regular_root, regular_box, true);
     return true;
 }
 
@@ -34037,7 +34070,7 @@ brep_trace_mixed_singular_regular_stream_physical_events(
     const size_t regular_stream_attempts =
 	trace->physical_event_regular_stream_attempts;
     if (brep_trace_regular_stream_physical_events(trace, bs, ray, tol,
-	    true)) {
+	    nullptr, true)) {
 	if (trace->physical_event_complete != 1)
 	    trace->physical_event_singular_failures++;
 	return true;
@@ -35657,7 +35690,8 @@ brep_profile_event_stage_void(int stage, Function function,
 static void
 brep_trace_physical_events(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
-    const struct bn_tol *tol, const brep_event_retry *retry)
+    const struct bn_tol *tol, const brep_event_retry *retry,
+    const brep_event_retry *early)
 {
     brep_prepared_profile::scope timer(brep_prepared_profile::events);
     if (trace && trace->stored_surface_singular_spans) {
@@ -35735,7 +35769,7 @@ brep_trace_physical_events(struct rt_brep_shot_trace *trace,
     if (brep_profile_event_stage_bool(BREP_EVENT_PROFILE_REGULAR_STREAM,
 	[&]() {
 	    return brep_trace_regular_stream_physical_events(trace, bs, ray, tol,
-		false);
+		early, false);
 	}))
 	return;
     if (brep_profile_event_stage_bool(BREP_EVENT_PROFILE_REGULAR_FAST,
@@ -44168,9 +44202,13 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
 	const char *setting = getenv("LIBRT_BREP_EVENT_CONTRACTION");
 	return setting && BU_STR_EQUAL(setting, "1");
     }();
+    static const bool early_contraction = []() {
+	const char *setting = getenv("LIBRT_BREP_EARLY_CONTRACTION");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
     brep_event_retry storage;
-    auto *retry = short_circuit && contract_events && !require_empty_partition ?
-	&storage : nullptr;
+    auto *retry = short_circuit && !require_empty_partition &&
+	(contract_events || early_contraction) ? &storage : nullptr;
     if (retry)
 	retry->bs = bs;
     brep_trace_surface_spans(trace, bs, ray, tol, trace_fold_certificates,
@@ -44214,7 +44252,8 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
 	return RT_BREP_PREPARED_FALLBACK_UNCERTIFIED;
     }
     phase_start = profile_prepared ? brep_shot_profile_now() : 0;
-    brep_trace_physical_events(trace, bs, ray, tol, retry);
+    brep_trace_physical_events(trace, bs, ray, tol,
+	contract_events ? retry : nullptr, early_contraction ? retry : nullptr);
     const uint64_t event_nanoseconds = profile_prepared ?
 	brep_shot_profile_now() - phase_start : 0;
     /* Publication is authorized only after every retained root box and the

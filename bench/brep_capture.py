@@ -44,6 +44,9 @@ POLICIES = {
     "refine": {"REFINEMENT_MIDPOINT": "1"},
     "contract": {"EVENT_CONTRACTION": "1"},
     "refine-contract": {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"},
+    "early": {"EARLY_CONTRACTION": "1"},
+    "refine-contract-early": {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1",
+                              "EARLY_CONTRACTION": "1"},
     "retry": {"REFINEMENT_MIDPOINT": "retry"},
     "selective": {"ROUTE_DIRECT": "1", "ROUTE_PUBLISH": "1", "DEFER_PREP": "1"},
 }

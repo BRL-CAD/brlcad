@@ -11,6 +11,96 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 EARLY REGULAR STREAM CONTRACTION
+
+LIBRT_BREP_EARLY_CONTRACTION=1 enables a bounded trial before
+the regular resolver computes exact local enclosures. Off by
+default. Independent of LIBRT_BREP_EVENT_CONTRACTION, the later
+order retry. Both use the same normalized isolation bounds and
+the same subbox proof. The bench/brep_capture.py policy early
+enables only the new trial. Use refine-contract-early to add
+it to the previous refine-contract configuration.
+
+Try once on a complete ordinary regular stream with overlapping
+bounds, no unresolved box, equal box and root counts, at most
+eight roots and no existing events. The trial and exact path
+share component, trim and ownership checks. Require a single
+root and single parent per component. Reuse the span coefficients
+and certify a strictly included root in a nested box. Check the
+determinant against the parent and component, account for face
+reversal, and bound distance around the original corrected hit.
+Require ordered events with resolved material gaps and no contacts.
+
+Nothing is published during the trial. If it fails, rebuild
+ownership and every event using the previous expansion proof.
+Only the original failure stage can escape. Mixed streams, full
+diagnostic traces and empty-partition probes skip the trial.
+LIBRT_BREP_PROFILE=prepared reports early-accepted and
+early-rejected under the final solve outcome. Rejected time
+covers the trial alone. The exact rerun is counted separately.
+
+Compared refine-contract with refine-contract-early on the six
+M1917 components below. Same depth, two workers and cache settings.
+In the 64-square 35/25 controls both policies matched all 10723
+archived calls including publication, decisions, first stops and
+ordered endpoints. All 19 chords at most 0.032 mm survived,
+including the 0.000369415 mm shortest. The 161 fallbacks and
+653 later contractions were unchanged. All 2062 early trials
+succeeded. Exact local proofs on hits fell from 5320 to 34.
+
+Capture and profiling off, fresh processes and output files.
+Alternated first policy by part and repetition. Summed seconds
+over all six renders. SHOT excludes startup and preparation.
+Process elapsed includes both as well as output and shutdown.
+
+    trial      SHOT CPU           SHOT elapsed       process elapsed
+             prior   early       prior   early       prior   early
+    1       12.484   2.375       6.293   1.292      16.203  11.297
+    2       12.641   2.156       6.455   1.186      16.162  10.685
+    3       12.344   2.219       6.308   1.209      16.155  11.129
+
+All 36 timed images matched the reference byte for byte. Median
+summed SHOT elapsed improved 5.2x and process elapsed 1.45x.
+Median SHOT CPU seconds per component and early trials per view
+
+    component                     prior   early   accepted
+    BR317_BodyNut625USS.s          4.859   0.531        504
+    E169_EP169Def_Wheel252A.s      2.219   0.234        558
+    TSD03032.s                     4.016   0.625        521
+    TSD01695.s                     0.234   0.219          0
+    TSD02973.s                     0.719   0.328        346
+    MI107D_BearingCage.s           0.406   0.266        133
+
+The control TSD01695.s had no eligible streams. Its small timing
+difference is within timer resolution and host variation.
+
+A second 96-square view at 117/-15 degrees exercised 21659 calls
+per policy, including 12845 hits, 8417 misses and 397 fallbacks.
+No omissions. Both policies gave identical images, decisions,
+first stops and endpoints, including 29 chords at most 0.032 mm.
+All 2821 early trials succeeded. Exact local proofs on hits fell
+from 7718 to 54. The repository fixture separately exercised 15
+acceptances and one rejection with the early switch alone. Its
+110 calls matched the base policy, including all fallback stops.
+These comparisons establish equivalence on the tested rays.
+No new source-solid validation is implied.
+
+Two capture-free, profile-free runs of the second view with
+reversed policy order gave the following summed seconds. All
+24 timed images matched the second view captures byte for byte.
+
+    trial      SHOT CPU           SHOT elapsed       process elapsed
+             prior   early       prior   early       prior   early
+    1       18.406   4.391       9.476   2.301      19.715  11.798
+    2       18.281   4.406       9.386   2.340      18.965  11.952
+
+In separate instrumented captures, isolation used 76.4 and 79.8
+percent of successful hit solve time with the early switch on.
+Across phases, bounded coefficient restriction used 46.9 and
+47.4 percent, including 32.8 and 33.2 percent for interval
+restriction. Event processing used 10.1 and 7.3 percent.
+Treat these as approximate shares given the timer overhead.
+
 2026-12-28 PROFILING SUCCESSFUL PREPARED INTERSECTIONS
 
 LIBRT_BREP_PROFILE=prepared adds "BREP prepared detail" lines to
