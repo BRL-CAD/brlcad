@@ -11,6 +11,58 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 DISPLACED EDGES AND ROOT ORDER
+
+The closest offset can select the wrong support even with strict
+root order and reversal agreement. Keep the experiment in
+--edge-study. No production hit selection or tolerances changed.
+
+Use the box and reentrant L with both incident trims bowed into
+the overlap. Shear the corner by X' = X - Y in local coordinates.
+The ray X = dx + Y/2 becomes X' = dx - Y/2. The supports still
+cross at Y = -2 dx and Y = 0. The reference exit is the earlier
+one for the intersection of the half spaces and the later one
+for their union. Translate the middle half of the shared NURBS
+edge while keeping the vertices, supports and trim lifts fixed.
+The perpendicular (1, 1/2) points out of both sheared supports.
+Moving the edge to opposite sides of the line reverses the
+measured state at the same closest parameter and distance.
+
+For both signs of dx and both shot directions, place the minimum
+before, on, between, on and beyond the two crossings. Withhold
+64 of 80 proposals at or outside the pair. Of the 16 strictly
+interior shots, eight predict the correct face and eight the
+wrong one. Every proposal agrees on reversal. In particular a
+reentrant turn and an outside offset can wrongly favor the first
+exit, the same pattern seen on microphone-40. These are paired
+counterexamples, not an estimate of the error rate on models.
+
+Require one regular event and one source box per retained root.
+On copies of the repeated crossings retry interval Krawczyk
+strictly inside each original uniqueness box. Reserve roundoff
+when mapping its UV endpoints back to span coordinates. Check
+the determinant and direction and intersect the ray bounds with
+the originals. The fixtures check both enclosures against the
+analytic crossings and reject a mismatched or clipped parent.
+
+The same microphone replays at depths 2 and 3 preserved all 98
+directed intervals and all previous fields at each depth. Of 70
+shots on edge 879, 60 put the closest interval strictly outside
+the new root bounds by 0.00105266 to 0.107507 mm. Six still have
+a competing root and two have incomplete evidence. Only line 40
+puts the closest interval strictly between both support roots.
+
+    Forward microphone-40        Source width mm    Tight range mm
+    Face 160                     0.46446818         24.1845951849 .. 24.1845951982
+    Closest approach                                24.1856434832 .. 24.1856436811
+    Face 172                     0.52143756         24.1869458741 .. 24.1869458812
+
+The lower clearance exceeds 0.00104828 mm in both directions.
+Check that the reversed enclosures overlap on the common chord
+axis. The order_proposal is 160, which agrees with the fallback.
+The refined_pair_status remains ambiguous and sector_face stays
+unset. Neither agreement establishes the intended material.
+
 2026-12-28 CURVED SECTORS AND LINE OFFSETS
 
 Run the same two --edge-study replays described below. No hit

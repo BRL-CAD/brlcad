@@ -130,6 +130,11 @@ extern "C" RT_EXPORT const char *_rt_brep_sector_test(const struct soltab *stp,
     size_t limit, brep_sector_study *result);
 
 
+extern "C" RT_EXPORT bool _rt_brep_edge_root_bounds_test(const struct soltab *stp,
+    const fastf_t origin[3], const fastf_t direction[3],
+    const struct rt_brep_trace_surface_box *parent, struct rt_brep_trace_local_root *root);
+
+
 struct brep_edge_record {
     ON_BoundingBox bbox;
     double bbox_coordinate_scale = 0.0;

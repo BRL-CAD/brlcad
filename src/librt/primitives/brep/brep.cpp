@@ -28039,7 +28039,8 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
     const ON_Ray &ray, const struct rt_brep_trace_local_root &root,
     bool exact_certificate, bool largest_certificate, double &t_minimum,
     double &t_maximum, int &determinant_sign,
-    const brep_surface_coefficients *precomputed_coefficients = NULL)
+    const brep_surface_coefficients *precomputed_coefficients = NULL,
+    const rt_brep_trace_surface_box *parent = nullptr)
 {
     t_minimum = DBL_MAX;
     t_maximum = -DBL_MAX;
@@ -28066,6 +28067,19 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
 	    return false;
 	clearance = std::min(clearance, std::min(normalized[parameter],
 	    1.0 - normalized[parameter]));
+	if (parent) {
+	    // Nest the entire retry box in the original uniqueness proof.
+	    // Reserve roundoff for both mappings of the stored UV endpoints.
+	    const auto &domain = span.surface_domain[parameter];
+	    const double scale = std::max(1.0, std::max(fabs(domain.Min()), fabs(domain.Max())));
+	    const double pad = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
+	    const double low = domain.NormalizedParameterAt(parent->uv_min[parameter] + pad);
+	    const double high = domain.NormalizedParameterAt(parent->uv_max[parameter] - pad);
+	    if (!(low < normalized[parameter] && normalized[parameter] < high))
+		return false;
+	    clearance = std::min(clearance, std::min(normalized[parameter] - low,
+		high - normalized[parameter]));
+	}
     }
     const double maximum_radius = std::nextafter(
 	std::min(0.125, 0.5 * clearance), 0.0);
@@ -28113,6 +28127,31 @@ brep_trace_tight_local_event_mode(const struct brep_specific *bs,
     return brep_trace_tight_local_interval_enclosure_from_coefficients(bs,
 	    coefficients, root, normalized, initial_radius, local.radius,
 	    t_minimum, t_maximum, determinant_sign);
+}
+
+
+// Only narrow a diagnostic copy. The trace retains the original proof.
+extern "C" bool
+_rt_brep_edge_root_bounds_test(const struct soltab *stp, const fastf_t origin[3],
+    const fastf_t direction[3], const rt_brep_trace_surface_box *parent,
+    rt_brep_trace_local_root *root)
+{
+    if (!stp || !origin || !direction || VINVALID(origin) || VINVALID(direction) ||
+	    !parent || !root || parent->disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR ||
+	    parent->face_index != root->face_index || parent->span_index != root->span_index ||
+	    !parent->determinant_sign || !(parent->t_min <= root->dist && root->dist <= parent->t_max) ||
+	    !(root->t_min <= root->dist && root->dist <= root->t_max))
+	return false;
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
+    double low, high;
+    int sign;
+    if (!brep_trace_tight_local_event_mode(bs, ray, *root, false, false, low, high,
+	    sign, nullptr, parent) || sign != parent->determinant_sign)
+	return false;
+    root->t_min = std::max(root->t_min, low);
+    root->t_max = std::min(root->t_max, high);
+    return true;
 }
 
 

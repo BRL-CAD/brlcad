@@ -241,14 +241,17 @@ EDGE_FIELDS = (
     "local_paired_spans", "sector_status", "sector_cells", "closest_cells",
     "sector_pairs", "sector_turn", "offset_state", "sector_crossing",
     "offset_lower_mm", "offset_upper_mm", "closest_t_min", "closest_t_max",
-    "sector_pair_status", "sector_face", "pair_margin_lower_mm", "pair_margin_upper_mm")
+    "sector_pair_status", "sector_face", "pair_margin_lower_mm", "pair_margin_upper_mm",
+    "refined_pair_status", "order_proposal", "order_clearance_mm",
+    "source_first_width_mm", "source_last_width_mm", "tight_first_min", "tight_first_max",
+    "tight_last_min", "tight_last_max")
 
 
 def sector_reversal(forward, reverse, starts):
     """Require the same geometric decision in the two ray coordinates."""
     if forward["sector_status"] != "classified" and reverse["sector_status"] != "classified":
         return "unavailable"
-    for key in ("edge", "sector_status", "sector_turn", "offset_state", "sector_face"):
+    for key in ("edge", "sector_status", "sector_turn", "offset_state", "sector_face", "order_proposal"):
         if forward[key] != reverse[key]:
             return "disagree"
     if int(forward["sector_crossing"]) != -int(reverse["sector_crossing"]):
@@ -256,12 +259,21 @@ def sector_reversal(forward, reverse, starts):
     if (float(forward["offset_upper_mm"]) < float(reverse["offset_lower_mm"]) or
             float(reverse["offset_upper_mm"]) < float(forward["offset_lower_mm"])):
         return "disagree"
-    # Put both closest-point intervals in the original chord coordinate.
-    lower = max(starts[0] + float(forward["closest_t_min"]),
-                starts[1] - float(reverse["closest_t_max"]))
-    upper = min(starts[0] + float(forward["closest_t_max"]),
-                starts[1] - float(reverse["closest_t_min"]))
-    return "agree" if math.nextafter(lower, -math.inf) <= math.nextafter(upper, math.inf) else "disagree"
+
+    def overlaps(first, second):
+        # Express both intervals in the original chord coordinate.
+        lower = max(starts[0] + float(forward[first + "_min"]),
+                    starts[1] - float(reverse[second + "_max"]))
+        upper = min(starts[0] + float(forward[first + "_max"]),
+                    starts[1] - float(reverse[second + "_min"]))
+        return math.nextafter(lower, -math.inf) <= math.nextafter(upper, math.inf)
+
+    if not overlaps("closest_t", "closest_t"):
+        return "disagree"
+    if int(forward["order_proposal"]) >= 0:
+        if not (overlaps("tight_first", "tight_last") and overlaps("tight_last", "tight_first")):
+            return "disagree"
+    return "agree"
 
 
 def edge_shots(args, region, data, starts):
@@ -288,6 +300,8 @@ def replay(args, region, rows, details=None):
                 if reversal == "disagree":
                     observation["sector_face"] = "-1"
                     observation["sector_pair_status"] = "reversal"
+                    observation["order_proposal"] = "-1"
+                    observation["refined_pair_status"] = "reversal"
     elif args.experiment:
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
         actuals = [trial[args.primary] for trial in trials]

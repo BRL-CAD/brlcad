@@ -9,6 +9,29 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 MATERIAL BETWEEN SUPPORT ROOTS
+
+The displaced corner fixtures disprove the closest-offset owner
+rule, including the ordered, reversal-consistent case observed
+on microphone-40. Keep order_proposal diagnostic. Tighter root
+bounds settled the line ordering there. Further tightening of
+the closest approach cannot recover physical ownership.
+
+Next test a material classification anchored to both incident
+supports and their lifted trims over the interval between the
+roots. Start on the sheared box and L. The reference exit must
+remain invariant when only the 3D edge moves. Bound each signed
+support side and verify that the local intersection or union of
+half spaces continues to the unambiguous trimmed portions of
+both faces. Reject a competing boundary, a fold, a missing
+continuation or conflicting evidence. If different admissible
+closures still imply different exits, retain ambiguity.
+
+Compare those bounds on microphone-40 and the 30 edge 879 lines
+with certified exterior closest points. Keep the other four
+lines blocked on event completeness or competing roots. Retain
+the short tank chords and reversal tests as independent controls.
+
 2026-12-28 ORDERING DISPLACED CROSSINGS
 
 Keep the closest-offset result diagnostic. On edge 879 a definite

@@ -19928,6 +19928,8 @@ struct edge_ownership_study {
     const rt_brep_trace_local_root *owner = nullptr;
     const rt_brep_trace_local_root *first = nullptr;
     const rt_brep_trace_local_root *last = nullptr;
+    const rt_brep_trace_surface_box *first_box = nullptr;
+    const rt_brep_trace_surface_box *last_box = nullptr;
     const char *pair_failure = nullptr;
 };
 
@@ -19935,8 +19937,10 @@ struct edge_ownership_study {
 static const char *
 check_edge_pair(const rt_brep_shot_trace &trace,
     const std::vector<const rt_brep_trace_local_root *> &roots,
-    const rt_brep_trace_local_root &first, const rt_brep_trace_local_root &last, double tol)
+    edge_ownership_study &pair, double tol)
 {
+    const auto &first = *pair.first;
+    const auto &last = *pair.last;
     if (trace.surface_workspace_exhausted || trace.surface_box_overflow ||
 	    trace.local_root_overflow || trace.local_trim_failures ||
 	    trace.physical_event_overflow || trace.unsupported_surface_faces ||
@@ -19947,16 +19951,32 @@ check_edge_pair(const rt_brep_shot_trace &trace,
     for (const auto *root : roots) {
 	// A matching count can still hide a missing root and a duplicate.
 	const size_t index = static_cast<size_t>(root - trace.local_roots);
-	const auto *events = trace.physical_events;
-	if (std::count_if(events, events + trace.stored_physical_events,
-		[index](const rt_brep_trace_physical_event &event) {
-		    return event.source_kind == RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT &&
-			event.source_root == index && event.source_box_count == 1 &&
-			event.certificate == RT_BREP_TRACE_EVENT_REGULAR_INTERIOR;
-		}) != 1)
+	const rt_brep_trace_surface_box *box = nullptr;
+	for (size_t j = 0; j < trace.stored_physical_events; ++j) {
+	    const auto &event = trace.physical_events[j];
+	    if (event.source_kind != RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT ||
+		    event.source_root != index)
+		continue;
+	    if (box || event.source_box_count != 1 ||
+		    event.certificate != RT_BREP_TRACE_EVENT_REGULAR_INTERIOR ||
+		    event.source_box >= trace.stored_surface_boxes ||
+		    event.face_index != root->face_index || event.span_index != root->span_index ||
+		    event.direction != root->direction)
+		return "incomplete";
+	    box = &trace.surface_boxes[event.source_box];
+	    if (box->determinant_sign != event.determinant_sign)
+		return "incomplete";
+	}
+	if (!box)
 	    return "incomplete";
-	if (root == &first || root == &last)
+	if (root == &first) {
+	    pair.first_box = box;
 	    continue;
+	}
+	if (root == &last) {
+	    pair.last_box = box;
+	    continue;
+	}
 	if (root->face_index == first.face_index || root->face_index == last.face_index ||
 		!(root->t_max < first.dist - tol || root->t_min > last.dist + tol))
 	    return "competing-root";
@@ -20013,7 +20033,7 @@ study_edge_ownership(const brep_specific &bs, const rt_brep_shot_trace &trace,
 	return "nonadjacent";
     study.first = &first;
     study.last = &last;
-    study.pair_failure = check_edge_pair(trace, roots, first, last, tol);
+    study.pair_failure = check_edge_pair(trace, roots, study, tol);
     const auto &edge = *study.edge;
     if (!edge.supported || !edge.correspondence_supported ||
 	    !edge.discrepancy_authorized || !edge.frame_interval_supported)
@@ -20072,6 +20092,44 @@ sector_owner(const edge_ownership_study &pair, const brep_sector_study &sector,
 	return "root-bounds";
     face_index = (sector.state == sector.crossing ? pair.last : pair.first)->face_index;
     return "candidate";
+}
+
+
+struct edge_root_order {
+    rt_brep_trace_local_root first = {};
+    rt_brep_trace_local_root last = {};
+    double clearance = 0.0;
+    int proposal = -1;
+};
+
+
+// A strict order can test the sector hypothesis, but cannot establish
+// which material boundary the two displaced trims were meant to model.
+static const char *
+study_root_order(const soltab *stp, const sampled_ray &ray, const edge_ownership_study &pair,
+    const brep_sector_study &sector, const rt_brep_edge_filter_result &filter,
+    double tol, edge_root_order &result)
+{
+    result = {};
+    if (!pair.first || !pair.last || !sector.crossing)
+	return "unavailable";
+    if (pair.pair_failure)
+	return pair.pair_failure;
+    auto first = *pair.first;
+    auto last = *pair.last;
+    if (!_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, pair.first_box, &first))
+	return "first-unproved";
+    if (!_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, pair.last_box, &last))
+	return "last-unproved";
+    result.first = first;
+    result.last = last;
+    result.clearance = brep_interval_step(std::min(sector.ray_min - first.t_max,
+	last.t_min - sector.ray_max), false);
+    auto tight = pair;
+    tight.first = &first;
+    tight.last = &last;
+    const char *status = sector_owner(tight, sector, filter, tol, result.proposal);
+    return result.proposal < 0 ? status : "ambiguous";
 }
 
 
@@ -20175,6 +20233,17 @@ check_source_projection()
 
 
 static bool
+install_test_edge(ON_Brep &box, int index, std::unique_ptr<ON_NurbsCurve> curve)
+{
+    const int ci = box.AddEdgeCurve(curve.get());
+    if (ci < 0)
+	return false;
+    curve.release();
+    return box.SetEdgeCurve(box.m_E[index], ci);
+}
+
+
+static bool
 set_test_nurbs_edge(ON_Brep &box, int index, bool split)
 {
     auto &edge = box.m_E[index];
@@ -20184,11 +20253,26 @@ set_test_nurbs_edge(ON_Brep &box, int index, bool split)
     if (split && (!curve->IncreaseDegree(3) ||
 	    !curve->InsertKnot(curve->Domain().ParameterAt(1.0 / 3.0), 1)))
 	return false;
-    const int ci = box.AddEdgeCurve(curve.get());
-    if (ci < 0)
+    return install_test_edge(box, index, std::move(curve));
+}
+
+
+// Translate the middle half rigidly, preserving both vertices. The
+// outer quarters stay too far in Z to attain the minimum on our line.
+static bool
+displace_corner_edge(ON_Brep &brep, int index, const ON_3dVector &shift)
+{
+    const auto &edge = brep.m_E[index];
+    auto curve = std::make_unique<ON_NurbsCurve>();
+    if (edge.GetNurbForm(*curve) != 1 || curve->CVCount() != 2)
 	return false;
-    curve.release();
-    return box.SetEdgeCurve(edge, ci);
+    int cv = 1;
+    for (double fraction : {0.25, 0.75}) {
+	const double t = edge.Domain().ParameterAt(fraction);
+	if (!curve->InsertKnot(t, 1) || !curve->SetCV(cv++, edge.PointAt(t) + shift))
+	    return false;
+    }
+    return install_test_edge(brep, index, std::move(curve));
 }
 
 
@@ -20360,6 +20444,28 @@ check_sector_controls(const soltab *stp, const brep_frame_study &frames,
 }
 
 
+static sampled_ray
+corner_ray(const ON_3dPoint &corner, double dx, double slope, double start, int sign)
+{
+    const double scale = sqrt(1.0 + slope * slope);
+    const point_t center = {corner.x + dx, corner.y, corner.z};
+    sampled_ray ray;
+    VSET(ray.direction, sign * slope / scale, sign / scale, 0.0);
+    VJOIN1(ray.origin, center, -start, ray.direction);
+    return ray;
+}
+
+
+static bool
+encloses_crossings(const edge_root_order &order, double start, double other)
+{
+    const double first = std::min(start, other);
+    const double last = std::max(start, other);
+    return order.first.t_min <= first && first <= order.first.t_max &&
+	order.last.t_min <= last && last <= order.last.t_max;
+}
+
+
 static bool
 check_corner_sector(const soltab *stp, const brep_frame_study &frames, const sampled_ray &ray,
     const rt_brep_edge_filter_result &filter, const edge_ownership_study &study,
@@ -20385,27 +20491,128 @@ check_corner_sector(const soltab *stp, const brep_frame_study &frames, const sam
 	    sector.ray_max < closest)
 	return false;
 
-    // Source boxes can overlap on a plane. The exact crossings supply
-    // independent bounds only for this analytic fixture.
-    if (BU_STR_EQUAL(pair, "root-bounds")) {
-	if (candidate >= 0)
-	    return false;
-	auto first = *study.first;
-	auto last = *study.last;
-	const double other = start - sign * dx * scale / slope;
-	first.t_max = std::min(start, other) + tol;
-	last.t_min = std::max(start, other) - tol;
-	auto known = study;
-	known.first = &first;
-	known.last = &last;
-	sector_owner(known, sector, filter, tol, candidate);
-    }
-    if (candidate != study.owner->face_index)
+    edge_root_order order;
+    const char *refined = study_root_order(stp, ray, study, sector, filter, tol, order);
+    const double other = start - sign * dx * scale / slope;
+    if (candidate != (BU_STR_EQUAL(pair, "root-bounds") ? -1 : study.owner->face_index) ||
+	    !BU_STR_EQUAL(refined, "ambiguous") || order.proposal != study.owner->face_index ||
+	    !encloses_crossings(order, start, other))
+	return false;
+    auto box = *study.first_box;
+    auto root = *study.first;
+    box.uv_min[0] = root.uv[0];
+    if (_rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, &box, &root) ||
+	    _rt_brep_edge_root_bounds_test(stp, ray.origin, ray.direction, study.last_box, &root))
 	return false;
     auto competing = filter;
     competing.measured_near++;
     sector_owner(study, sector, competing, tol, candidate);
     return candidate < 0;
+}
+
+
+struct displaced_results {
+    size_t outside = 0;
+    size_t correct = 0;
+    size_t incorrect = 0;
+};
+
+
+// Shear X by -2*slope*Y about the corner. In the original coordinates
+// the ray still has X=dx+slope*Y, so the analytic exit is unchanged.
+// In world coordinates the ray slope is negative. Its perpendicular
+// (1,slope) now points out of BOTH supports. Moving the shared edge
+// across the ray reverses the offset state without moving either root.
+static int
+check_displaced_corner(struct rt_i *rtip, struct resource *resource,
+    rt_brep_shot_trace &trace, const ON_3dPoint &corner, bool concave,
+    double reach, double dx, double slope, double start, displaced_results &results)
+{
+    const double tol = rtip->rti_tol.dist;
+    const double scale = sqrt(1.0 + slope * slope);
+    const double other = -dx * scale / slope;
+    const double low = std::min(0.0, other);
+    const double high = std::max(0.0, other);
+    const double exit_t = concave ? high : low;
+    const double distance = fabs(dx) / scale;
+    const ON_3dVector along(-slope / scale, 1.0 / scale, 0.0);
+    const ON_3dVector across(1.0 / scale, slope / scale, 0.0);
+    ON_Xform shear(ON_Xform::IdentityTransformation);
+    shear[0][1] = -2.0 * slope;
+    shear[0][3] = -shear[0][1] * corner.y;
+    int failures = 0;
+    for (double fraction : {-0.5, 0.0, 0.5, 1.0, 1.5}) {
+	const double closest = low + fraction * (high - low);
+	const bool between = fraction > 0.0 && fraction < 1.0;
+	for (int state : {-1, 1}) {
+	    const auto shift = (closest - dx * slope / scale) * along +
+		(dx / scale + state * distance) * across;
+	    std::unique_ptr<ON_Brep> brep(concave ? concave_extrusion() : brep_test_unit_box());
+	    const int edge = brep ? set_corner_reach(*brep, corner, reach) : -1;
+	    auto *stp = edge >= 0 && brep->Transform(shear) && displace_corner_edge(*brep, edge, shift) ?
+		prep_brep_test_solid(rtip, brep.release()) : nullptr;
+	    if (!stp) {
+		std::printf("FAIL: displaced corner construction concave=%d dx=%g shift=%g,%g\n",
+		    concave, dx, shift.x, shift.y);
+		return 1;
+	    }
+	    const auto &bs = *static_cast<const brep_specific *>(stp->st_specific);
+	    rt_brep_edge_projection_result projection = {};
+	    brep_frame_study frames;
+	    const bool projected = _rt_brep_edge_projection_test(stp, edge, &projection,
+		SIZE_MAX, SIZE_MAX, &frames, SIZE_MAX);
+	    int forward = -1;
+	    for (int sign : {1, -1}) {
+		const auto ray = corner_ray(corner, dx, -slope, start, sign);
+		const int hits = shoot_brep_trace(stp, rtip, resource, ray, trace);
+		edge_ownership_study study;
+		const char *ownership = study_edge_ownership(bs, trace, tol, study);
+		rt_brep_edge_filter_result filter = {};
+		const bool filtered = _rt_brep_edge_filter_test(stp, ray.origin, ray.direction,
+		    &filter, &frames);
+		brep_sector_study sector;
+		const char *status = _rt_brep_sector_test(stp, ray.origin, ray.direction,
+		    &frames, SIZE_MAX, &sector);
+		edge_root_order order;
+		const char *refined = study_root_order(stp, ray, study, sector, filter, tol, order);
+		const double t = start + sign * closest;
+		bool valid = hits >= 0 && projected && filtered && study.edge &&
+		    study.edge->edge_index == edge && !study.owner && sector.crossing == sign &&
+		    sector.turn == (concave ? -1 : 1) && sector.state == state &&
+		    sector.ray_min <= t && t <= sector.ray_max &&
+		    sector.distance_lower <= distance && distance <= sector.distance_upper &&
+		    encloses_crossings(order, start, start + sign * other);
+		if (between) {
+		    // Compare against the intersection/union of half spaces.
+		    // Both a wrong and a right proposal must survive reversal.
+		    const auto &selected = order.proposal == order.first.face_index ?
+			order.first : order.last;
+		    const bool correct = NEAR_EQUAL(selected.dist, start + sign * exit_t, tol);
+		    const bool expected_correct = concave ? state > 0 : state < 0;
+		    valid = valid && BU_STR_EQUAL(refined, "ambiguous") && order.clearance > tol &&
+			order.proposal == selected.face_index && correct == expected_correct &&
+			(sign > 0 || forward == order.proposal);
+		    forward = order.proposal;
+		    if (correct)
+			++results.correct;
+		    else
+			++results.incorrect;
+		} else {
+		    valid = valid && order.proposal < 0 && BU_STR_EQUAL(refined, "outside-pair");
+		    ++results.outside;
+		}
+		if (!valid) {
+		    std::printf("FAIL: displaced concave=%d dx=%g fraction=%g state=%d sign=%d "
+			"ownership=%s sector=%s/%d order=%s face=%d hits=%d\n",
+			concave, dx, fraction, state, sign, ownership, status, sector.state,
+			refined, order.proposal, hits);
+		    ++failures;
+		}
+	    }
+	    free_solid(stp);
+	}
+    }
+    return failures;
 }
 
 
@@ -20425,8 +20632,12 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
     for (int multiplicity : {1, 2})
 	failures += check_frame_knot_coverage(rtip, multiplicity);
     size_t fallback_differences = 0;
+    displaced_results displaced;
     for (bool concave : {false, true}) {
 	const ON_3dPoint corner = concave ? ON_3dPoint(-1, -1, 2) : ON_3dPoint(1, 1, 0);
+	for (double dx : {-offset, offset})
+	    failures += check_displaced_corner(rtip, resource, *trace, corner, concave,
+		reach, dx, slope, start, displaced);
 	for (double bow : {-reach, 0.0, reach}) {
 	    std::unique_ptr<ON_Brep> brep(concave ? concave_extrusion() : brep_test_unit_box());
 	    const int edge = brep ? set_corner_reach(*brep, corner, bow) : -1;
@@ -20456,12 +20667,9 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 	    // y=-offset/slope and y=0. Reversing the shot swaps endpoints.
 	    const auto check = [&](double dx, double x_slope, const shot_intervals &expected) {
 		const double scale = sqrt(1.0 + x_slope * x_slope);
-		const point_t center = {corner.x + dx, corner.y, corner.z};
 		const bool crossing = x_slope > 0.0 && !ZERO(dx);
 		for (int sign : {1, -1}) {
-		    sampled_ray ray;
-		    VSET(ray.direction, sign * x_slope / scale, sign / scale, 0.0);
-		    VJOIN1(ray.origin, center, -start, ray.direction);
+		    const auto ray = corner_ray(corner, dx, x_slope, start, sign);
 		    shot_intervals actual;
 		    const int hits = shoot_brep_trace(stp, rtip, resource, ray,
 			*trace, nullptr, &actual);
@@ -20544,6 +20752,8 @@ check_shared_edge_ownership(struct rt_i *rtip, struct resource *resource)
 	    free_solid(stp);
 	}
     }
+    std::printf("Displaced edge proposals: correct=%zu incorrect=%zu at-or-outside=%zu\n",
+	displaced.correct, displaced.incorrect, displaced.outside);
     std::printf("Shared edge ownership: reentrant fallback endpoint differences=%zu\n",
 	fallback_differences);
     return failures;
@@ -24970,6 +25180,9 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
     int candidate;
     const char *pair_status = sector_owner(study, sector, filter, model.rtip->rti_tol.dist,
 	candidate);
+    edge_root_order order;
+    const char *refined = study_root_order(solid, ray, study, sector, filter,
+	model.rtip->rti_tol.dist, order);
     // The signed distance to the nearer observed crossing is positive
     // between the two roots. These are point observations, not root
     // enclosures. The candidate gate separately checks the source boxes.
@@ -25021,7 +25234,12 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	<< ' ' << sector.frame_pairs << ' ' << sector.turn << ' ' << sector.state
 	<< ' ' << sector.crossing << ' ' << sector.distance_lower << ' ' << sector.distance_upper
 	<< ' ' << sector.ray_min << ' ' << sector.ray_max << ' ' << pair_status
-	<< ' ' << candidate << ' ' << margin_lower << ' ' << margin_upper;
+	<< ' ' << candidate << ' ' << margin_lower << ' ' << margin_upper
+	<< ' ' << refined << ' ' << order.proposal << ' ' << order.clearance
+	<< ' ' << (study.first ? study.first->t_max - study.first->t_min : 0.0)
+	<< ' ' << (study.last ? study.last->t_max - study.last->t_min : 0.0)
+	<< ' ' << order.first.t_min << ' ' << order.first.t_max
+	<< ' ' << order.last.t_min << ' ' << order.last.t_max;
     report_shot_intervals(intervals);
     return std::cout.good();
 }
