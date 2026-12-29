@@ -150,6 +150,14 @@ class CaptureTest(unittest.TestCase):
                 old = self.counts_by_stage(before)
                 new = self.counts_by_stage(after)
                 steps = self.check_directional_profile(after, new)
+                self.assertEqual(steps.pop("shared-intervals"), 0)
+                reused, image, log = self.render_shots(
+                    component, size, "selective-intervals", "directional", budget)
+                self.assertEqual(cached, image)
+                self.assert_same_shots(actual, reused)
+                shared = self.check_directional_profile(log, self.counts_by_stage(log))
+                self.assertEqual(shared.pop("shared-intervals"), new["jacobian"])
+                self.assertEqual(steps, shared)
                 self.assertEqual(old["proof-hit"], 0)
                 self.assertEqual(old["refine"], new["refine"] + new["proof-hit"])
                 self.assertEqual(old["hull-bound"], new["hull-bound"] + new["proof-boxes"])
@@ -160,6 +168,7 @@ class CaptureTest(unittest.TestCase):
                              "requested", "published"):
                     self.assertEqual(old[name], new[name], name)
                 if budget is None:
+                    self.assertGreater(new["jacobian"], 0)
                     self.assertGreater(steps["eligible"], 0)
                     self.assertGreater(new["proof-boxes"], 0)
                     self.assertGreater(new["proof-budget"], 0)

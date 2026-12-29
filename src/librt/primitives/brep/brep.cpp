@@ -5471,7 +5471,7 @@ struct order_work {
 	first, second, hull, derivatives, rotated, determinant,
 	first_clear, second_clear, both_clear, eligible, tight,
 	first_failed, second_failed, masked_failure, derivative_failed,
-	rotated_clear, rotated_inconclusive, transverse, step_count
+	rotated_clear, rotated_inconclusive, transverse, shared_intervals, step_count
     };
     counter data[step_count];
 
@@ -8094,30 +8094,47 @@ brep_interval_linear_coefficient_hulls(
 }
 
 
+static brep_interval
+brep_coefficient_interval(double value, double error)
+{
+    return brep_interval_expanded(value - error, value + error);
+}
+
+
+static bool
+brep_expand_surface_coefficients(
+    const double values[2][BREP_DIRECT_BEZIER_MAX_CVS], size_t count,
+    const double coefficient_error[2],
+    brep_interval coefficients[2][BREP_DIRECT_BEZIER_MAX_CVS])
+{
+    if (!values || !coefficient_error || !coefficients || !count ||
+	    count > BREP_DIRECT_BEZIER_MAX_CVS ||
+	    !std::isfinite(coefficient_error[0]) ||
+	    !std::isfinite(coefficient_error[1]) ||
+	    coefficient_error[0] < 0.0 || coefficient_error[1] < 0.0)
+	return false;
+    for (int source = 0; source < 2; ++source) {
+	for (size_t i = 0; i < count; ++i) {
+	    if (!std::isfinite(values[source][i]))
+		return false;
+	    coefficients[source][i] = brep_coefficient_interval(values[source][i],
+		coefficient_error[source]);
+	}
+    }
+    return true;
+}
+
+
 static bool
 brep_linear_coefficient_hulls(
     const double values[2][BREP_DIRECT_BEZIER_MAX_CVS], size_t count,
     const double coefficient_error[2], const double transform[2][2],
     brep_interval hull[2])
 {
-    if (!values || !coefficient_error || !transform || !hull || !count ||
-	    count > BREP_DIRECT_BEZIER_MAX_CVS ||
-	    !std::isfinite(coefficient_error[0]) ||
-	    !std::isfinite(coefficient_error[1]) ||
-	    coefficient_error[0] < 0.0 || coefficient_error[1] < 0.0)
-	return false;
     brep_interval coefficients[2][BREP_DIRECT_BEZIER_MAX_CVS];
-    for (int source = 0; source < 2; ++source) {
-	for (size_t i = 0; i < count; ++i) {
-	    if (!std::isfinite(values[source][i]))
-		return false;
-	    coefficients[source][i] = brep_interval_expanded(
-		values[source][i] - coefficient_error[source],
-		values[source][i] + coefficient_error[source]);
-	}
-    }
-    return brep_interval_linear_coefficient_hulls(coefficients, count,
-	transform, hull);
+    return brep_expand_surface_coefficients(values, count, coefficient_error,
+	coefficients) && brep_interval_linear_coefficient_hulls(coefficients,
+	count, transform, hull);
 }
 
 
@@ -13025,14 +13042,11 @@ brep_scalar_surface_interval_evaluate(const double *input, int u_order,
 }
 
 
+template <typename Coefficient>
 static bool
-brep_surface_derivative_interval(const double *values, int u_order,
-	int v_order, int direction, double coefficient_error,
-	brep_interval &result)
+brep_surface_derivative_interval(int u_order, int v_order, int direction,
+    Coefficient coefficient, brep_interval &result)
 {
-    if (!values || (direction != 0 && direction != 1) ||
-	    u_order < 2 || v_order < 2)
-	return false;
     double minimum = DBL_MAX;
     double maximum = -DBL_MAX;
     const int stride = direction == 0 ? v_order : 1;
@@ -13041,11 +13055,9 @@ brep_surface_derivative_interval(const double *values, int u_order,
     const int columns = direction == 1 ? degree : v_order;
     for (int i = 0; i < rows; ++i) {
 	for (int j = 0; j < columns; ++j) {
-	    const double *pair = values + (size_t)i * v_order + j;
-	    const brep_interval next = brep_interval_expanded(
-		pair[stride] - coefficient_error, pair[stride] + coefficient_error);
-	    const brep_interval previous = brep_interval_expanded(
-		pair[0] - coefficient_error, pair[0] + coefficient_error);
+	    const size_t index = (size_t)i * v_order + j;
+	    const brep_interval next = coefficient(index + stride);
+	    const brep_interval previous = coefficient(index);
 	    const brep_interval negative = brep_interval_scale(-1.0, previous);
 	    minimum = std::min(minimum, next.minimum + negative.minimum);
 	    maximum = std::max(maximum, next.maximum + negative.maximum);
@@ -13060,19 +13072,38 @@ brep_surface_derivative_interval(const double *values, int u_order,
 }
 
 
+template <typename Coefficient>
+static bool
+brep_surface_jacobian_bounds(int u_order, int v_order,
+    brep_interval jacobian[2][2], Coefficient coefficient)
+{
+    for (int equation = 0; equation < 2; ++equation) {
+	const auto value = [&](size_t index) { return coefficient(equation, index); };
+	for (int direction = 0; direction < 2; ++direction)
+	    if (!brep_surface_derivative_interval(u_order, v_order, direction,
+		    value, jacobian[equation][direction]))
+		return false;
+    }
+    return true;
+}
+
+
 static bool
 brep_surface_jacobian_intervals(
     const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
     int u_order, int v_order, const double error[2],
-    brep_interval jacobian[2][2])
+    brep_interval jacobian[2][2],
+    const brep_interval expanded[2][BREP_DIRECT_BEZIER_MAX_CVS] = nullptr)
 {
-    for (int equation = 0; equation < 2; ++equation)
-	for (int direction = 0; direction < 2; ++direction)
-	    if (!brep_surface_derivative_interval(values[equation], u_order,
-		    v_order, direction, error[equation],
-		    jacobian[equation][direction]))
-		return false;
-    return true;
+    if (!values || !error || u_order < 2 || v_order < 2)
+	return false;
+    if (expanded)
+	return brep_surface_jacobian_bounds(u_order, v_order, jacobian,
+	    [&](int eq, size_t i) { return expanded[eq][i]; });
+    return brep_surface_jacobian_bounds(u_order, v_order, jacobian,
+	[&](int eq, size_t i) {
+	    return brep_coefficient_interval(values[eq][i], error[eq]);
+	});
 }
 
 
@@ -13095,42 +13126,6 @@ brep_surface_function_jacobian_intervals(
     }
     return brep_surface_jacobian_intervals(values, u_order, v_order,
 	coefficient_error, jacobian);
-}
-
-
-extern "C" int
-_rt_brep_interval_test(const fastf_t *first_coefficients,
-    const fastf_t *second_coefficients, int u_order, int v_order,
-    const fastf_t coefficient_error[2], const fastf_t root[2],
-    struct rt_brep_interval_test_result *result)
-{
-    if (!first_coefficients || !second_coefficients || !coefficient_error ||
-	    !root || !result || u_order < 2 || v_order < 2 ||
-	    u_order > BREP_DIRECT_BEZIER_MAX_ORDER ||
-	    v_order > BREP_DIRECT_BEZIER_MAX_ORDER)
-	return 0;
-    double values[2][BREP_DIRECT_BEZIER_MAX_CVS] = {};
-    const size_t count = (size_t)u_order * v_order;
-    for (size_t i = 0; i < count; ++i) {
-	values[0][i] = first_coefficients[i];
-	values[1][i] = second_coefficients[i];
-    }
-    brep_interval function[2];
-    brep_interval jacobian[2][2];
-    if (!brep_surface_function_jacobian_intervals(values, u_order, v_order,
-	    coefficient_error, root, function, jacobian))
-	return 0;
-    for (int equation = 0; equation < 2; ++equation) {
-	result->function_minimum[equation] = function[equation].minimum;
-	result->function_maximum[equation] = function[equation].maximum;
-	for (int direction = 0; direction < 2; ++direction) {
-	    result->jacobian_minimum[equation][direction] =
-		jacobian[equation][direction].minimum;
-	    result->jacobian_maximum[equation][direction] =
-		jacobian[equation][direction].maximum;
-	}
-    }
-    return 1;
 }
 
 
@@ -13755,7 +13750,8 @@ static brep_rotated_hull_status
 brep_rotated_surface_hull_status(
     const double values[2][BREP_DIRECT_BEZIER_MAX_CVS],
     const int order[2], const double coefficient_error[2],
-    const brep_interval jacobian[2][2])
+    const brep_interval jacobian[2][2],
+    const brep_interval expanded[2][BREP_DIRECT_BEZIER_MAX_CVS] = nullptr)
 {
     brep_prepared_profile::scope timer(brep_prepared_profile::hull);
     brep_conditioned_surface_frame frame;
@@ -13763,8 +13759,10 @@ brep_rotated_surface_hull_status(
 	return BREP_ROTATED_HULL_INCONCLUSIVE;
     brep_interval hull[2];
     const size_t count = (size_t)order[0] * order[1];
-    if (!brep_linear_coefficient_hulls(values, count, coefficient_error,
-	    frame.transform, hull))
+    const bool valid = expanded ?
+	brep_interval_linear_coefficient_hulls(expanded, count, frame.transform, hull) :
+	brep_linear_coefficient_hulls(values, count, coefficient_error, frame.transform, hull);
+    if (!valid)
 	return BREP_ROTATED_HULL_INCONCLUSIVE;
     for (int equation = 0; equation < 2; ++equation) {
 	if (hull[equation].minimum > 0.0 ||
@@ -13786,6 +13784,58 @@ brep_rotated_surface_hull_status(
 	return BREP_ROTATED_HULL_INCONCLUSIVE;
     return brep_rotated_surface_hull_status(values, order, coefficient_error,
 	jacobian);
+}
+
+
+extern "C" int
+_rt_brep_interval_test(const fastf_t *first_coefficients,
+    const fastf_t *second_coefficients, int u_order, int v_order,
+    const fastf_t coefficient_error[2], const fastf_t root[2],
+    struct rt_brep_interval_test_result *result)
+{
+    if (!first_coefficients || !second_coefficients || !coefficient_error ||
+	    !root || !result || u_order < 2 || v_order < 2 ||
+	    u_order > BREP_DIRECT_BEZIER_MAX_ORDER ||
+	    v_order > BREP_DIRECT_BEZIER_MAX_ORDER)
+	return 0;
+    double values[2][BREP_DIRECT_BEZIER_MAX_CVS] = {};
+    const size_t count = (size_t)u_order * v_order;
+    for (size_t i = 0; i < count; ++i) {
+	values[0][i] = first_coefficients[i];
+	values[1][i] = second_coefficients[i];
+    }
+    brep_interval function[2];
+    brep_interval jacobian[2][2];
+    if (!brep_surface_function_jacobian_intervals(values, u_order, v_order,
+	    coefficient_error, root, function, jacobian))
+	return 0;
+    // The exact-dyadic fixture exercises every supported order and
+    // multiple scales. Require identical bounds, even for retained boxes.
+    brep_interval expanded[2][BREP_DIRECT_BEZIER_MAX_CVS];
+    brep_interval shared[2][2];
+    const int order[2] = {u_order, v_order};
+    if (!brep_expand_surface_coefficients(values, count, coefficient_error, expanded) ||
+	    !brep_surface_jacobian_intervals(values, u_order, v_order,
+		coefficient_error, shared, expanded) ||
+	    brep_rotated_surface_hull_status(values, order, coefficient_error, jacobian) !=
+	    brep_rotated_surface_hull_status(values, order, coefficient_error, shared, expanded))
+	return 0;
+    for (int equation = 0; equation < 2; ++equation) {
+	result->function_minimum[equation] = function[equation].minimum;
+	result->function_maximum[equation] = function[equation].maximum;
+	for (int direction = 0; direction < 2; ++direction) {
+	    const auto &original = jacobian[equation][direction];
+	    const auto &reused = shared[equation][direction];
+	    if (!brep_exact_equal(original.minimum, reused.minimum) ||
+		    !brep_exact_equal(original.maximum, reused.maximum))
+		return 0;
+	    result->jacobian_minimum[equation][direction] =
+		jacobian[equation][direction].minimum;
+	    result->jacobian_maximum[equation][direction] =
+		jacobian[equation][direction].maximum;
+	}
+    }
+    return 1;
 }
 
 
@@ -36815,6 +36865,10 @@ brep_compute_directional_span_transverse(
     double restricted_error[2] = {0.0, 0.0};
     const size_t coefficient_count = (size_t)coefficients.order[0] *
 	coefficients.order[1];
+    static const bool reuse_intervals = []() {
+	const char *setting = getenv("LIBRT_BREP_DIRECTIONAL_INTERVAL_REUSE");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
     using work = sp::order_work;
     work *row = detail && sp::selected_mode() == sp::mode::directional ?
 	&detail->orders[{coefficients.order[0], coefficients.order[1]}] : nullptr;
@@ -36935,16 +36989,25 @@ brep_compute_directional_span_transverse(
 	{
 	    sp::cell_timer jacobian_timer(detail, sp::jacobian);
 	    brep_interval jacobian[2][2];
+	    // Only the active prefix belongs to this box. If expansion rejects
+	    // an input, preserve the original independent validity decisions.
+	    brep_interval storage[2][BREP_DIRECT_BEZIER_MAX_CVS];
+	    const brep_interval (*expanded)[BREP_DIRECT_BEZIER_MAX_CVS] = nullptr;
 	    const bool valid = sp::measure_order(row, work::derivatives, [&]() {
+		if (reuse_intervals && brep_expand_surface_coefficients(values,
+			coefficient_count, error, storage))
+		    expanded = storage;
 		return brep_surface_jacobian_intervals(values, coefficients.order[0],
-		    coefficients.order[1], error, jacobian);
+		    coefficients.order[1], error, jacobian, expanded);
 	    });
+	    if (row && expanded)
+		row->record(work::shared_intervals);
 	    if (row && !valid)
 		row->record(work::derivative_failed);
 	    if (valid) {
 		const auto status = sp::measure_order(row, work::rotated, [&]() {
 		    return brep_rotated_surface_hull_status(values,
-			coefficients.order, error, jacobian);
+			coefficients.order, error, jacobian, expanded);
 		});
 		if (row && status == BREP_ROTATED_HULL_INCONCLUSIVE)
 		    row->record(work::rotated_inconclusive);
@@ -49164,7 +49227,7 @@ report_orders()
 	"first", "second", "hull", "derivatives", "rotated", "determinant",
 	"first-clear", "second-clear", "both-clear", "eligible", "tight",
 	"first-failed", "second-failed", "masked-failure", "derivative-failed",
-	"rotated-clear", "rotated-inconclusive", "transverse"
+	"rotated-clear", "rotated-inconclusive", "transverse", "shared-intervals"
     };
     static_assert(sizeof(names) / sizeof(names[0]) == order_work::step_count,
 	"missing directional profile step");

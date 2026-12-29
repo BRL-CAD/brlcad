@@ -11,6 +11,93 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 BOX-LOCAL DIRECTIONAL INTERVAL REUSE
+
+Committed the proof cache and directional profiling as 5fdeaa90d6.
+Set LIBRT_BREP_DIRECTIONAL_INTERVAL_REUSE=1 to opt in. The switch
+is independent of proof caching. The selective-intervals policy in
+bench/brep_capture.py adds only this switch to selective-proof.
+Production defaults, box budgets and publication rules are unchanged.
+
+Once a box survives both scalar hull tests, expand the two coefficient
+grids once using that box's values and errors. Only the active prefix
+of each grid is written. Storage is local to the Jacobian step, up to
+two 16 by 16 grids of double intervals. No heap allocation, shared
+state or reuse across boxes. Both paths use the same difference and
+rounding operations, including outward rounding of the negative
+operand, degree scaling and final expansion. The rotated test uses
+the existing interval linear hull routine directly. If expansion
+rejects an input, use the original independent derivative and hull
+checks. A failed expansion cannot authorize a rejection.
+
+LIBRT_BREP_PROFILE=directional now reports shared-intervals per U/V
+order. This counts boxes supplied with the expanded grids. The
+expansion cost is inside derivatives. Compare the entire Jacobian
+stage across modes since expansion previously occurred in both
+derivatives and rotation.
+
+Windows Release with four workers, depth 2, zero pack budget, shared
+instances, disk cache off and the same 35/25 individual part renders
+as the proof-cache study. Four rounds with the order of off and on
+alternating by part and round. Each timed run starts a fresh process
+with profiling and capture disabled. Off is selective-proof, on is
+selective-intervals. Sum times within a round before taking paired
+ratios. The seven-part results combine corresponding rounds in two
+batches, the three focused parts followed by the four others.
+
+Separate 512 square profiles, four paired rounds, accumulated worker
+milliseconds. Each column reports its own median. Ratios below one
+favor reuse. The Jacobian stage includes derivative bounds, rotation,
+determinant checks and profile overhead.
+
+    part       boxes    off ms    on ms    on/off   relative to restriction
+    cage      232997     205.2    166.6     0.802           0.889
+    wheel      79847     117.6    102.8     0.870           0.842
+    TSD02973  179614     129.3    125.6     0.930           0.873
+
+All twelve Jacobian pairs improved. The wheel's 9x2 spans had a
+median ratio of 0.857 for derivatives, rotation and determinant
+combined. The unchanged restriction stage also moved appreciably
+between runs. The final column compares Jacobian time divided by
+restriction time within each render, then takes paired ratios to
+check sensitivity to this variation. Both comparisons favor reuse.
+Every Jacobian box used shared intervals when enabled. Counts by
+order for exclusions, failures and transverse proofs agreed.
+
+    Paired SHOT on/off ratios    256 square      512 square
+    part                         CPU   wall      CPU   wall
+    cage                       1.000  1.027    0.873  0.882
+    wheel                      0.859  0.978    1.071  1.043
+    TSD02973                   1.001  1.001    0.941  0.945
+    TSD01695                   0.987  0.984    1.002  1.002
+    nut                        0.926  0.949    0.957  0.954
+    TSD03032                   0.938  0.947    0.976  0.988
+    microphone                 0.937  0.941    0.951  0.962
+    first three                0.959  1.010    0.928  0.929
+    all seven                  0.955  1.008    0.969  0.969
+
+All seven paired SHOT wall ratios were 0.938, 1.136, 0.921, 1.078
+at 256 and 1.027, 0.947, 0.940, 0.991 at 512. Including GETTREE and
+PREP gave medians of 1.008 and 0.969 respectively. Process wall
+ratios were 1.022 and 0.978. Variability in individual parts is
+large compared with the expected savings. The cage at 512 ranged
+from 0.652 to 1.092. The wheel used less Jacobian time in each
+profiled pair and more SHOT wall time in three of four timed pairs.
+The practical render benefit remains uncertain. Fast mode was not
+remeasured in this comparison.
+
+All 112 timed images agreed byte for byte with the earlier proof
+cache controls. A separate build raising only the capture limit to
+65536 matched all 188800 prior selective-proof shots at 256. This
+includes the instance, ray, routing decisions, publication, fallback,
+event stops and exact endpoints, including all 350 chords at or below
+0.032 model units. The existing interval audit now checks exact
+Jacobian endpoints and rotated classifications across 1125 cases
+with orders 2 through 16 in each direction. Capture tests compare
+the two policies on the sphere at the default, 1 and 257 box limits.
+These checks establish equivalence on the tested cases. Independent
+geometry qualification remains necessary.
+
 2026-12-29 DIRECTIONAL RESTRICTION AND JACOBIAN PROFILE
 
 LIBRT_BREP_PROFILE=directional extends cells with per-worker counts

@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER BOX-LOCAL DIRECTIONAL INTERVAL REUSE
+
+Keep LIBRT_BREP_DIRECTIONAL_INTERVAL_REUSE opt-in. The Jacobian
+stage improved in all twelve paired profiles. The seven-part SHOT
+wall ratio was 0.969 at 512 and 1.008 at 256. The wheel's 9x2
+Jacobian work improved while its 512 SHOT wall ratio was 1.043.
+
+* Repeat paired selective-proof and selective-intervals timings on
+  a quieter Linux host. Use longer renders, include fast in the
+  same rounds and check the 1.20 aggregate target directly.
+  Separate single-worker and four-worker results, particularly
+  on the wheel and TSD01695.s. Retain the exact decision and
+  short-chord comparisons.
+* Before another local arithmetic change, compare the remaining
+  time in fast solving, selective routing and requested fallback
+  with the actual excess over fast mode. Distinguish first-build
+  cost on the microphone from recurring work.
+
 2026-12-29 AFTER DIRECTIONAL RESTRICTION AND JACOBIAN PROFILING
 
 * Try opt-in reuse of expanded coefficient intervals within one

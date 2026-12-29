@@ -40,6 +40,7 @@ STOP_VALUES = ("u", "v", "t", "trim_distance", "t_min", "t_max",
 MAX_SAMPLES = 4096  # LIBRT_BREP_CAPTURE worker bound
 SELECTIVE = {"ROUTE_DIRECT": "1", "ROUTE_PUBLISH": "1", "DEFER_PREP": "1"}
 SELECTIVE_TOPOLOGY = dict(SELECTIVE, DEFER_TOPOLOGY="1")
+SELECTIVE_PROOF = dict(SELECTIVE_TOPOLOGY, DIRECTIONAL_PROOF_CACHE="1")
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -52,7 +53,8 @@ POLICIES = {
     "retry": {"REFINEMENT_MIDPOINT": "retry"},
     "selective": SELECTIVE,
     "selective-topology": SELECTIVE_TOPOLOGY,
-    "selective-proof": dict(SELECTIVE_TOPOLOGY, DIRECTIONAL_PROOF_CACHE="1"),
+    "selective-proof": SELECTIVE_PROOF,
+    "selective-intervals": dict(SELECTIVE_PROOF, DIRECTIONAL_INTERVAL_REUSE="1"),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",
              "box_overflow", "workspace_exhausted", "roots", "events",
