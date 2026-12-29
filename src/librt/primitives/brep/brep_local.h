@@ -376,7 +376,7 @@ extern "C" RT_EXPORT const char *_rt_brep_trim_point_test(
     const ON_BrepFace *face, const double uv[2], double *gap);
 
 
-extern "C" RT_EXPORT bool _rt_brep_arc_enclosure_test(
+extern "C" RT_EXPORT bool brep_arc_enclosure(
     const ON_Interval &domain, const ON_Interval &angle, size_t count,
     size_t index, const ON_Interval &local, ON_Interval &result);
 

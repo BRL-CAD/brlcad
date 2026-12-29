@@ -259,7 +259,7 @@ class CaptureTest(unittest.TestCase):
         control, image, _ = self.render_shots(self.component, 16, "candidate")
         for policy in ("candidate-local", "candidate-whole", "grazing-local",
                        "grazing-singleton", "near-hit-local", "near-hit-unique",
-                       "exterior-guarded", "near-hit-audit", "paired-discard-audit"):
+                       "exterior-guarded", "exterior-transfer", "near-hit-audit", "paired-discard-audit"):
             actual, pixels, _ = self.render_shots(self.component, 16, policy)
             self.assertEqual(image, pixels)
             self.assert_same_shots(control, actual)
@@ -297,7 +297,7 @@ class CaptureTest(unittest.TestCase):
         for row in prepared:
             self.assertTrue(row["chart"] and row["cell_status"])
             if not row["trim_u_min"]:
-                self.assertIn(row["cell_status"], ("unavailable", "support", "bracket", "boundary"))
+                self.assertIn(row["cell_status"], ("unavailable", "support", "bracket", "boundary", "parameter"))
                 continue
             for axis in ("u", "v"):
                 for chart in ("nurbs", "trim"):

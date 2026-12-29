@@ -11,6 +11,94 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OPT-IN EXTERIOR UV TRANSFER
+
+Select exterior-transfer in brep_capture.py. This changes only
+LIBRT_BREP_EXTERIOR_RECOVERY from 1 to transfer relative to
+exterior-guarded. Unset and unknown values disable exterior recovery.
+The default, singleton and near-hit paths retain their prior rules.
+
+Check chart eligibility on the original observations before a solve
+and independently on every prepared support root. Share the inverse
+bracket proof below with --crossing-study. Require the mapped cell
+to lie strictly inside the original chart and contain the evaluated
+surface parameters. Scale the join error in that chart. Preserve the
+existing regular coverage, trim budget, spacing, midpoint, reverse
+stream and publication checks. Capture retains the prepared stop
+reason even after successful exterior recovery.
+
+The open cylinder fixture uses a three-quarter sweep, nonzero start
+and rescaled domains. Check all four angular pieces in both parameter
+orders with the direction computed from the oriented normal. Reject
+a substituted NURBS point in the trim chart. Arc controls also reject
+enclosures touching span boundaries.
+
+Windows depth 2, 0.0005 mm tolerance, both directions per line
+
+    Sample                       shots   guarded errors   transfer errors
+    Oblique survey               12312               89                55
+    Mattock plane offsets          180               24                24
+    Gear rotation                  350               28                28
+    Gear separate offsets          140               10                10
+    Earlier nine parts            7046                0                 0
+
+The survey reproduced every pilot endpoint. All 34 changes matched
+both references within 2.54e-8 mm. Cotter recovered 30, driver cap
+and unit cam two each. Sixteen additional prepared requests. The
+analytic inventory was identical on 418 shots. All 380 chords above
+tolerance and 15 of 38 below tolerance matched the analytic result.
+
+Eighteen paired 64 by 64 views of six parts with four workers gave
+22654 primitive shots per policy. One changed pixel and one changed
+partition, both at cotter (26,35), azimuth 129 and elevation -19.
+The entry moved from 1.722602019 to 0.536128793 mm. The FCStd solid
+and full M1917 replay from both origins confirmed the recovered
+1.186473227 mm of material. See render129--19-64-26-35 in the oblique
+fixture. The earlier unit cam camera correction was retained.
+
+Across 20028 paired shots the only publication changes were 34
+fast to exterior. Full M1917 replay reproduced the 34 corrections.
+There are still 117 mismatches including 62 in the targeted sweeps.
+These samples deliberately overrepresent grazing and trim failures.
+
+Median accumulated shot times in ms over four alternating pairs,
+excluding initialization and preparation. Warm one line from each
+sample. Repeat each disputed set 12 times and each grid twice per
+run. Use the median within each run before comparing across runs.
+
+    Sample                    shots    guarded    transfer
+    Cotter disputed              34      61.39       97.61
+    Unit cam disputed            10     127.63      112.60
+    Driver cap disputed           4     152.96      149.84
+    Cotter grid                 864      13.76       13.49
+    Unit cam grid               864      20.66       24.10
+    Driver cap grid             864      14.55       13.29
+
+Cotter disputed shots cost 59% more by medians. All four pairs
+were slower, with ratios from 1.33 to 3.02. Fourteen of these shots
+required a new solve. The unit cam needed two additional solves.
+Driver cap reused existing prepared attempts. All 2592 grid shots
+took the fast path under both policies. Timing varied considerably
+on this host. Do not use these small samples to infer a general
+render speedup or a fixed overhead.
+
+The apparent unit cam grid slowdown did not reproduce. Six more
+alternating pairs on that grid alone, warming a full pass and taking
+the median of the next three passes, gave 8.75 vs 8.65 ms with
+paired ratios of 0.96 to 1.03. A second complete run of the original
+protocol gave the following medians in ms.
+
+    Sample                    shots    guarded    transfer
+    Cotter disputed              34      27.89       41.75
+    Unit cam disputed            10      56.71       58.83
+    Driver cap disputed           4      75.56       78.41
+    Cotter grid                 864       5.31        5.10
+    Unit cam grid               864       8.72        8.41
+    Driver cap grid             864       6.36        6.21
+
+Only the disputed cotter slowdown was consistent over all eight
+pairs. The repeat measured a 50% increase for those shots.
+
 2026-12-29 WINDOWS COTTER TRIM CHART TRANSFER
 
 rt_brep_ray --crossing-study now reports the NURBS and trim UV

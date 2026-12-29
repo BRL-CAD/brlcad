@@ -24404,6 +24404,24 @@ brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray, bool single
 }
 
 
+enum class brep_exterior_policy { disabled, guarded, transfer };
+
+
+static brep_exterior_policy
+brep_exterior_recovery_policy()
+{
+    static const auto policy = []() {
+	const char *setting = getenv("LIBRT_BREP_EXTERIOR_RECOVERY");
+	if (setting && BU_STR_EQUAL(setting, "transfer"))
+	    return brep_exterior_policy::transfer;
+	if (setting && BU_STR_EQUAL(setting, "1"))
+	    return brep_exterior_policy::guarded;
+	return brep_exterior_policy::disabled;
+    }();
+    return policy;
+}
+
+
 struct brep_exterior_recovery {
     std::vector<brep_hit> raw;
     std::vector<brep_near_recovery::endpoint> interior;
@@ -45541,11 +45559,44 @@ brep_production_guide()
 
 
 static bool
-brep_supported_root_chart(const struct brep_specific *bs, int face)
+brep_periodic_trim_chart(const ON_BrepFace &face)
 {
-    const auto *record = brep_face_surface_record(bs, face);
-    return record && record->supported && record->nurb_form_status == 1 &&
-	(size_t)face < bs->ctrees.size() && bs->ctrees[face];
+    return face.IsClosed(0) || face.IsClosed(1);
+}
+
+
+// A direct line has a single span and identical profile parameters.
+// Consequently the sorted span index also identifies the angular piece,
+// including on a transposed surface. Refuse more general profile maps.
+static bool
+brep_line_revolution_chart(const ON_RevSurface *rev, const brep_face_record &record)
+{
+    if (record.nurb_form_status != 2 || !record.status2_revolution_interval_map ||
+	    !rev || !ON_LineCurve::Cast(rev->m_curve) ||
+	    rev->Domain(0) != record.nurbs_domain[0] || rev->Domain(1) != record.nurbs_domain[1])
+	return false;
+    // GetNurbForm can snap an entire end row to the revolution axis.
+    for (int side = 0; side < 4; ++side)
+	if (rev->IsSingular(side))
+	    return false;
+    return true;
+}
+
+
+static const brep_face_record *
+brep_root_chart(const brep_specific *bs, int face_index, bool transfer)
+{
+    const auto *record = brep_face_surface_record(bs, face_index);
+    if (!record || !record->supported || (size_t)face_index >= bs->ctrees.size() ||
+	    !bs->ctrees[face_index])
+	return nullptr;
+    if (record->nurb_form_status == 1)
+	return record;
+    if (!transfer || !bs->brep || face_index >= bs->brep->m_F.Count())
+	return nullptr;
+    const auto &face = bs->brep->m_F[face_index];
+    const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
+    return brep_line_revolution_chart(rev, *record) ? record : nullptr;
 }
 
 
@@ -45567,15 +45618,7 @@ brep_enclose_support_root(const struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
-static const char *
-brep_root_cell_classification(const brep_specific *bs, const rt_brep_trace_local_root &root,
-    const ON_Interval cell[2], bool independent_trim)
-{
-    bool trimmed;
-    if (!bs->ctrees[root.face_index]->classifyCell(cell[0], cell[1], 0.0, trimmed))
-	return independent_trim ? nullptr : "indeterminate";
-    return root.trim_status == (trimmed ? 1 : 0) ? nullptr : "disagree";
-}
+enum class brep_trim_check { tree, parity, transfer };
 
 
 // Return the first failed check so that a trim ambiguity is distinct
@@ -45583,16 +45626,55 @@ brep_root_cell_classification(const brep_specific *bs, const rt_brep_trace_local
 static const char *
 brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
     const rt_brep_trace_local_root &root, brep_interval &bound, ON_Interval cell[2],
-    bool independent_trim = false)
+    brep_trim_check check = brep_trim_check::tree, brep_trim_cell_study *study = nullptr)
 {
-    const int face = root.face_index;
-    if (!brep_supported_root_chart(bs, face))
+    const int face_index = root.face_index;
+    const auto *record = brep_root_chart(bs, face_index, check == brep_trim_check::transfer);
+    if (!record)
 	return "chart";
+    const bool mapped = record->nurb_form_status == 2;
+    if (study)
+	study->chart = mapped ? "line-revolution" : "identity";
 
     brep_subdivision_box enclosure;
     if (!brep_enclose_support_root(bs, ray, root, bound, cell, enclosure))
 	return "support";
-    return brep_root_cell_classification(bs, root, cell, independent_trim);
+    if (study) {
+	study->nurbs[0] = cell[0];
+	study->nurbs[1] = cell[1];
+    }
+    if (check != brep_trim_check::tree &&
+	    !(bound.minimum <= root.dist && root.dist <= bound.maximum))
+	return "support";
+    const auto &face = bs->brep->m_F[face_index];
+    if (mapped) {
+	const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
+	const int d = rev->m_bTransposed ? 1 : 0;
+	const ON_Interval local(enclosure.minimum[d], enclosure.maximum[d]);
+	if (brep_periodic_trim_chart(face) ||
+		!brep_arc_enclosure(rev->m_t, rev->m_angle, record->span_count,
+		    (size_t)root.span_index - record->span_begin, local, cell[d]))
+	    return "bracket";
+    }
+    if (mapped || study) {
+	for (int d = 0; d < 2; ++d) {
+	    const auto domain = face.Domain(d);
+	    if (!cell[d].IsIncreasing() || !(domain.Min() < cell[d].Min() &&
+		    cell[d].Max() < domain.Max()))
+		return "boundary";
+	    // The original chart evaluation must agree with the enclosure.
+	    if (mapped && !cell[d].Includes(root.surface_uv[d]))
+		return "parameter";
+	}
+    }
+    if (study) {
+	study->trim[0] = cell[0];
+	study->trim[1] = cell[1];
+    }
+    bool trimmed;
+    if (!bs->ctrees[face_index]->classifyCell(cell[0], cell[1], 0.0, trimmed))
+	return check == brep_trim_check::tree ? "indeterminate" : nullptr;
+    return root.trim_status == (trimmed ? 1 : 0) ? nullptr : "disagree";
 }
 
 
@@ -45684,13 +45766,6 @@ brep_trim_span_parity(const ON_BezierCurve &curve, const ON_Interval cell[2],
 }
 
 
-static bool
-brep_periodic_trim_chart(const ON_BrepFace &face)
-{
-    return face.IsClosed(0) || face.IsClosed(1);
-}
-
-
 // Every original observation must have an independently classifiable
 // root. Avoid requesting a full solve when even one cannot qualify.
 static bool
@@ -45701,9 +45776,10 @@ brep_exterior_request(const brep_specific *bs, const brep_exterior_recovery &req
 	    !brep_exterior_candidate(request.raw, brep_hit::ENTERING,
 		brep_solid_event_parameter_tolerance(ray, tol)))
 	return false;
+    const bool transfer = brep_exterior_recovery_policy() == brep_exterior_policy::transfer;
     for (const auto &hit : request.raw)
-	if (!hit.face || !brep_supported_root_chart(bs, hit.face->m_face_index) ||
-		brep_periodic_trim_chart(*hit.face))
+	if (!hit.face || brep_periodic_trim_chart(*hit.face) ||
+		!brep_root_chart(bs, hit.face->m_face_index, transfer))
 	    return false;
     return true;
 }
@@ -45815,7 +45891,7 @@ brep_small_sine(const brep_interval &x)
 // has the sign of h*sin(h). Use the scalar inverse only to propose a
 // bracket. Prove strict separation in the forward direction at both ends.
 extern "C" bool
-_rt_brep_arc_enclosure_test(const ON_Interval &domain, const ON_Interval &angle,
+brep_arc_enclosure(const ON_Interval &domain, const ON_Interval &angle,
     size_t count, size_t index, const ON_Interval &local, ON_Interval &result)
 {
     if (!brep_status2_finite_domain(domain) || !brep_status2_finite_domain(angle) ||
@@ -45860,24 +45936,6 @@ _rt_brep_arc_enclosure_test(const ON_Interval &domain, const ON_Interval &angle,
 }
 
 
-// A direct line has a single span and identical profile parameters.
-// Consequently the sorted span index also identifies the angular piece,
-// including on a transposed surface. Refuse more general profile maps.
-static bool
-brep_line_revolution_chart(const ON_RevSurface *rev, const brep_face_record &record)
-{
-    if (record.nurb_form_status != 2 || !record.status2_revolution_interval_map ||
-	    !rev || !ON_LineCurve::Cast(rev->m_curve) ||
-	    rev->Domain(0) != record.nurbs_domain[0] || rev->Domain(1) != record.nurbs_domain[1])
-	return false;
-    // GetNurbForm can snap an entire end row to the revolution axis.
-    for (int side = 0; side < 4; ++side)
-	if (rev->IsSingular(side))
-	    return false;
-    return true;
-}
-
-
 extern "C" brep_trim_cell_study
 _rt_brep_trim_cell_test(const struct brep_specific *bs, const fastf_t origin[3],
     const fastf_t direction[3], const struct rt_brep_trace_local_root *root)
@@ -45888,53 +45946,21 @@ _rt_brep_trim_cell_test(const struct brep_specific *bs, const fastf_t origin[3],
 	return study;
     const int face_index = root->face_index;
     const auto &face = bs->brep->m_F[face_index];
-    const auto *record = brep_face_surface_record(bs, face_index);
-    if (!record || !record->supported || (size_t)face_index >= bs->ctrees.size() ||
-	    !bs->ctrees[face_index])
-	return study;
     if (brep_periodic_trim_chart(face)) {
 	study.chart = "periodic";
 	return study;
     }
-    const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
-    if (record->nurb_form_status == 1)
-	study.chart = "identity";
-    else if (brep_line_revolution_chart(rev, *record))
-	study.chart = "line-revolution";
-    else
-	return study;
-
     const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
     brep_interval bound;
-    brep_subdivision_box enclosure;
-    if (!brep_enclose_support_root(bs, ray, *root, bound, study.nurbs, enclosure) ||
-	    !(bound.minimum <= root->dist && root->dist <= bound.maximum)) {
-	study.status = "support";
-	return study;
-    }
-    ON_Interval cell[2] = {study.nurbs[0], study.nurbs[1]};
-    if (record->nurb_form_status == 2) {
-	const int d = rev->m_bTransposed ? 1 : 0;
-	const ON_Interval local(enclosure.minimum[d], enclosure.maximum[d]);
-	if (!_rt_brep_arc_enclosure_test(rev->m_t, rev->m_angle, record->span_count,
-		(size_t)root->span_index - record->span_begin, local, cell[d])) {
-	    study.status = "bracket";
-	    return study;
-	}
-    }
-    for (int d = 0; d < 2; ++d) {
-	const auto domain = face.Domain(d);
-	if (!cell[d].IsIncreasing() || !(domain.Min() < cell[d].Min() &&
-		cell[d].Max() < domain.Max())) {
-	    study.status = "boundary";
-	    return study;
-	}
-    }
-    study.trim[0] = cell[0];
-    study.trim[1] = cell[1];
-    study.status = brep_root_cell_classification(bs, *root, cell, true);
-    if (!study.status)
+    ON_Interval cell[2];
+    const auto *failure = brep_check_root_cell(bs, ray, *root, bound, cell,
+	brep_trim_check::transfer, &study);
+    if (failure) {
+	if (!BU_STR_EQUAL(failure, "chart"))
+	    study.status = failure;
+    } else {
 	study.status = brep_trim_cell_parity(face, cell, study.visited, study.gap);
+    }
     return study;
 }
 
@@ -45966,22 +45992,23 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	    trace.stored_surface_boxes != trace.stored_local_roots || !brep_near_root_stop(trace))
 	return false;
 
+    const auto check = exterior && brep_exterior_recovery_policy() == brep_exterior_policy::transfer ?
+	brep_trim_check::transfer : brep_trim_check::parity;
     size_t remaining = BREP_TRIM_PARITY_BUDGET;
     for (size_t i = 0; i < trace.stored_local_roots; ++i) {
 	const auto &root = trace.local_roots[i];
 	brep_interval bound;
 	ON_Interval cell[2];
 	if (!remaining || !(fabs(root.normal_dot) > BREP_GRAZING_DOT_TOL) ||
-		brep_check_root_cell(bs, ray, root, bound, cell, true) ||
-		!cell[0].IsIncreasing() || !cell[1].IsIncreasing() ||
-		!(bound.minimum <= root.dist && root.dist <= bound.maximum))
+		brep_check_root_cell(bs, ray, root, bound, cell, check) ||
+		!cell[0].IsIncreasing() || !cell[1].IsIncreasing())
 	    return false;
 	const auto &face = bs->brep->m_F[root.face_index];
 	int status = -1;
 	size_t visited = 0;
 	double gap = 0.0;
 	brep_trim_cell_parity(face, cell, visited, gap, &status, remaining);
-	const double scale = std::max({1.0, fabs(root.uv[0]), fabs(root.uv[1])});
+	const double scale = std::max({1.0, fabs(root.surface_uv[0]), fabs(root.surface_uv[1])});
 	if (status < 0 || status != root.trim_status ||
 		gap > BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale)
 	    return false;
@@ -52549,11 +52576,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	profile.begin_cleanup();
 	// Cleanup can discard either a genuine crossing or a second
 	// exterior miss. Preserve their order until the replay decision.
-	static const bool check_exterior = []() {
-	    const char *setting = getenv("LIBRT_BREP_EXTERIOR_RECOVERY");
-	    return setting && BU_STR_EQUAL(setting, "1");
-	}();
-	if (check_exterior && solid_orientation && selective_publish &&
+	if (brep_exterior_recovery_policy() != brep_exterior_policy::disabled &&
+		solid_orientation && selective_publish &&
 		selective_direct_evaluate && !fixed_leaf_overflow &&
 		!route_observations.root_overflow && fixed_hits.size() >= 2 &&
 		fixed_hits_contain(fixed_hits, brep_hit::NEAR_MISS))

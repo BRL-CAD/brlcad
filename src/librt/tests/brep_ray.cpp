@@ -10110,15 +10110,15 @@ check_status2_arc_parameter_map()
 	const ON_Interval sweep = curve.m_arc.Domain();
 	ON_Interval bracket;
 	const ON_Interval interior(0.125, 0.375);
-	if (_rt_brep_arc_enclosure_test(domain, sweep, spans, 0, ON_Interval(0.0, 0.5), bracket) ||
-		_rt_brep_arc_enclosure_test(domain, sweep, spans, 0, ON_Interval(0.5, 1.0), bracket) ||
-		_rt_brep_arc_enclosure_test(domain, sweep, spans + 1, 0, interior, bracket) ||
-		_rt_brep_arc_enclosure_test(domain, sweep, spans, spans, interior, bracket)) {
+	if (brep_arc_enclosure(domain, sweep, spans, 0, ON_Interval(0.0, 0.5), bracket) ||
+		brep_arc_enclosure(domain, sweep, spans, 0, ON_Interval(0.5, 1.0), bracket) ||
+		brep_arc_enclosure(domain, sweep, spans + 1, 0, interior, bracket) ||
+		brep_arc_enclosure(domain, sweep, spans, spans, interior, bracket)) {
 	    std::printf("FAIL: unsafe arc enclosure %s\n", test.name);
 	    ++failures;
 	}
 	for (size_t i = 0; i < spans; ++i) {
-	    if (!_rt_brep_arc_enclosure_test(domain, sweep, spans, i, interior, bracket)) {
+	    if (!brep_arc_enclosure(domain, sweep, spans, i, interior, bracket)) {
 		std::printf("FAIL: arc enclosure %s span=%zu\n", test.name, i);
 		++failures;
 		continue;
@@ -20206,7 +20206,7 @@ brep_test_unit_box()
 
 
 static struct soltab *
-prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
+prep_brep_test_geometry(struct rt_i *rtip, ON_Brep *brep, bool require_solid)
 {
     brep->SetTrimIsoFlags();
     struct rt_brep_internal geometry = {};
@@ -20218,11 +20218,88 @@ prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
     intern.idb_type = ID_BREP;
     intern.idb_meth = &OBJ[ID_BREP];
     intern.idb_ptr = &geometry;
-    struct soltab *stp = brep->IsValid() && brep->IsSolid() ?
+    struct soltab *stp = brep->IsValid() && (!require_solid || brep->IsSolid()) ?
 	prep_solid(rtip, &intern, ID_BREP) : NULL;
     if (!stp)
 	delete geometry.brep;
     return stp;
+}
+
+
+static struct soltab *
+prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
+{
+    return prep_brep_test_geometry(rtip, brep, true);
+}
+
+
+// Use an open cylinder patch to exercise the same cell proof as the
+// exterior resolver without relying on cleanup to trigger a request.
+static bool
+check_revolution_trim_cells(rt_i *rtip, bool transpose)
+{
+    const double radius = 3.0;
+    const ON_Cylinder cylinder(ON_Circle(ON_xy_plane, radius), 2.0 * radius);
+    auto *rev = cylinder.RevSurfaceForm(nullptr);
+    if (!rev)
+	return false;
+    // A nonzero starting angle and a three-quarter turn produce four
+    // pieces with a different domain from the straight profile.
+    rev->m_angle.Set(ON_PI / 4.0, 7.0 * ON_PI / 4.0);
+    rev->ClearBoundingBox();
+    if (!rev->SetDomain(0, -7.0, 11.0) || !rev->SetDomain(1, -4.0, 12.0) ||
+	    (transpose && !rev->Transpose())) {
+	delete rev;
+	return false;
+    }
+    auto *brep = ON_BrepRevSurface(rev, false, false, nullptr);
+    if (!brep) {
+	delete rev;
+	return false;
+    }
+    auto *stp = prep_brep_test_geometry(rtip, brep, false);
+    if (!stp)
+	return false;
+    const auto *bs = static_cast<const brep_specific *>(stp->st_specific);
+    const auto &face = bs->brep->m_F[0];
+    const auto *surface = ON_RevSurface::Cast(face.SurfaceOf());
+    const int angular = transpose ? 1 : 0;
+    const int profile = 1 - angular;
+    const auto probe = [&](const brep_surface_span &span) {
+	rt_brep_trace_local_root root = {};
+	root.span_index = span.span_index;
+	// A midpoint would be fixed under the nonlinear arc map.
+	root.uv[angular] = span.surface_domain[angular].ParameterAt(0.25);
+	root.uv[profile] = span.surface_domain[profile].Mid();
+	if (!surface->GetSurfaceParameterFromNurbFormParameter(root.uv[0], root.uv[1],
+		&root.surface_uv[0], &root.surface_uv[1]))
+	    return false;
+	const auto point = surface->PointAt(root.surface_uv[0], root.surface_uv[1]);
+	const auto radial = point - surface->m_axis.ClosestPointTo(point);
+	const auto origin = point + radial;
+	const auto direction = -radial / radius;
+	// Swapping the axes reverses the oriented normal of this patch.
+	const auto normal = surface->NormalAt(root.surface_uv[0], root.surface_uv[1]);
+	root.normal_dot = direction * (face.m_bRev ? -normal : normal);
+	root.direction = root.normal_dot < 0.0 ? RT_BREP_TRACE_ENTERING : RT_BREP_TRACE_LEAVING;
+	root.dist = radius;
+	const auto result = _rt_brep_trim_cell_test(bs, origin, direction, &root);
+	if (!BU_STR_EQUAL(result.status, "inside") ||
+		!result.trim[angular].Includes(root.surface_uv[angular], true) ||
+		result.trim[angular].Includes(root.uv[angular]) ||
+		result.trim[profile] != result.nurbs[profile])
+	    return false;
+	root.surface_uv[angular] = root.uv[angular];
+	const auto rejected = _rt_brep_trim_cell_test(bs, origin, direction, &root);
+	return BU_STR_EQUAL(rejected.status, "parameter");
+    };
+    const bool ok = surface && surface->m_bTransposed == transpose &&
+	bs->surface_spans.size() == 4 &&
+	std::all_of(bs->surface_spans.begin(), bs->surface_spans.end(), probe);
+    free_solid(stp);
+    if (!ok)
+	std::printf("FAIL: revolution trim enclosure transposed=%d\n", (int)transpose);
+    return ok;
 }
 
 
@@ -26743,6 +26820,8 @@ main(int argc, char **argv)
 
     if (status2_routing_only) {
 	const int status2_failures =
+	    !check_revolution_trim_cells(rtip, false) +
+	    !check_revolution_trim_cells(rtip, true) +
 	    check_status2_arc_parameter_map() +
 	    check_status2_proxy_parameter_map() +
 	    check_status2_polycurve_parameter_map() +

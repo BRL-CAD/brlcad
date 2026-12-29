@@ -9,6 +9,20 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER OPT-IN EXTERIOR UV TRANSFER
+
+* Keep exterior-transfer opt-in. Preserve the 34 survey corrections
+  and render129--19-64-26-35. Track extra solves separately from the
+  cost of testing a previously prepared root.
+* Prioritize the 17 remaining mattock shots where prepared recovery
+  stopped on Krawczyk uniqueness. On f32-21-1e-05 both full model
+  directions miss 83.131315 mm. The verified entry is on face 22.
+  The retained exterior observation on face 4 starts the interval
+  too late. Diagnose the unresolved box and test whether the existing
+  bounded uniqueness proof can supply complete regular coverage for
+  exterior recovery. Require all trim and stream checks afterwards.
+  Keep crack spacing and periodic chart exclusions intact.
+
 2026-12-29 AFTER THE COTTER TRIM CHART STUDY
 
 * Implement the bounded line-revolution map behind a separate
