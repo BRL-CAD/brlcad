@@ -46,7 +46,7 @@ struct brep_surface_span;
 /* A guide may suggest a point in normalized span coordinates.  No
  * assertion about root existence or completeness crosses this interface. */
 struct rt_brep_isolation_guide {
-    enum class policy { all_boxes, refinement, reuse_corrected };
+    enum class policy { all_boxes, refinement, reuse_corrected, corrector_retry };
     const policy strategy;
     explicit rt_brep_isolation_guide(policy p = policy::all_boxes) : strategy(p) {}
     virtual bool seed(const brep_surface_span &span, const ON_Ray &ray,

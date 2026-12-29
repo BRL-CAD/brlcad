@@ -386,7 +386,7 @@ def main():
     trials.add_argument("--midpoint-study", action="store_const", dest="experiment",
                         const="--midpoint-study",
                         help="compare refinement-only probes with ordinary tracing, "
-                             "unconditional midpoint probes and corrected image reuse")
+                             "unconditional probes, corrected image reuse and corrector retry")
     parser.add_argument("--warm-cycles", type=int, default=0,
                         help="report median times over N complete trial rotations "
                              "after a warm-up for --hybrid or --midpoint-study")
@@ -413,7 +413,7 @@ def main():
             parser.error(f"{args.experiment} runs its own solver comparison")
         study = args.experiment == "--midpoint-study"
         args.primary = "refine" if study else "guided"
-        args.controls = ("midpoint", "reuse") if study else ("midpoint",)
+        args.controls = ("midpoint", "reuse", "retry") if study else ("midpoint",)
         args.trials = ("base", args.primary, *args.controls)
         args.work = WORK + ("contractions",) if study else WORK
     for name in ("offset", "tolerance", "model_tolerance"):

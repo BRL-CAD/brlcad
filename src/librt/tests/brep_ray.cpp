@@ -25121,6 +25121,7 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
     rt_brep_midpoint_guide midpoint;
     rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
     rt_brep_midpoint_guide reuse(rt_brep_midpoint_guide::policy::reuse_corrected);
+    rt_brep_midpoint_guide retry(rt_brep_midpoint_guide::policy::corrector_retry);
     size_t inclusions = 0;
     size_t rejected = 0;
     size_t all_probes = 0;
@@ -25145,7 +25146,7 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 		return 1;
 	    }
 	    moving_plane_guide planes(audit);
-	    rt_brep_isolation_guide *guides[] = {&planes, &midpoint, &refine, &reuse};
+	    rt_brep_isolation_guide *guides[] = {&planes, &midpoint, &refine, &reuse, &retry};
 	    for (auto *guide : guides) {
 		shot_intervals intervals;
 		const int hits = shoot_brep_trace(solid, rtip, resp, ray, *trace,
@@ -25157,6 +25158,10 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 		if (guide == &refine) {
 		    refinement_probes += trace->guided_attempts;
 		    range_skips += trace->guided_range_skips;
+		}
+		if (guide == &retry && trace->guided_attempts) {
+		    bu_log("Unexpected corrector retry on ordinary sphere chord\n");
+		    return 1;
 		}
 		if (guide == &reuse) {
 		    if (trace->guided_attempts) {
@@ -25432,6 +25437,7 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
     rt_brep_midpoint_guide midpoint;
     rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
     rt_brep_midpoint_guide reuse(rt_brep_midpoint_guide::policy::reuse_corrected);
+    rt_brep_midpoint_guide retry(rt_brep_midpoint_guide::policy::corrector_retry);
     struct trial {
 	const char *name;
 	rt_brep_isolation_guide *guide;
@@ -25440,7 +25446,8 @@ replay_hybrid(struct soltab *solid, prepared_model &model, const sampled_ray &ra
 	{"base", nullptr}, {"guided", &planes}, {"midpoint", &midpoint}
     };
     const trial study_trials[] = {
-	{"base", nullptr}, {"refine", &refine}, {"midpoint", &midpoint}, {"reuse", &reuse}
+	{"base", nullptr}, {"refine", &refine}, {"midpoint", &midpoint},
+	{"reuse", &reuse}, {"retry", &retry}
     };
     // Rotate the first trial to distribute cold-start costs.
     const trial *trials = study ? study_trials : hybrid_trials;

@@ -11,6 +11,83 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 BOUNDED MIDPOINT RETRY
+
+LIBRT_BREP_REFINEMENT_MIDPOINT=retry first runs ordinary prepared
+certification, including any deferred fold pass. A single additional
+pass is allowed only on uncertified fallback with one unresolved
+surface box, a failed corrector and no refinement budget exhaustion.
+Selective checks requiring an empty partition do not retry. Start
+from the original spans with the refinement-only midpoint policy,
+full fold checks and the usual per-pass limits. Discard the first
+pass's hits and proof state. A failed retry still takes the ordinary
+fast fallback. Fast-only, unset and =1 behavior is unchanged.
+
+A single midpoint test on the first refined box where Newton failed
+did not recover any of the six depth-2 bearing shots. Replaying from
+the original spans lets a refined ancestor contract before splitting.
+
+Run the two-direction regression at N = 2, 3, 4 with LIBRT_CACHE=0
+and LIBRT_BREP_REFINEMENT_MIDPOINT=retry
+
+    python bench/brep_replay.py rt_brep_ray M1917.g \
+        bench/brep_m1917_bearing.csv --offset 100 --model-tolerance 0.0005 \
+        --depth N
+
+Repeat with LIBRT_BREP_ROUTE_DIRECT=1 and LIBRT_BREP_ROUTE_PUBLISH=1.
+Both routes must return both intervals in every direction. The
+separate --compare-solvers run also records fast-only results.
+
+For timing use --midpoint-study --warm-cycles 3. The fifth trial is
+retry. The primary trial remains refine (=1). The study reports all
+differences, so a nonzero exit at depths 2 and 3 is expected while
+base loses an interval. All 18 retry and refine shots selected the
+prepared partition with identical endpoints. Base used fast fallback
+on all 18 and matched only at depth 4.
+
+Windows Release, median traced microseconds across six directions at
+each depth after one warm-up and 15 timed shots per trial and ray.
+Last column is the median of paired per-ray ratios.
+
+    depth    ordinary     retry    refine    retry/refine
+        2      4907.0    5805.5    4640.5        1.271
+        3      4745.5    5647.5    4397.5        1.272
+        4      4021.0    4703.0    3706.5        1.274
+
+Times cover the whole traced shot. Work counters describe the
+retained pass. At each depth the six ordinary traces have 680
+subdivision boxes and 346 Newton attempts. The six final midpoint
+passes have 592 boxes, 142 Newton attempts and 194 probes in both
+modes. Retry also paid for the ordinary attempt.
+
+Full part autoviews with rt -B -R -P 4 -s 128 -a 35 -e 25 -l 2,
+depth 2, LIBRT_BREP_SOLVER=robust, shared instances, cache and
+routing pack cache off. Use MI107D_BearingCage.s in M1917.g and
+GTC01_A_MCF01_PRT_item.s in the phone. One profiled run per mode
+and view. Median SHOT CPU and elapsed seconds from three more
+unprofiled processes per mode, rotating the order each round.
+
+    scene     mode       probes   retries   recovered   fallback   CPU    elapsed
+    bearing   ordinary        0         0           0        836   2.797    0.730
+              retry        5770       279         159        677   2.984    0.757
+              refine      53133         0           0        653   2.578    0.669
+    mic       ordinary        0         0           0       2209   5.141    1.323
+              retry        1413        29           1       2208   5.094    1.293
+              refine     162503         0           0       2175   4.938    1.268
+
+All PIX files agree byte for byte within each view. Recovered
+counts extra passes completing the prepared proof. They do not
+measure fast partition errors. Timing ranges overlap, especially
+on the microphone. These small views alone do not establish a
+general speedup. The microphone remains a fallback stress test.
+
+With retry enabled, prepared-first and selective matched all 18
+bearing cases. At depths 2 and 3 the prepared-first route matched
+all 60 original tank shots and 98 microphone references per depth.
+All 1254 analytic inventory cases returned the same production
+intervals as before, including the outstanding pole failures.
+The 15 selected CTests and both repository checks passed.
+
 2026-12-28 VALID-SOLID INTERSECTION INVENTORY
 
 Use T = 0.0005 mm for the model and 0.000005 mm for along-ray

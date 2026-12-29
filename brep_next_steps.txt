@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER THE CORRECTOR RETRY COMPARISON
+
+Keep the default unchanged. Refinement-only midpoint probing (=1)
+is the stronger candidate for wider qualification. It preserves
+both intervals on all shifted bearing shots, costs less on those
+shots and completes more prepared partitions across the two views.
+Use the bounded retry as a control for how many shots benefit only
+after a failed corrector. Preserve both tank intervals at depths
+2 through 4 on any proposed release path.
+
+Next isolate the NURBS pole failures below. Reduce the oblique
+1.25T loss and the axial half chords to deterministic tests.
+Follow the two analytic endpoints through duplicate and direction
+cleanup. Independently examine why prepared uniqueness stops
+despite retained roots at both endpoints. Keep the outside rays,
+thin voids, both ray directions and revolution sphere as controls.
+
 2026-12-28 PRESERVE COMPLETE MATERIAL INTERVALS
 
 First turn the three source-checked bearing-cage lines in

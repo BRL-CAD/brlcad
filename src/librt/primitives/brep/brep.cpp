@@ -43327,40 +43327,52 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
     brep_hit_workspace &hits, bool require_empty_partition = false,
     bool short_circuit = false, rt_brep_isolation_guide *guide = nullptr)
 {
+    // Retry mode must first exhaust ordinary certification, including
+    // deferred folds. Never perturb a partition that already qualified.
+    const bool retry = guide &&
+	guide->strategy == rt_brep_isolation_guide::policy::corrector_retry;
+    auto *initial_guide = retry ? nullptr : guide;
+    int fallback;
     {
-	brep_shot_trace_init(trace, guide);
+	brep_shot_trace_init(trace, initial_guide);
 	brep_hit_workspace deferred_hits;
-	const int deferred_fallback = brep_try_prepared_partition_pass(trace,
-	    bs, ray, xray, tol, false, require_empty_partition,
-	    short_circuit, deferred_hits);
-	/* A published deferred partition already proves complete box ownership
-	 * without fold roots.  Any nonqualified result replays the established
-	 * fold path before falling back to the fast surface tree. */
-	if (deferred_fallback == RT_BREP_PREPARED_FALLBACK_NONE ||
-		(short_circuit && trace->surface_box_overflow) ||
-		require_empty_partition ||
-		!trace->surface_fold_certificates_deferred) {
-	    if (deferred_fallback == RT_BREP_PREPARED_FALLBACK_NONE &&
-		    (!require_empty_partition || deferred_hits.empty()))
-		hits = deferred_hits;
-	    if (deferred_fallback == RT_BREP_PREPARED_FALLBACK_NONE &&
-		    require_empty_partition && !deferred_hits.empty()) {
+	fallback = brep_try_prepared_partition_pass(trace, bs, ray, xray,
+	    tol, false, require_empty_partition, short_circuit, deferred_hits);
+	if (fallback == RT_BREP_PREPARED_FALLBACK_NONE) {
+	    if (require_empty_partition && !deferred_hits.empty()) {
 		trace->prepared_selective_class_rejections++;
 		trace->prepared_production_eligible = 0;
-		trace->prepared_production_fallback =
-		    RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
-		return RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		trace->prepared_production_fallback = RT_BREP_PREPARED_FALLBACK_EVENT_CLASS;
+		return trace->prepared_production_fallback;
 	    }
-	    return deferred_fallback;
+	    hits = deferred_hits;
+	    return fallback;
 	}
+	if (require_empty_partition || (short_circuit && trace->surface_box_overflow))
+	    return fallback;
     }
 
-    brep_shot_trace_init(trace, guide);
-    brep_hit_workspace fold_hits;
-    const int fallback = brep_try_prepared_partition_pass(trace, bs, ray,
-	xray, tol, true, false, short_circuit, fold_hits);
-    if (fallback == RT_BREP_PREPARED_FALLBACK_NONE)
-	hits = fold_hits;
+    const auto full_pass = [&](rt_brep_isolation_guide *seeds) {
+	brep_shot_trace_init(trace, seeds);
+	brep_hit_workspace candidate;
+	const int result = brep_try_prepared_partition_pass(trace, bs, ray,
+	    xray, tol, true, false, short_circuit, candidate);
+	if (result == RT_BREP_PREPARED_FALLBACK_NONE)
+	    hits = candidate;
+	return result;
+    };
+    if (trace->surface_fold_certificates_deferred)
+	fallback = full_pass(initial_guide);
+
+    // A failed terminal box can be too small to certify its midpoint.
+    // With just one unresolved corrector, allow one fresh pass to
+    // contract a refined ancestor before the split. Never renew an
+    // exhausted refinement budget or combine hits across passes.
+    if (retry && fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+	    trace->prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR &&
+	    !trace->surface_terminal_expansion_budget_exhausted &&
+	    trace->surface_isolated_boxes == trace->surface_krawczyk_boxes + 1)
+	return full_pass(guide);
     return fallback;
 }
 
@@ -43370,14 +43382,20 @@ brep_try_prepared_partition(struct rt_brep_shot_trace *trace,
 static rt_brep_isolation_guide *
 brep_production_guide()
 {
-    static const bool enabled = []() {
+    static auto *guide = []() -> rt_brep_isolation_guide * {
+	using policy = rt_brep_isolation_guide::policy;
 	const char *setting = getenv("LIBRT_BREP_REFINEMENT_MIDPOINT");
-	return setting && BU_STR_EQUAL(setting, "1");
-    }();
-    if (!enabled)
+	if (setting && BU_STR_EQUAL(setting, "1")) {
+	    static rt_brep_midpoint_guide refine(policy::refinement);
+	    return &refine;
+	}
+	if (setting && BU_STR_EQUAL(setting, "retry")) {
+	    static rt_brep_midpoint_guide retry(policy::corrector_retry);
+	    return &retry;
+	}
 	return nullptr;
-    static rt_brep_midpoint_guide guide(rt_brep_isolation_guide::policy::refinement);
-    return &guide;
+    }();
+    return guide;
 }
 
 
@@ -43691,6 +43709,8 @@ struct brep_shot_profile_totals {
     std::atomic<uint64_t> newton_sample_backtracks = {0};
     std::atomic<uint64_t> prepared_preflight_nanoseconds = {0};
     std::atomic<uint64_t> prepared_span_nanoseconds = {0};
+    std::atomic<uint64_t> midpoint_retries = {0};
+    std::atomic<uint64_t> midpoint_recovered = {0};
     std::atomic<uint64_t> midpoint_probes = {0};
     std::atomic<uint64_t> midpoint_inclusions = {0};
     std::atomic<uint64_t> midpoint_contractions = {0};
@@ -43864,6 +43884,12 @@ brep_shot_profile_observe_prepared_result(
 	fallback >= RT_BREP_PREPARED_FALLBACK_COUNT)
 	return;
     brep_shot_profile_totals &totals = brep_shot_profile_data();
+    if (trace->isolation_guide &&
+	    trace->isolation_guide->strategy == rt_brep_isolation_guide::policy::corrector_retry) {
+	totals.midpoint_retries.fetch_add(1, std::memory_order_relaxed);
+	if (fallback == RT_BREP_PREPARED_FALLBACK_NONE)
+	    totals.midpoint_recovered.fetch_add(1, std::memory_order_relaxed);
+    }
     totals.surface_correctors.fetch_add(trace->surface_corrector_attempts,
 	std::memory_order_relaxed);
     if (trace->guided_attempts) {
@@ -46986,12 +47012,15 @@ brep_shot_profile_report()
 	emit_ns / 1000000.0, emit_ns * scale,
 	unassigned_ns / 1000000.0, unassigned_ns * scale);
     bu_log("BREP refinement midpoint: probes=%llu inclusions=%llu "
-	"contractions=%llu surface-correctors=%llu range-skips=%llu\n",
+	"contractions=%llu surface-correctors=%llu range-skips=%llu "
+	"retries=%llu recovered=%llu\n",
 	(unsigned long long)totals.midpoint_probes.load(),
 	(unsigned long long)totals.midpoint_inclusions.load(),
 	(unsigned long long)totals.midpoint_contractions.load(),
 	(unsigned long long)totals.surface_correctors.load(),
-	(unsigned long long)totals.midpoint_range_skips.load());
+	(unsigned long long)totals.midpoint_range_skips.load(),
+	(unsigned long long)totals.midpoint_retries.load(),
+	(unsigned long long)totals.midpoint_recovered.load());
     const uint64_t preflight_ns =
 	totals.prepared_preflight_nanoseconds.load();
     const uint64_t span_ns = totals.prepared_span_nanoseconds.load();
