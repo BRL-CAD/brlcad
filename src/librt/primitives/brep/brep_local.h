@@ -109,7 +109,7 @@ brep_singleton_matches(const Hit &survivor, const Hits &retry,
 template <typename Hits, typename Hit>
 inline bool
 brep_unmatched_pair_matches(const Hits &prior, const Hits &retry,
-    const Hit &lost, double tolerance)
+    const Hit &lost, double tolerance, size_t *added = nullptr)
 {
     if (!prior.size() || prior.size() % 2 || retry.size() != prior.size() + 2 ||
 	    !std::isfinite(tolerance) || tolerance < 0.0)
@@ -130,9 +130,60 @@ brep_unmatched_pair_matches(const Hits &prior, const Hits &retry,
 	if (restored || match.face != lost.face || match.direction != lost.direction ||
 		!(std::fabs(match.dist - lost.dist) <= tolerance))
 	    return false;
+	if (added)
+	    *added = i;
 	restored = true;
     }
     return restored && old == prior.size();
+}
+
+
+// A close replay can still slide a thin gap past its original midpoint.
+// Check both the ordered support bounds and the material on either side.
+template <typename Hits, typename Hit, typename Roots>
+inline bool
+brep_near_pair_matches(const Hits &prior, const Hits &retry, const Hit &lost,
+    const Roots &roots, double tolerance, size_t &added)
+{
+    if (roots.size() != retry.size() ||
+	    !brep_unmatched_pair_matches(prior, retry, lost, tolerance, &added))
+	return false;
+    for (size_t i = 0; i < retry.size(); ++i) {
+	const auto &root = roots[i];
+	const auto &hit = retry[i];
+	if (hit.face != root.face || hit.direction != root.direction ||
+		!(std::fabs(hit.dist - root.bound.minimum) <= tolerance) ||
+		!(std::fabs(hit.dist - root.bound.maximum) <= tolerance))
+	    return false;
+	if (i) {
+	    const double left = roots[i - 1].bound.maximum;
+	    const double right = root.bound.minimum;
+	    const double middle = left + (right - left) * 0.5;
+	    if (!(left < right && retry[i - 1].dist < middle && middle < hit.dist))
+		return false;
+	}
+    }
+    // Never rely on a roundoff-sized join to add material.
+    if (roots[added].joined || roots[added + 1].joined ||
+	    (added && !(prior[added - 1].dist < retry[added].dist)) ||
+	    (added < prior.size() && !(retry[added + 1].dist < prior[added].dist)))
+	return false;
+
+    const auto retained = [added](size_t i) { return i < added ? i : i + 2; };
+    for (size_t i = 0; i < prior.size(); ++i) {
+	const auto &hit = retry[retained(i)];
+	if (prior[i].face != hit.face || prior[i].direction != hit.direction)
+	    return false;
+	if (i && !(i % 2)) {
+	    const double end = prior[i - 1].dist;
+	    const double middle = end + (prior[i].dist - end) * 0.5;
+	    if (!(retry[retained(i - 1)].dist < middle && middle < hit.dist) ||
+		    (i == added && !(retry[added + 1].dist < middle ||
+			middle < retry[added].dist)))
+		return false;
+	}
+    }
+    return true;
 }
 
 

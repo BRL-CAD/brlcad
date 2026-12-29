@@ -1441,6 +1441,47 @@ check_brep_recovery()
 	    brep_unmatched_pair_matches(prior, prior, prior.front(), tolerance))
 	return false;
 
+    // For a discarded near hit, a second surface can own the mate.
+    // A small displacement can erase a void even with two intact chords.
+    struct witness {
+	interval bound;
+	int face;
+	side direction;
+	bool joined;
+    };
+    const partition separated = {{3, face, entry}, {4, face, exit},
+	{4 + thin, face, entry}, {5, face, exit}};
+    partition replay = {{1, face, entry}, {2, face + 1, exit}};
+    replay.insert(replay.end(), separated.begin(), separated.end());
+    std::vector<witness> roots;
+    for (const auto &hit : replay)
+	roots.push_back({{hit.dist, hit.dist}, hit.face, hit.direction, false});
+    size_t added;
+    const auto accepts = [&]() {
+	return brep_near_pair_matches(separated, replay, replay.front(), roots, tolerance, added);
+    };
+    roots.back().joined = true;
+    if (!accepts() || added)
+	return false;
+    roots[1].joined = true;
+    if (accepts())
+	return false;
+    roots[1].joined = false;
+    roots[1].face = face;
+    if (accepts())
+	return false;
+    roots[1].face = face + 1;
+    roots[1].bound.maximum += 2 * tolerance;
+    if (accepts())
+	return false;
+    roots[1].bound.maximum = replay[1].dist;
+    replay[3].dist += thin;
+    replay[4].dist += thin;
+    for (size_t i : {3, 4})
+	roots[i].bound = {replay[i].dist, replay[i].dist};
+    if (!brep_unmatched_pair_matches(separated, replay, replay.front(), tolerance) || accepts())
+	return false;
+
     // One missing mate is recoverable. Silent paired omissions and
     // repeated observations are not evidence for an extra interval.
     return brep_recovery_matches(prior, complete, events, 4, tolerance) &&

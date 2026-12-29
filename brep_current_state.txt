@@ -11,6 +11,66 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS BOUNDED NEAR HIT RECOVERY
+
+Use near-hit-local in brep_capture.py for grazing-singleton plus
+LIBRT_BREP_NEAR_HIT_RECOVERY=local. Keep the default unchanged.
+At depth below 5, consider a supported partial solid partition with
+one unmatched untrimmed NEAR_HIT and no overflow. Reuse an existing
+prepared request or ask once for evidence. A new request has no
+authority to publish a prepared result. Retain the original fallback
+and record successful replay as near-hit.
+
+Require an event-class stop on a near root, complete regular surface
+coverage, distinct signed box assignments for every local root and
+no orientation mismatch. Recheck all support bounds and converted
+trim loops, including exterior roots. Allow an indeterminate tree
+cell only with independent parity on the entire enclosure. Share
+4096 interval visits across the ray, with subdivision depth 24.
+Only retained or exterior roots may use a roundoff-sized join clear
+of the parity ray. Added endpoints require exact joins.
+
+Match the physical events to strictly ordered alternating interior
+bounds. Spend the remaining depth once in the visible cells. Both
+directions must restore the same single chord at the lost crossing,
+agree with every face, direction and support bound, and preserve the
+old endpoints, material and void midpoints. Reject the whole retry
+on any failed check. This remains a recovery after a failed prepared
+solve. It does not change the certification status.
+
+OJ2_LeftGear.s directed comparisons at depth 2, limit 5e-6 mm
+
+    Sample                  shots   previous errors   remaining
+    One near hit               28                28           4
+    Rotation including above  350                56          32
+    Separate offsets          140                36          12
+    Original probes            68                 0           0
+
+All 24 targeted event-class stops recovered, 16 indeterminate trim
+cells and eight near misses outside the trim. The other 24 recoveries
+on the separate offsets split 14 and ten. Worst endpoint errors were
+3.21e-8 and 1.51e-9 mm respectively against both source directions.
+No other endpoint changed. All four targeted uniqueness stops and
+two on the separate offsets retained fast output without replay.
+Depth 3 recovered 24 of 26 target discrepancies. Only the 111 degree
+line still missed a chord. Depths 4 and 5 matched all 28 with either
+policy. This small subset cannot justify global depth promotion.
+
+No endpoint changes across 12312 oblique shots on eleven solids
+(120 existing discrepancies). Additional requests on 18 cotter and
+16 mattock shots all stopped before retry. All 7046 earlier controls
+still matched, including 458 cage recoveries. The 418 analytic cases
+were unchanged, 380/380 above T and 15/38 below T. All 15 fresh
+64 by 64 four-worker renders matched byte for byte with no retry in
+20394 calls.
+
+Four alternating Windows pairs on the 28 exceptional shots gave
+median summed shot time 1.55 s for grazing-singleton and 2.65 s for
+near-hit-local. Median time for the 24 local replays together was
+0.62 s. The four uniqueness stops also incur prepared work, including
+two previously unrouted shots. These are deliberately concentrated
+failures. Do not extrapolate the ratio to ordinary scenes.
+
 2026-12-29 WINDOWS DISCARDED NEAR HIT AUDIT
 
 Use near-hit-audit in brep_capture.py for grazing-singleton plus

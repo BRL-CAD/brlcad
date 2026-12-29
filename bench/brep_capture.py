@@ -64,6 +64,7 @@ POLICIES = {
     "candidate-local": dict(CANDIDATE, EVENT_RECOVERY="local"),
     "grazing-local": dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="local"),
     "grazing-singleton": GRAZING_SINGLETON,
+    "near-hit-local": dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="local"),
     "near-hit-audit": dict(GRAZING_SINGLETON, NEAR_HIT_AUDIT="1"),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",

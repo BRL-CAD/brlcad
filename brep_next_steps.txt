@@ -9,6 +9,22 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER BOUNDED NEAR HIT RECOVERY
+
+* Keep near-hit-local opt-in with initial depth 2. Preserve all 24
+  event-class recoveries on the rotation set and 24 on the separate
+  angles. Keep the 34 negative controls and all uniqueness stops
+  out of this recovery path.
+* Next inspect the unresolved uniqueness boxes on the 81 and 111
+  degree lines in both directions. Use the separate 80 degree line
+  as a control. Locate each box relative to its span boundary, trim
+  and independently enclosed root. Test whether a bounded contraction
+  or subdivision accounts for the entire remaining region. Require
+  coverage before considering any independent publication rule.
+* The rotation set still has 12 multiple-discard omissions and 16
+  displaced endpoints in addition to the four uniqueness omissions.
+  Keep these separate from single-discard recovery.
+
 2026-12-29 AFTER THE NEAR HIT AUDIT
 
 * Keep the audit diagnostic. Next evaluate opt-in bounded recovery
