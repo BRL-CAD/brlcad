@@ -9,6 +9,7 @@
 """Run with rt and rt_brep_ray from the same build on PATH."""
 
 from collections import Counter
+import csv
 import json
 import os
 import re
@@ -262,6 +263,30 @@ class CaptureTest(unittest.TestCase):
             actual, pixels, _ = self.render_shots(self.component, 16, policy)
             self.assertEqual(image, pixels)
             self.assert_same_shots(control, actual)
+
+    def test_crossing_study(self):
+        shots, _, _ = self.render_shots(self.component, 8, "fast")
+        hit = next(shots[key][0] for key in sorted(shots) if shots[key][0]["endpoints"])
+        # Follow a production hit with a ray pointing away from the fixture.
+        data = " ".join(map(str, hit["ray"])) + "\n100000 100000 100000 1 0 0\n"
+        command = [self.replay, "--surface-tree-depth=2", "--crossing-study",
+                   self.db, self.component, "0.0005"]
+        result = subprocess.run(command, env=brep_capture.environment("fast", 2, 64),
+                                input=data, text=True, capture_output=True, check=True)
+        rows = list(csv.DictReader(result.stdout.splitlines()))
+        self.assertEqual({r["shot"] for r in rows}, {"0", "1"})
+        self.assertEqual([r["stage"] for r in rows if r["shot"] == "1"], ["empty"])
+        raw = [r for r in rows if r["stage"] == "raw"]
+        self.assertTrue(raw)
+        for row in rows:
+            self.assertNotIn(None, row)
+            self.assertNotIn(None, row.values())
+            self.assertEqual(row["truncated"], "0")
+            expected = hit["endpoints"] if row["shot"] == "0" else []
+            self.assert_close_endpoints(expected, list(map(float, row["fast_mm"].split())))
+        for row in raw:
+            self.assertTrue(row["parity"])
+            self.assertLessEqual(float(row["residual_mm"]), 5e-6)
 
     def test_near_hit_audit(self):
         for policy in ("near-hit-audit", "paired-discard-audit"):

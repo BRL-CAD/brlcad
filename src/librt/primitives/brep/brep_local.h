@@ -314,6 +314,10 @@ extern "C" RT_EXPORT brep_boundary_census _rt_brep_boundary_census(
     const struct soltab *stp, const struct rt_brep_shot_trace *trace);
 
 
+extern "C" RT_EXPORT const char *_rt_brep_trim_point_test(
+    const ON_BrepFace *face, const double uv[2], double *gap);
+
+
 struct brep_closure_study {
     const char *status = "unavailable";
     double width = 0.0;

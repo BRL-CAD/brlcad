@@ -9,6 +9,25 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE MATTOCK CROSSING STUDY
+
+* Prioritize a bounded, opt-in check of retained trimmed near misses
+  before changing the solver. Trigger on an exterior candidate that
+  survives cleanup as a physical endpoint. Preserve existing crack
+  repair and stronger recovery paths. Recheck all implicated misses
+  on the original stream so a second one cannot replace the first.
+* Start with complete regular support coverage and trim parity over
+  root cells. Require a complete alternating interior stream that
+  agrees by face, direction and distance, including reversal and
+  unchanged material away from the disputed endpoints. Keep the
+  existing result on uncertain evidence. Measure actual recoveries,
+  regressions and cost on all parts. Keep the 16 singleton gear
+  outcomes and the inside offsets as refusal controls.
+* Treat grazing voids separately. Use face 30 for a complete raw
+  exit/entry pair and face 27 for an absent mate. Never infer a
+  void from a single isolated grazing root. Keep depth 2 and the
+  near-hit-unique baseline until independent qualification.
+
 2026-12-29 AFTER THE PAIRED DISCARD AUDIT
 
 * Freeze the gear sweeps as regression cases. Keep near-hit-unique

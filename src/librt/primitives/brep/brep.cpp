@@ -45649,6 +45649,18 @@ brep_trim_cell_parity(const ON_BrepFace &face, const ON_Interval cell[2],
 }
 
 
+extern "C" const char *
+_rt_brep_trim_point_test(const ON_BrepFace *face, const double uv[2], double *gap)
+{
+    if (!face || !uv || !gap || !std::isfinite(uv[0]) || !std::isfinite(uv[1]))
+	return "unavailable";
+    const ON_Interval cell[2] = {{uv[0], uv[0]}, {uv[1], uv[1]}};
+    size_t visited = 0;
+    *gap = 0.0;
+    return brep_trim_cell_parity(*face, cell, visited, *gap);
+}
+
+
 static bool
 brep_near_root_stop(const struct rt_brep_shot_trace &trace)
 {

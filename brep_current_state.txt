@@ -11,6 +11,91 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS MATTOCK CROSSINGS AND CLEANUP
+
+Use rt_brep_ray --surface-tree-depth=2 --crossing-study with the
+database, one solid and tolerance 0.0005. Feed the same six numbers
+per line as --replay. The CSV repeats the fast partition and cleanup
+counts for each raw and prepared observation. The prepared trace
+uses the refinement midpoint guide. Group by shot, sort by t and
+check truncated before comparing roots. Empty shots have their own
+row. The parity column independently tests the converted trim loops
+at the reported surface UV. Joined results retain the maximum UV
+gap. This is point evidence only. Neither it nor agreement between
+the two numerical streams certifies a complete partition.
+
+All 12 ETMattockHead lines failed in both directions at depths 2
+and 5 in the full database under near-hit-unique. The depth 2
+crossing report matched the subset exactly. The converted solid
+passed the oriented manifold checks. At all 178 raw and prepared
+observations the original and converted surfaces at the same UV
+agreed within 8.6e-14 mm. The original face classifier agreed with
+the recorded trim status throughout. Independent converted parity
+agreed at every disputed crossing. It was inconclusive on 20
+observations of unaffected endpoints (periodic face 5 and a join
+on face 20). Both source directions were checked against the
+original solid, including the two surface witnesses on face 30.
+
+* Shortened intervals, 20 shots. The fast path found every real
+  crossing. It also kept a trimmed NEAR_MISS on plane 1 or 4 about
+  1.0e-5 mm outside the face. These candidates can enter the hit
+  list for crack repair. The coincidence pass leaves a separated
+  near miss alone. It survives the invalid-hit check because it is
+  close to an edge. The solid winding scan then matches this event
+  and deletes the real entry or exit as unmatched.
+
+  On f10-13--1e-05 the real entry is face 6 at 596.272651 mm and
+  the real exit is face 14 at 796.463751 mm. The exterior plane 1
+  exit at 671.155920 mm displaces face 14, losing 125.307831 mm.
+  Replaying the reduced hits through _rt_brep_cleanup_reason_test
+  first reproduced the fast endpoints. Omitting the exterior near
+  miss before cleanup restored all 20, within 7.2e-11 mm of the
+  source at depth 2. No new intersection solve was needed.
+
+  Translate each of the ten lines in its plane along the vector
+  from the closest source trim point to the miss. Target signed
+  distances in units of T are -2, -1, -0.1, 0.1, 1, 2, 5, 9, 11
+  (positive outside). Only +0.1 and +1 failed, 40 of 180 shots.
+  The same filter restored all 40. Keep the negative offsets as
+  controls. An interior plane hit can bound a real void.
+
+* Bridged voids, four shots. These are shallow exits followed by
+  entries with both absolute normal dots below 1.7453e-5. The
+  grazing cleanup protects an entering/leaving material pair only.
+  On face 30 both roots were found and then removed as isolated
+  grazing hits, adding 3.075295 mm. On face 27 only the crossing
+  at 689.792380 mm was found in either direction. Removing it
+  bridges a 6.195392 mm void. The other end is at 695.987772 mm.
+  Prepared isolation saw both pairs but left four boxes unresolved
+  on face 30 and six on face 27. Do not publish these roots on
+  numerical agreement alone.
+
+Cross-model diagnostic at depth 2, 12312 oblique survey shots
+
+    Retained exterior near misses in failing shots
+    Cotter 34, unit cam 24, mattock 20, driver cap 10, face cog 8,
+    filler 6. Together these account for 102 of 120 discrepancies.
+
+Require a near miss matching a fast endpoint within 5e-6 mm and
+exterior point parity. On all 102 shots the reduced cleanup test
+reproduced the fast endpoints. Suppressing just those endpoint
+observations fixed 100. A second exterior miss became the new
+endpoint on both cotter f31-21--0.0005 shots. Excluding all near
+misses with exterior parity in the original stream restored all
+102. The remaining interior raw and prepared crossings alternated
+and matched the candidate by face, sense and distance. However,
+only 69 had both zero unresolved boxes and conclusive point parity
+on every prepared observation. Four filler traces were truncated
+elsewhere in the survey. Keep them out of coverage claims.
+
+On the earlier 7046 shots there were no raw near misses. In the
+490 separate gear shots, the same endpoint trigger found 16 shifted
+shots. Filtering left one endpoint on every one. All 16 failed
+the alternating stream check. Six had no unresolved prepared boxes.
+A complete replacement partition is essential even with full box
+coverage. These are reduced diagnostic replays, not changes to
+production or evidence that crack repair may be disabled globally.
+
 2026-12-29 WINDOWS PAIRED DISCARD AUDIT
 
 Use paired-discard-audit in brep_capture.py at depth 2. This adds

@@ -25951,20 +25951,85 @@ report_shot_intervals(const shot_intervals &intervals)
 }
 
 
+// The trim tree and the fast cleanup are separate decisions. Retain
+// rejected observations and recheck their UVs against the actual loops.
+// A point classification does not certify the surrounding root box.
+static bool
+report_crossings(const ON_Brep &brep, const sampled_ray &ray,
+    const rt_brep_shot_trace &trace, size_t shot, const shot_intervals &fast)
+{
+    static constexpr char root_fields[] =
+	",face,t,normal_dot,hit_class,trim_status,adjacent_face,trim_distance,u,v,"
+	"parity,join_gap,x,y,z,residual_mm";
+    if (!shot)
+	std::cout << "shot,fast_mm,fallback,truncated,unresolved,unmatched_enter,unmatched_leave,"
+	    "isolated_grazing,stage" << root_fields << '\n';
+    const bool truncated = trace.root_overflow || trace.local_root_overflow ||
+	trace.surface_box_overflow || trace.fixed_hit_overflow || trace.fixed_leaf_overflow ||
+	trace.surface_workspace_exhausted;
+    size_t unresolved = 0;
+    for (size_t i = 0; i < trace.stored_surface_boxes; ++i)
+	if (trace.surface_boxes[i].disposition == RT_BREP_TRACE_BOX_UNRESOLVED)
+	    ++unresolved;
+    const auto prefix = [&](const char *stage) {
+	std::cout << shot;
+	write_interval_field(fast);
+	const auto *actions = trace.legacy_cleanup_actions;
+	std::cout << ',' << trace.prepared_production_fallback << ',' << truncated << ',' << unresolved
+	    << ',' << actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_ENTER]
+	    << ',' << actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_LEAVE]
+	    << ',' << actions[RT_BREP_LEGACY_CLEANUP_ISOLATED_GRAZING] << ',' << stage;
+    };
+    const auto report = [&](const char *stage, const auto &root, const double *uv) {
+	if (root.face_index < 0 || root.face_index >= brep.m_F.Count())
+	    return false;
+	const auto &face = brep.m_F[root.face_index];
+	ON_3dPoint point;
+	if (!face.EvPoint(uv[0], uv[1], point) || !point.IsValid())
+	    return false;
+	double gap = 0.0;
+	const char *parity = _rt_brep_trim_point_test(&face, uv, &gap);
+	const auto target = ON_3dPoint(ray.origin) + ON_3dVector(ray.direction) * root.dist;
+	prefix(stage);
+	std::cout << ',' << root.face_index << ',' << root.dist << ',' << root.normal_dot
+	    << ',' << root.hit_class << ',' << root.trim_status << ',' << root.adjacent_face_index
+	    << ',' << root.trim_distance << ',' << uv[0] << ',' << uv[1]
+	    << ',' << parity << ',' << gap << ',' << point.x << ',' << point.y << ',' << point.z
+	    << ',' << point.DistanceTo(target) << '\n';
+	return true;
+    };
+    if (!trace.stored_roots && !trace.stored_local_roots) {
+	prefix("empty");
+	std::cout << std::string(std::count(std::begin(root_fields), std::end(root_fields), ','), ',') << '\n';
+    }
+    for (size_t i = 0; i < trace.stored_roots; ++i)
+	if (!report("raw", trace.roots[i], trace.roots[i].uv))
+	    return false;
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	if (!root.evaluation_valid || !report("prepared", root, root.surface_uv))
+	    return false;
+    }
+    return std::cout.good();
+}
+
+
 // One row per ray and prepared policy. Keep the numerical screen and
 // optional complete proof outside the timed solver calls.
 static bool
 replay_census(soltab *solid, prepared_model &model, const sampled_ray &ray,
-    rt_brep_shot_trace &trace, size_t shot)
+    rt_brep_shot_trace &trace, size_t shot, bool crossings)
 {
+    const auto *bs = static_cast<const brep_specific *>(solid->st_specific);
     if (!shot) {
-	const auto *bs = static_cast<const brep_specific *>(solid->st_specific);
 	bool oriented = false, boundary = true;
 	if (!bs || !bs->brep || !bs->brep->IsValid() || !bs->brep->IsSolid() ||
 	    !bs->brep->IsManifold(&oriented, &boundary) || !oriented || boundary) {
 	    bu_log("Census requires a valid oriented closed BREP\n");
 	    return false;
 	}
+    }
+    if (!shot && !crossings) {
 	std::cout << "shot,policy,fast_us,solve_us,screen_us,proof_us,selected,fallback,"
 	    "uncertified,boxes,box_overflow,workspace_exhausted,expansion_exhausted,"
 	    "roots,root_overflow,events,knots,seams,ambiguous_roots,other_roots,"
@@ -25979,6 +26044,9 @@ replay_census(soltab *solid, prepared_model &model, const sampled_ray &ray,
 	return false;
     const int64_t fast_us = bu_gettime() - start;
     rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
+    if (crossings)
+	return shoot_brep_trace(solid, model.rtip, &model.resp, ray, trace, &refine) >= 0 &&
+	    report_crossings(*bs->brep, ray, trace, shot, fast);
     const bool refine_first = shot % 2;
     for (bool guided : {refine_first, !refine_first}) {
 	shot_intervals actual;
@@ -26217,7 +26285,8 @@ replay_partitions(const char *database, const char *region, const char *distance
     const bool audit_planes = BU_STR_EQUAL(mode, "--moving-planes");
     const bool edge_study = BU_STR_EQUAL(mode, "--edge-study");
     const bool production = BU_STR_EQUAL(mode, "--production-replay");
-    const bool census = BU_STR_EQUAL(mode, "--ray-census");
+    const bool crossings = BU_STR_EQUAL(mode, "--crossing-study");
+    const bool census = crossings || BU_STR_EQUAL(mode, "--ray-census");
     const bool shared_study = BU_STR_EQUAL(mode, "--shared-boundary-study");
     size_t shot = 0;
     prepared_model model;
@@ -26307,7 +26376,7 @@ replay_partitions(const char *database, const char *region, const char *distance
 	}
 	VUNITIZE(ray.direction);
 	if (census) {
-	    valid = replay_census(solid, model, ray, *trace, shot++);
+	    valid = replay_census(solid, model, ray, *trace, shot++, crossings);
 	    if (!valid)
 		break;
 	    continue;
@@ -26388,6 +26457,7 @@ main(int argc, char **argv)
 		    BU_STR_EQUAL(argv[arg_index], "--edge-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--production-replay") ||
 		    BU_STR_EQUAL(argv[arg_index], "--ray-census") ||
+		    BU_STR_EQUAL(argv[arg_index], "--crossing-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--shared-boundary-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--midpoint-study") ||
 		    BU_STR_EQUAL(argv[arg_index], "--moving-planes")) &&
@@ -26506,7 +26576,7 @@ main(int argc, char **argv)
 	    "--nonisoparametric-only|--contact-trim-only|--defect-only|"
 	    "--throughput-only|--throughput-contact-only|--moving-planes-test] "
 	    "[--surface-tree-depth=0..%d]\n"
-	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study|--ray-census|--production-replay "
+	    "       %s [--surface-tree-depth=N] --replay|--moving-planes|--shared-boundary-study|--ray-census|--crossing-study|--production-replay "
 	    "database object [tolerance]\n",
 	    argv[0], BREP_MAX_FT_DEPTH, argv[0]);
     if (interval_only) {
