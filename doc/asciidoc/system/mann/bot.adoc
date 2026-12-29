@@ -188,6 +188,11 @@ sync {objname}
 
 [source]
 ----
+trim {plate_bot} {solid_bot} {output_bot}
+----
+
+[source]
+----
 vertex {objname} [index ...]
 ----
 
@@ -390,6 +395,17 @@ Specifies the level of subdivision refinement iterations. Note that the number o
 
 *sync*::
 Synchronizes connected BoT triangle orientations.
+
+*trim*::
+With Kigumi enabled, split a plate or plate_nocos BoT at the boundary of a
+closed, consistently wound, single-shell solid BoT. Remove only plate pieces
+strictly inside the solid. Keep coincident pieces. The output is a new plate
+with the original orientation, per-face thickness and append or center settings.
+The cut follows the reference triangles, independent of thickness or view.
+Exactly zero-area plate faces are ignored. Use *bot --verbose trim* to report how
+many were skipped. Degenerate cutter faces are an error.
+No extrusion or capping is performed. Supply primitive names in the same
+coordinate system. If nothing remains, no output object is created.
 
 *vertex*::
 Reports the coordinates of all vertices or selected vertex indices.

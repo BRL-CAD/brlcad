@@ -1410,6 +1410,9 @@ const struct bu_cmdtab _bot_cmds[] = {
     { "sort",       _bot_cmd_sort},
     { "subd",       _bot_cmd_subd},
     { "sync",       _bot_cmd_sync},
+#ifdef HAVE_KIGUMI
+    { "trim",       _bot_cmd_trim},
+#endif
     { "vertex",     _bot_cmd_vertex},
     { "vertex-fuse", _bot_cmd_vertex_fuse},
     { (char *)NULL,      NULL}

@@ -40,7 +40,18 @@ if(TARGET ged_test_bot_check)
 endif()
 distclean(${CMAKE_CURRENT_BINARY_DIR}/bot_check.g)
 
+if(BRLCAD_KIGUMI_SOURCE_DIR)
+  brlcad_addexec(ged_test_bot_trim "bot_trim.cpp" "libged;libwdb;librt;libbu" TEST)
+  if(TARGET ged_test_bot_trim)
+    add_dependencies(ged_test_bot_trim ged-bot)
+    brlcad_add_test(NAME ged_test_bot_trim COMMAND ged_test_bot_trim "${CMAKE_CURRENT_BINARY_DIR}/bot_trim.g")
+    set_property(TEST ged_test_bot_trim APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+    distclean(${CMAKE_CURRENT_BINARY_DIR}/bot_trim.g)
+  endif()
+endif()
+
 cmakefiles(
+  bot_trim.cpp
   CMakeLists.txt
   bot_check.cpp
   bot_plot.cpp

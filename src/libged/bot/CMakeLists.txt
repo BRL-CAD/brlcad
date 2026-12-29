@@ -3,6 +3,20 @@ BRLCAD_Find_Package(TinyGLTF REQUIRED)
 
 set(BOT_LIBS libged libbg libbu tinygltf::tinygltf OpenVDB::openvdb ${WINSOCK_LIB})
 
+# Point at an unpacked standalone bundle until bext supplies the target.
+set(BRLCAD_KIGUMI_SOURCE_DIR "" CACHE PATH "Standalone Kigumi source directory for bot trim")
+if(BRLCAD_KIGUMI_SOURCE_DIR)
+  add_subdirectory("${BRLCAD_KIGUMI_SOURCE_DIR}" kigumi EXCLUDE_FROM_ALL)
+
+  # Isolate exact-kernel headers and floating-point flags from the other BoT commands.
+  add_library(ged-bot-trim OBJECT trim.cpp)
+  set_target_properties(ged-bot-trim PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(ged-bot-trim PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  target_link_libraries(ged-bot-trim PRIVATE kigumi::kigumi libged librt libbg libbu)
+  list(APPEND BOT_LIBS ged-bot-trim)
+  set(BOT_TRIM_DEFS HAVE_KIGUMI)
+endif()
+
 # TODO - investigate https://github.com/nissmar/VSA to see if it could be
 # a viable way to simplify large, complex BoT primitives...
 
@@ -65,7 +79,7 @@ ged_plugin_library(ged-bot
   INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
   SYSTEM_INCLUDES ${EIGEN3_INCLUDE_DIR}
   LIBS ${BOT_LIBS}
-  DEFINITIONS "EIGEN_DONT_VECTORIZE"
+  DEFINITIONS "EIGEN_DONT_VECTORIZE" ${BOT_TRIM_DEFS}
 )
 
 cmakefiles(
@@ -74,6 +88,7 @@ cmakefiles(
   concurrentqueue.h
   dump/ged_bot_dump.h
   ged_bot.h
+  trim.cpp
 )
 
 # Local Variables:
