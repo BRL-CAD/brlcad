@@ -23,6 +23,10 @@
 extern "C" int
 _bot_cmd_repair(void *bs, int argc, const char **argv)
 {
+    if (_bot_cmd_msgs(bs, argc, argv, "bot repair [options] input.bot [input.bot ...]",
+		"Repair BoTs to produce manifold solid meshes"))
+	return BRLCAD_OK;
+
     struct _ged_bot_info *gb = (struct _ged_bot_info *)bs;
 
     return ged_exec_repair(gb->gedp, argc, argv);
