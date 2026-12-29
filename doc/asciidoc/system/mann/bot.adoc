@@ -188,7 +188,7 @@ sync {objname}
 
 [source]
 ----
-trim {plate_bot} {solid_bot} {output_bot}
+trim [--inside] {plate_bot} {solid_bot} {output_bot}
 ----
 
 [source]
@@ -401,9 +401,13 @@ Synchronizes connected BoT triangle orientations.
 *trim*::
 This subcommand requires Kigumi with one-sided corefinement.
 Split a plate or plate_nocos BoT at the boundary of a closed, consistently
-wound, single-shell solid BoT without self-intersections. Remove only plate
-pieces strictly inside the solid. Keep coincident pieces. The output is a new plate
-with the original orientation, per-face thickness and append or center settings.
+wound, single-shell solid BoT without self-intersections. By default, remove
+plate pieces strictly inside the solid. Use *--inside* to keep only the
+portion inside or on the solid. Both selections keep coincident patches.
+Point and edge contacts alone have no plate area.
+The output is a new plate with the original orientation, per-face thickness
+and append or center settings. Normals and texture coordinates, when present,
+are interpolated at the cuts.
 The cut follows the reference triangles, independent of thickness or view.
 Exactly zero-area plate faces are ignored. Use *bot --verbose trim* to report how
 many were skipped. Degenerate cutter faces are an error.
@@ -472,6 +476,10 @@ The command creates _panel_cut.bot_ and leaves both inputs unchanged.
 Choose an unused output name.  If the cutter removes the entire plate,
 the command reports an error and creates no object.
 
+To keep the patch covered by the cutter, run
+*bot trim --inside panel.bot cutter.bot patch.bot*.
+A BoT has one mode for all of its faces. Both selections return plate faces,
+so neither needs to mix a solid boundary with an open sheet as a union might.
 Trimming cuts only the reference surface.  To use a plate as a solid
 cutter, see *bot extrude*.  A fixed volume cannot reproduce view-dependent
 plate behavior exactly.

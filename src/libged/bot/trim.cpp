@@ -230,7 +230,7 @@ round_piece(Trim &trim, size_t parent, const Kernel::Vector_3 &normal,
 
 
 Trim
-trim_plate(const rt_bot_internal &plate, const rt_bot_internal &solid)
+trim_plate(const rt_bot_internal &plate, const rt_bot_internal &solid, bool inside)
 {
     if (plate.mode != RT_BOT_PLATE && plate.mode != RT_BOT_PLATE_NOCOS)
 	throw std::runtime_error("first operand must be a plate BoT");
@@ -269,11 +269,13 @@ trim_plate(const rt_bot_internal &plate, const rt_bot_internal &solid)
 	    const auto &p = points.at(f[0].idx());
 	    const auto &q = points.at(f[1].idx());
 	    const auto &r = points.at(f[2].idx());
-	    if (CGAL::do_overlap(box, p.bbox()+q.bbox()+r.bbox())) {
-		auto location = side(cutter, CGAL::centroid(p, q, r));
-		if (location != exterior && location != CGAL::ON_ORIENTED_BOUNDARY)
-		    continue;
-	    }
+	    // A coincident patch belongs to both closed selections.
+	    auto location = exterior;
+	    if (CGAL::do_overlap(box, p.bbox()+q.bbox()+r.bbox()))
+		location = side(cutter, CGAL::centroid(p, q, r));
+	    bool keep = inside ? location != exterior : location == exterior;
+	    if (!keep && location != CGAL::ON_ORIENTED_BOUNDARY)
+		continue;
 	    if (result.parents.size() >= INT_MAX / 3)
 		throw std::runtime_error("trim exceeds BoT index range");
 
@@ -400,15 +402,19 @@ make_output(rt_db_internal &output, const rt_bot_internal &plate, const Trim &tr
 int
 _bot_cmd_trim(void *bs, int argc, const char **argv)
 {
-    const char *usage = "bot trim plate_bot solid_bot output_bot";
-    const char *purpose = "Remove plate surface strictly inside a closed solid BoT";
+    const char *usage = "bot trim [--inside] plate_bot solid_bot output_bot";
+    const char *purpose = "Keep the plate surface outside a closed solid BoT, or inside with --inside";
     if (_bot_cmd_msgs(bs, argc, argv, usage, purpose))
 	return BRLCAD_OK;
 
     auto *gb = static_cast<_ged_bot_info *>(bs);
     auto *gedp = gb->gedp;
     GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
-    if (argc != 4) {
+    int inside = 0;
+    struct bu_opt_desc opts[2];
+    BU_OPT(opts[0], "", "inside", "", NULL, &inside, "Keep plate pieces inside or on the solid");
+    BU_OPT_NULL(opts[1]);
+    if (bu_opt_parse(gedp->ged_result_str, argc - 1, argv + 1, opts) != 3) {
 	bu_vls_printf(gedp->ged_result_str, "Usage: %s\n", usage);
 	return BRLCAD_ERROR;
     }
@@ -427,9 +433,9 @@ _bot_cmd_trim(void *bs, int argc, const char **argv)
 	if (!dp || rt_db_get_internal(&cutter, dp, gedp->dbip, NULL) != ID_BOT)
 	    throw std::runtime_error("cannot read cutter BoT");
 	const auto &plate = *static_cast<rt_bot_internal *>(gb->intern->idb_ptr);
-	auto trim = trim_plate(plate, *static_cast<rt_bot_internal *>(cutter.idb_ptr));
+	auto trim = trim_plate(plate, *static_cast<rt_bot_internal *>(cutter.idb_ptr), inside);
 	if (trim.parents.empty())
-	    throw std::runtime_error("entire plate removed, no output created");
+	    throw std::runtime_error("no plate area remains, no output created");
 
 	make_output(output, plate, trim);
 	bu_avs_merge(&output.idb_avs, &gb->intern->idb_avs);

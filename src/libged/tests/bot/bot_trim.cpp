@@ -85,11 +85,17 @@ write_cutter(rt_wdb *wdbp, const char *name, double x, bool reverse, bool open,
 
 
 static void
-run_trim(ged *gedp, const char *plate, const char *solid, const char *output, int expected)
+run_trim(ged *gedp, const char *plate, const char *solid, const char *output, int expected, bool inside = false)
 {
     bool exists = db_lookup(gedp->dbip, output, LOOKUP_QUIET) != RT_DIR_NULL;
-    const char *args[] = {"bot", "trim", plate, solid, output};
-    if (ged_exec_bot(gedp, 5, args) != expected ||
+    const char *args[6] = {"bot", "trim"};
+    int argc = 2;
+    if (inside)
+	args[argc++] = "--inside";
+    args[argc++] = plate;
+    args[argc++] = solid;
+    args[argc++] = output;
+    if (ged_exec_bot(gedp, argc, args) != expected ||
 	(!exists && expected == BRLCAD_ERROR && db_lookup(gedp->dbip, output, LOOKUP_QUIET)))
 	bu_exit(EXIT_FAILURE, "Unexpected result for %s %s %s: %s\n",
 		plate, solid, output, bu_vls_cstr(gedp->ged_result_str));
@@ -97,8 +103,8 @@ run_trim(ged *gedp, const char *plate, const char *solid, const char *output, in
 
 
 static void
-check_plate(ged *gedp, const char *name, int mode, double z, double width,
-	double lower_cut = 0)
+check_plate(ged *gedp, const char *name, int mode, double z, double xmax,
+	double lower_cut = 0, double xmin = 0)
 {
     directory *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
     rt_db_internal internal = RT_DB_INTERNAL_INIT_ZERO;
@@ -126,7 +132,7 @@ check_plate(ged *gedp, const char *name, int mode, double z, double width,
 	    v[j] = bot->vertices + 3*bot->faces[k];
 	    const fastf_t *uv = bot->uvs + 3*bot->face_uvs[k];
 	    const fastf_t *n = bot->normals + 3*bot->face_normals[k];
-	    if (v[j][X] > width || !EQUAL(v[j][Z], z) ||
+	    if (v[j][X] < xmin || v[j][X] > xmax || !EQUAL(v[j][Z], z) ||
 		!NEAR_EQUAL(2*uv[X], v[j][X], tol) || !NEAR_EQUAL(2*uv[Y], v[j][Y], tol) ||
 		!EQUAL(n[Z], 1.0))
 		bu_exit(EXIT_FAILURE, "Incorrect trimmed corner on %s\n", name);
@@ -150,7 +156,8 @@ check_plate(ged *gedp, const char *name, int mode, double z, double width,
     }
     if (lower_cut > 0 && !short_edge)
 	bu_exit(EXIT_FAILURE, "Lost the short boundary edge on %s\n", name);
-    double lower = width*width/2;
+    double width = xmax - xmin;
+    double lower = (xmax*xmax - xmin*xmin)/2;
     if (!NEAR_EQUAL(areas[0], lower-lower_cut, tol) || !NEAR_EQUAL(areas[1], 2*width-lower, tol))
 	bu_exit(EXIT_FAILURE, "Incorrect plate area on %s\n", name);
     rt_db_free_internal(&internal);
@@ -181,6 +188,8 @@ main(int argc, char **argv)
     write_cutter(wdbp, "open", 1, false, true);
     write_cutter(wdbp, "all", -1, false, false);
     write_cutter(wdbp, "flat", 3, false, false);
+    write_cutter(wdbp, "away", 2.5, false, false);
+    write_cutter(wdbp, "edge", 2, false, false);
     // The diagonal on the y=0.5 box wall meets this plate halfway
     // between 1 and the next double. Rounding both cut points to 1
     // collapses the short edge at the corner of the notch.
@@ -206,6 +215,13 @@ main(int argc, char **argv)
     run_trim(gedp, "plate", "box", "half", BRLCAD_OK);
     run_trim(gedp, "nocos", "reverse", "reversed", BRLCAD_OK);
     run_trim(gedp, "contact", "box", "boundary", BRLCAD_OK);
+    run_trim(gedp, "plate", "box", "right", BRLCAD_OK, true);
+    run_trim(gedp, "nocos", "reverse", "right_rev", BRLCAD_OK, true);
+    run_trim(gedp, "contact", "box", "overlap", BRLCAD_OK, true);
+    run_trim(gedp, "plate", "all", "whole", BRLCAD_OK, true);
+    run_trim(gedp, "plate", "edge", "touch", BRLCAD_ERROR, true);
+    run_trim(gedp, "plate", "away", "disjoint", BRLCAD_ERROR, true);
+    run_trim(gedp, "plate", "open", "bad", BRLCAD_ERROR, true);
     run_trim(gedp, "plate", "box", "plate", BRLCAD_ERROR);
     run_trim(gedp, "line", "box", "bad", BRLCAD_ERROR);
     run_trim(gedp, "plate", "open", "bad", BRLCAD_ERROR);
@@ -225,6 +241,10 @@ main(int argc, char **argv)
     check_plate(gedp, "half", RT_BOT_PLATE, 0, 1);
     check_plate(gedp, "reversed", RT_BOT_PLATE_NOCOS, 0, 1);
     check_plate(gedp, "boundary", RT_BOT_PLATE, 1, 2);
+    check_plate(gedp, "right", RT_BOT_PLATE, 0, 2, 0, 1);
+    check_plate(gedp, "right_rev", RT_BOT_PLATE_NOCOS, 0, 2, 0, 1);
+    check_plate(gedp, "overlap", RT_BOT_PLATE, 1, 2, 0, 1);
+    check_plate(gedp, "whole", RT_BOT_PLATE, 0, 2);
     check_plate(gedp, "plate", RT_BOT_PLATE, 0, 2);
     ged_close(gedp);
     return EXIT_SUCCESS;
