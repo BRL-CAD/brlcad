@@ -9,6 +9,27 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER PREPARED INTERSECTION PROFILING
+
+* Try one bounded contraction before the exact local proof in
+  the regular stream, opt-in. Target the 2062 tightening attempts
+  on successful hits. Require a complete ordinary stream, one
+  regular parent per root and unambiguous ownership. Preserve the
+  existing trim, direction and component checks. Use the stored
+  normalized parent and require fresh strict inclusion, matching
+  determinant sign, and certified distance and material ordering.
+  Stage the entire trial. On any doubt discard it and run the
+  original resolver with all original evidence intact. Do not
+  relax mixed, unresolved, contact or shared-boundary cases.
+* Count eligible, accepted and rejected trials separately. Compare
+  publication, ordered endpoints, fallback reasons and rendered
+  images on the same six controls, including all 19 thin chords.
+  Repeat with independent views. Measure speed with profiling and
+  capture off. Reprofile before changing coefficient restriction.
+* A smaller exact radius alone may leave no usable interval
+  enclosure. If expansion remains necessary, measure how far the
+  enclosure actually grows before changing the radius search.
+
 2026-12-28 AFTER REGULAR EVENT CONTRACTION
 
 Keep event contraction opt-in. It recovered every observed

@@ -5783,6 +5783,131 @@ static const double BREP_ROOT_RESIDUAL_FLOOR = 1.0e-13;
 
 static bool brep_shot_profile_enabled();
 static uint64_t brep_shot_profile_now();
+
+/* Attribute all passes of one production solve to its final disposition.
+ * Nested scopes charge their parent only for time outside measured children.
+ * Shared helpers called from diagnostic traces have no active scope. */
+namespace brep_prepared_profile {
+enum stage {
+    solve, pass, spans, coefficients, isolate, hull, clip, restriction,
+    interval_restriction, expansion_restriction, distance, newton, krawczyk,
+    roots, events, regular_stream, tighten, reconstruct, component,
+    expansion_coefficients, local_root, taylor_term, first_radius,
+    grow_radius, enclosure, contract, partition, stage_count
+};
+
+struct counter {
+    uint64_t calls;
+    uint64_t total;
+    uint64_t self;
+};
+
+enum outcome { hit, miss, fallback, outcome_count };
+static counter totals[outcome_count][stage_count];
+static std::mutex merge_mutex;
+
+class scope;
+static thread_local scope *active = nullptr;
+
+class scope
+{
+public:
+    explicit scope(stage id, counter *sample = nullptr)
+	: parent(active), entry(nullptr)
+    {
+	if (!sample && !parent)
+	    return;
+	data = sample ? sample : parent->data;
+	entry = &data[id];
+	children = 0;
+	active = this;
+	start = brep_shot_profile_now();
+    }
+
+    ~scope()
+    {
+	if (!entry)
+	    return;
+	const uint64_t elapsed = brep_shot_profile_now() - start;
+	active = parent;
+	++entry->calls;
+	entry->total += elapsed;
+	entry->self += elapsed - children;
+	if (parent)
+	    parent->children += elapsed;
+    }
+
+    scope(const scope &) = delete;
+    scope &operator=(const scope &) = delete;
+
+private:
+    scope *parent;
+    counter *entry;
+    counter *data;
+    uint64_t start;
+    uint64_t children;
+};
+
+
+template <typename Operation>
+static int
+measure(const brep_hit_workspace &hits, Operation operation)
+{
+    static const bool enabled = []() {
+	const char *setting = getenv("LIBRT_BREP_PROFILE");
+	return setting && BU_STR_EQUAL(setting, "prepared");
+    }();
+    if (!enabled)
+	return operation();
+
+    counter sample[stage_count] = {};
+    int result;
+    {
+	scope timer(solve, sample);
+	result = operation();
+    }
+    const outcome group = result != RT_BREP_PREPARED_FALLBACK_NONE ?
+	fallback : (hits.empty() ? miss : hit);
+    // Merge once, outside the measured interval, even with deferred folds.
+    std::lock_guard<std::mutex> lock(merge_mutex);
+    for (size_t i = 0; i < stage_count; ++i) {
+	counter &dst = totals[group][i];
+	dst.calls += sample[i].calls;
+	dst.total += sample[i].total;
+	dst.self += sample[i].self;
+    }
+    return result;
+}
+
+
+static void
+report()
+{
+    static const char *const groups[] = {"hit", "miss", "fallback"};
+    static const char *const names[] = {
+	"solve", "pass", "spans", "coefficients", "isolate", "hull", "clip",
+	"restriction", "interval-restriction", "expansion-restriction",
+	"distance", "newton", "krawczyk", "roots", "events", "regular-stream",
+	"tighten", "reconstruct", "component", "expansion-coefficients",
+	"local-root", "taylor-term", "first-radius", "grow-radius",
+	"enclosure", "contract", "partition"
+    };
+    static_assert(sizeof(groups)/sizeof(groups[0]) == outcome_count, "missing group");
+    static_assert(sizeof(names)/sizeof(names[0]) == stage_count, "missing stage");
+    for (size_t g = 0; g < outcome_count; ++g) {
+	for (size_t i = 0; i < stage_count; ++i) {
+	    const counter &value = totals[g][i];
+	    if (value.calls)
+		bu_log("BREP prepared detail group=%s stage=%s calls=%llu "
+		    "total-ns=%llu self-ns=%llu\n", groups[g], names[i],
+		    (unsigned long long)value.calls,
+		    (unsigned long long)value.total,
+		    (unsigned long long)value.self);
+	}
+    }
+}
+}
+
 enum brep_event_profile_stage {
     BREP_EVENT_PROFILE_SINGULAR_PERIODIC_FOLD = 0,
     BREP_EVENT_PROFILE_SINGULAR_FOLD_REGULAR,
@@ -7076,6 +7201,7 @@ brep_surface_coefficients_init(brep_surface_coefficients &coefficients,
     const brep_surface_span &span,
     const brep_ray_coefficient_context &context, bool initialize_expansion)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::coefficients);
     coefficients.order[0] = span.control_layout.direct ?
 	span.control_layout.order[0] : span.surface.Order(0);
     coefficients.order[1] = span.control_layout.direct ?
@@ -7165,6 +7291,7 @@ brep_surface_coefficients_expansion_init(
     const brep_surface_span &span,
     const brep_ray_coefficient_context &context)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::expansion_coefficients);
     if (coefficients.expansion_initialized)
 	return true;
     coefficients.expansion_initialized = true;
@@ -8569,6 +8696,7 @@ brep_interval_surface_restrict(const brep_interval *input, int u_order,
     int v_order, double u_minimum, double u_maximum, double v_minimum,
     double v_maximum, brep_interval *output)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::interval_restriction);
     if (!input || !output || u_order < 2 || v_order < 2 ||
 	u_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER ||
 	v_order > RT_BREP_DETERMINANT_TEST_MAX_ORDER || u_minimum < 0.0 ||
@@ -10440,6 +10568,7 @@ brep_expansion_surface_restrict(const brep_interval *input, int u_order,
     size_t &high_water, struct rt_brep_shot_trace *trace = NULL,
     const brep_interval *ordinary_restriction = NULL)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::expansion_restriction);
     if (trace)
 	trace->surface_expansion_restriction_attempts++;
     if (!input || !output || u_order < 2 || v_order < 2 ||
@@ -11347,6 +11476,7 @@ brep_expansion_surface_taylor_term(
     int u_derivatives, int v_derivatives, const double root[2],
     brep_interval &term, size_t &high_water)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::taylor_term);
     if (!input || !root || u_order < 2 || v_order < 2 ||
 	    u_order > BREP_DIRECT_BEZIER_MAX_ORDER ||
 	    v_order > BREP_DIRECT_BEZIER_MAX_ORDER || u_derivatives < 0 ||
@@ -11541,6 +11671,7 @@ brep_expansion_local_root_mode(
     bool largest_certificate,
     struct rt_brep_local_root_test_result &result)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::local_root);
     result = {};
     if (!values || !root || u_order < 2 || v_order < 2 ||
 	    u_order > BREP_DIRECT_BEZIER_MAX_ORDER ||
@@ -11674,6 +11805,8 @@ brep_expansion_local_root_mode(
     for (size_t attempt = 0; attempt < 48 &&
 	    radius <= maximum_radius; ++attempt) {
 	result.attempts++;
+	brep_prepared_profile::scope radius_timer(have_best ?
+	    brep_prepared_profile::grow_radius : brep_prepared_profile::first_radius);
 	brep_interval image[2] = {correction[0], correction[1]};
 	brep_interval contraction[2][2];
 	for (int row = 0; row < 2; ++row) {
@@ -12152,6 +12285,7 @@ brep_scalar_surface_restrict_bounded(const double *input, int u_order,
     double v_minimum, double v_maximum, double *output,
     double &output_error, const double *uniform_error = nullptr)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::restriction);
     if (!input || !output || input_error < 0.0 ||
 	    !std::isfinite(input_error) ||
 	    !brep_scalar_surface_restrict(input, u_order, v_order, u_minimum,
@@ -12571,6 +12705,7 @@ brep_surface_krawczyk_certified(
 	const double root[2], int *determinant_sign = NULL,
 	brep_interval *enclosure = nullptr)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::krawczyk);
     if (determinant_sign)
 	*determinant_sign = 0;
     brep_interval function[2];
@@ -13145,6 +13280,7 @@ brep_rotated_surface_hull_status(
     const int order[2], const double coefficient_error[2],
     const brep_interval jacobian[2][2])
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::hull);
     brep_conditioned_surface_frame frame;
     if (!brep_conditioned_surface_frame_from_jacobian(jacobian, frame))
 	return BREP_ROTATED_HULL_INCONCLUSIVE;
@@ -14860,6 +14996,7 @@ brep_surface_clip_box(
     const brep_subdivision_box &source, brep_subdivision_box &clipped,
     double removed[2])
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::clip);
     clipped = source;
     bool significant = false;
     for (int direction = 0; direction < 2; ++direction) {
@@ -14923,6 +15060,7 @@ static bool
 brep_surface_box_t_range(const brep_surface_coefficients &coefficients,
     const brep_subdivision_box &box, double &minimum_t, double &maximum_t)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::distance);
     double restricted_numerator[BREP_DIRECT_BEZIER_MAX_CVS];
     double restricted_weight[BREP_DIRECT_BEZIER_MAX_CVS];
     const double *numerator = restricted_numerator;
@@ -16080,6 +16218,7 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
     bool adaptive, bool clipping, double target_t_width,
     bool exact_refinement, bool trace_fold_certificates)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::isolate);
     brep_subdivision_box pending[BREP_DIRECT_SUBDIVISION_CAPACITY];
     size_t pending_count = 1;
     pending[0].minimum[0] = 0.0;
@@ -17547,6 +17686,7 @@ brep_trace_surface_spans(struct rt_brep_shot_trace *trace,
     const brep_prepared_candidate_preflight *preflight, bool short_circuit,
     brep_event_retry *retry)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::spans);
     if (!trace || !bs)
 	return;
     trace->prepared_surface_spans = bs->surface_spans.size();
@@ -20537,6 +20677,7 @@ brep_continuation_newton_from_frame(const brep_surface_span &span,
     const ON_2dPoint &seed, const double minimum[2],
     const double maximum[2])
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::newton);
     brep_continuation_result result;
     result.uv = seed;
     if (!first.IsValid() || !second.IsValid() ||
@@ -20973,6 +21114,7 @@ static void
 brep_trace_isolated_roots(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::roots);
     if (!trace || !bs || !bs->brep)
 	return;
     ON_3dVector first;
@@ -23839,6 +23981,7 @@ static void
 brep_retry_event_order(rt_brep_shot_trace *trace, const brep_event_retry &retry,
     const ON_Ray &ray, const brep_interval &minimum_t, brep_event_order &order)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::contract);
     constexpr size_t max_events = 8; // At most four chords per retry.
     const size_t count = trace->stored_physical_events;
     if (count > max_events || count % 2 || order.contacts)
@@ -27863,6 +28006,7 @@ brep_trace_regular_root_component(
     int &failure_stage, brep_surface_coefficients &coefficients,
     const brep_ray_coefficient_context &coefficient_context)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::component);
     first_box = (size_t)-1;
     root_count = 0;
     box_count = 0;
@@ -28170,6 +28314,7 @@ brep_trace_tight_local_interval_enclosure_from_coefficients(
     double &t_maximum, int &determinant_sign,
     brep_subdivision_box *enclosure = nullptr)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::enclosure);
     if (!bs || !bs->brep || !normalized || !(initial_radius > 0.0) ||
 	!std::isfinite(initial_radius) || !(maximum_radius > 0.0) ||
 	!std::isfinite(maximum_radius) || initial_radius > maximum_radius ||
@@ -29937,6 +30082,7 @@ brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
     const bool regular_box_mask[RT_BREP_TRACE_MAX_SURFACE_BOXES] = NULL,
     bool allow_fold_events = false)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::regular_stream);
     const bool allow_existing_events = allow_singular_events ||
 	allow_fold_events;
     if (!trace || !bs || !bs->brep || !tol ||
@@ -30077,6 +30223,8 @@ brep_trace_regular_stream_physical_events(struct rt_brep_shot_trace *trace,
 	    (!has_unresolved && !needs_tightening && !allow_fold_events))
 	return false;
 
+    brep_prepared_profile::scope stream_timer(!has_unresolved && !allow_existing_events ?
+	brep_prepared_profile::tighten : brep_prepared_profile::reconstruct);
     trace->physical_event_regular_stream_attempts++;
     int failure_stage = 1;
     const bool base_complete = trace->prepared_surface_spans &&
@@ -35511,6 +35659,7 @@ brep_trace_physical_events(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct bn_tol *tol, const brep_event_retry *retry)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::events);
     if (trace && trace->stored_surface_singular_spans) {
 	if (!brep_profile_event_stage_bool(
 		BREP_EVENT_PROFILE_SINGULAR_PERIODIC_FOLD, [&]() {
@@ -43767,6 +43916,7 @@ brep_build_prepared_partition(struct rt_brep_shot_trace *trace,
     const struct xray &xray, const struct bn_tol *tol,
     brep_hit_workspace &hits)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::partition);
     if (!trace || !bs || !bs->brep)
 	return RT_BREP_PREPARED_FALLBACK_UNSUPPORTED;
     if (bs->plate_mode)
@@ -43989,6 +44139,7 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
     bool trace_fold_certificates, bool require_empty_partition, bool short_circuit,
     brep_hit_workspace &hits)
 {
+    brep_prepared_profile::scope timer(brep_prepared_profile::pass);
     trace->prepared_require_surface_box_free = require_empty_partition ? 1 : 0;
     trace->prepared_production_attempts++;
     const int object_fallback = brep_prepared_object_fallback(bs);
@@ -47778,6 +47929,7 @@ brep_event_profile_stage_name(int stage)
 static void
 brep_shot_profile_report()
 {
+    brep_prepared_profile::report();
     const brep_shot_profile_totals &totals = brep_shot_profile_data();
     const uint64_t shots = totals.shots.load();
     const uint64_t shot_ns = totals.shot_nanoseconds.load();
@@ -49566,8 +49718,10 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	else if (!bs->is_solid)
 	    prepared_fallback = RT_BREP_PREPARED_FALLBACK_NON_SOLID;
 	else
-	    prepared_fallback = brep_try_prepared_partition(bs, r, *rp, tol,
-		prepared_hits, &prepared_uncertified_reason, capture);
+	    prepared_fallback = brep_prepared_profile::measure(prepared_hits, [&]() {
+		return brep_try_prepared_partition(bs, r, *rp, tol,
+		    prepared_hits, &prepared_uncertified_reason, capture);
+	    });
     }
     if (initial_prepared)
 	profile.end_prepared(prepared_start, prepared_fallback,

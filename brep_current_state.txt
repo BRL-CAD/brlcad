@@ -11,6 +11,107 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 PROFILING SUCCESSFUL PREPARED INTERSECTIONS
+
+LIBRT_BREP_PROFILE=prepared adds "BREP prepared detail" lines to
+the existing aggregate report. The ordinary production solve is
+grouped by final hit, miss or fallback. Include all its passes,
+even a deferred fold pass. Exclude shots bypassing this solve,
+optional routing, legacy recovery and segment emission. A fallback
+measures the cost of the prepared attempt only. The original
+LIBRT_BREP_PROFILE=1 still emits the aggregate report alone.
+
+Each row gives calls, total-ns (including measured children) and
+self-ns (excluding them). Sum self-ns within one group to recover
+its solve total. Times use elapsed nanoseconds summed over workers.
+The same helper can run in several phases. In particular bounded
+restriction includes interval arithmetic and serves both isolation
+and event work. Do not add its inclusive time to either phase.
+
+On the six M1917 components below, use the refine-contract policy
+from bench/brep_capture.py with capture disabled for timing. Set
+LIBRT_CACHE=0 and these LIBRT_BREP_ settings
+
+    SHARE_INSTANCES=1 ROUTING_PACK_CACHE_BYTES=0 SURFACE_TREE_DEPTH=2
+    REFINEMENT_MIDPOINT=1 EVENT_CONTRACTION=1 PROFILE=prepared
+
+    rt -v -B -R -P 2 -s 64 -a 35 -e 25 -l 2 -o <fresh.pix> M1917.g <solid>
+
+Three trials per component, rotating profile off, 1 and prepared.
+All 54 capture-off images matched the archived controls byte for
+byte. Stage counts repeated exactly. Each set of six had 6392
+prepared hits, 4170 prepared misses and 161 fallbacks. Each hit
+took one pass. The percentages below are medians of three ratios
+of inclusive stage time to hit solve time, pooled across the six
+components for the first table. Median shares need not add up.
+
+    stage                  calls   hit time
+    spans                   6392     16.4%
+    isolate                30649     15.1%
+    clip                  106583      2.7%
+    restriction           720420      9.3%
+    interval-restriction  721082      6.4%
+    coefficients           45467      1.1%
+    newton                 60134      0.9%
+    krawczyk               92289      1.0%
+    roots                   6392      0.9%
+    events                  6392     82.2%
+    regular-stream          6392     81.6%
+    tighten                 2062     81.1%
+    reconstruct               11      0.5%
+    component               5314      0.4%
+    local-root              5320     80.4%
+    taylor-term            80244     39.6%
+    first-radius            5320      1.3%
+    grow-radius           182801     38.0%
+    enclosure               5314      0.4%
+    contract                 653      0.3%
+
+    component                      hits  tighten  isolate  restrict  local-root
+    BR317_BodyNut625USS.s          1176     504     8.8%      5.6%       88.3%
+    E169_EP169Def_Wheel252A.s      1278     558     6.2%      4.5%       88.9%
+    TSD03032.s                     1235     521    12.0%      7.5%       84.2%
+    TSD01695.s                      681       0    73.0%     42.0%        9.8%
+    TSD02973.s                     1322     346    35.4%     20.6%       55.8%
+    MI107D_BearingCage.s            700     133    50.3%     28.3%       38.4%
+
+Tighten counts attempts on complete regular selections with
+overlapping distance intervals and no unresolved box or existing
+event. Reconstruct covers the other regular stream attempts.
+Hits used 98.5 to 99.3 percent of successful solve time. Tightening
+alone used 79.8 to 85.2 percent of hit solve time. The ordinary
+Newton and Krawczyk checks were small by comparison.
+The expensive local proof builds expansion Taylor coefficients,
+then seeks the largest certificate. First-radius counts trials
+through first success or failure of the search. Grow-radius
+counts subsequent trials, including a possible failed last step.
+That is 34.4 extra trials per local-root call across all hits.
+
+The exact radius limits a second interval enclosure search.
+Returning the first certificate unconditionally may prevent
+that enclosure from succeeding. The existing 653 contraction
+attempts occur in a later resolver. They cannot avoid this work.
+The tightening population is a target for an earlier bounded
+trial. Its eligibility and speedup have not been established.
+
+Summed rt SHOT CPU seconds across the same six components
+
+    trial     off       1       prepared
+    1        24.406   22.156      21.219
+    2        28.359   27.891      34.016
+    3        20.281   22.125      20.500
+
+Host load varied. These trials do not resolve profiler overhead.
+The original aggregate profiler also put 81 to 86 percent of
+prepared time in events across all outcomes. Fine timers affect
+short stages more. Use capture and profiling off for speed tests.
+
+With detailed profiling and capture enabled together at K=2048,
+all six images and all 10723 calls matched the pre-instrumentation
+refine-contract archives. Compared by instance, pixel, level and
+ray, including preparation decisions, first stop, published path
+and ordered endpoints. No edits to solver decisions or tolerances.
+
 2026-12-28 BOUNDED REGULAR EVENT CONTRACTION
 
 LIBRT_BREP_EVENT_CONTRACTION=1 opts into a single retry in the

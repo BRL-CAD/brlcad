@@ -13,7 +13,7 @@ execute_process(
     "${CMAKE_COMMAND}" -E env
     "LIBRT_CACHE=off"
     "LIBRT_BREP_SOLVER="
-    "LIBRT_BREP_PROFILE=1"
+    "LIBRT_BREP_PROFILE=prepared"
     "LIBRT_BREP_CAPTURE=2"
     "LIBRT_BREP_ROUTE_DIRECT="
     "LIBRT_BREP_ROUTE_PUBLISH="
@@ -63,6 +63,46 @@ function(require_capture path reason expected)
 endfunction()
 require_capture(prepared 0 "${selected_rays}")
 require_capture(fast 6 "${uncertified_rays}")
+
+# Match final dispositions, even when a shot took several passes. Exclusive
+# times must partition the solve exactly, independent of clock resolution.
+function(require_detail group path hit)
+  string(REGEX MATCHALL
+    "BREP_CAPTURE_V2 group ${path} [0-9]+ [0-9]+ ${hit} [^ ]+ [0-9]+"
+    captures "${profile_log}")
+  set(expected 0)
+  foreach(capture IN LISTS captures)
+    string(REGEX MATCH "[0-9]+$" count "${capture}")
+    math(EXPR expected "${expected} + ${count}")
+  endforeach()
+
+  set(prefix "BREP prepared detail group=${group} stage=")
+  string(REGEX MATCH "${prefix}solve calls=([0-9]+) total-ns=([0-9]+)"
+    solve "${profile_log}")
+  set(total "${CMAKE_MATCH_2}")
+  if(NOT solve OR NOT expected OR NOT CMAKE_MATCH_1 EQUAL expected)
+    message(FATAL_ERROR "Expected ${expected} prepared ${group} solves, got ${solve}")
+  endif()
+  string(REGEX MATCHALL
+    "${prefix}[a-z-]+ calls=[0-9]+ total-ns=[0-9]+ self-ns=[0-9]+"
+    rows "${profile_log}")
+  set(accounted 0)
+  foreach(row IN LISTS rows)
+    string(REGEX MATCH "[0-9]+$" elapsed "${row}")
+    math(EXPR accounted "${accounted} + ${elapsed}")
+  endforeach()
+  if(NOT accounted EQUAL total)
+    message(FATAL_ERROR "Prepared ${group} accounted for ${accounted} of ${total} ns")
+  endif()
+endfunction()
+require_detail(hit prepared 1)
+require_detail(miss prepared 0)
+require_detail(fallback fast "[01]")
+foreach(stage isolate restriction krawczyk local-root taylor-term first-radius grow-radius)
+  if(NOT profile_log MATCHES "BREP prepared detail group=hit stage=${stage} calls=[1-9]")
+    message(FATAL_ERROR "Missing prepared hit timings for ${stage}")
+  endif()
+endforeach()
 
 function(require_histogram reason name metric unit finite_max expected_rays)
   string(REGEX MATCH
