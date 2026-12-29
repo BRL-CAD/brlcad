@@ -11,6 +11,73 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS COTTER TRIM CHART TRANSFER
+
+rt_brep_ray --crossing-study now reports the NURBS and trim UV
+enclosures, chart, whole-cell parity, join gap and work per prepared
+root. Raw observations retain point parity only. No change to the
+production chart gate or published results.
+
+Reuse the tight support contraction. On open nonsingular direct
+ON_RevSurface faces with an ON_LineCurve profile, the line parameter
+is unchanged. Each angular piece is one rational quadratic. For
+angular fraction f and piece half sweep h, its normalized Bezier
+parameter is sin(h*f)/(sin(h*f)+sin(h*(1-f))). This is increasing
+since h*sin(h) is positive. Use the scalar inverse to propose padded
+endpoints only. Bound both forward images with outward interval
+arithmetic and alternating sine sums. They must strictly bracket
+the entire contracted local interval in one piece. Check the mapped
+rectangle against the trim tree and the independent loop test.
+This establishes parameter transfer for the analytic conversion.
+It does not bound arbitrary changes to the surface during conversion
+or establish complete coverage of a shot.
+
+Rechecked both source directions on 45 disputed lines from six
+validated FCStd solids. At depth 2 the 34 disputed cotter shots
+had 210 prepared roots. All 104 identity and 106 mapped boxes gave
+the expected trim classification. Of the mapped boxes 68 were
+interior and 38 exterior. All 106 were disjoint from their original
+NURBS coordinate rectangles. The maximum angular shift was 0.01513
+in chart units. At most 146 trim visits per shot and a maximum join
+gap of 9.85e-15. Full M1917 and subset crossing reports agreed.
+
+Of 534 prepared roots on the disputed lines, 120 needed the open
+line-revolution map. All transferred. An independent OpenNURBS
+point conversion on a 3 by 3 grid per box landed inside the trim
+rectangle in all 1080 checks. Maximum surface discrepancy 3.83e-13
+mm. These are consistency checks only. The survey exercised one
+and two angular spans. Periodic charts remain excluded (62 roots).
+The arc test also checks four spans, reversed and rescaled domains,
+bad span layouts and boxes incident on a knot.
+
+An isolated build admitted this map only for exterior-guarded
+requests and their support checks. Kept regular coverage, spacing,
+trim budget, reversal and stream guards. Compared to the saved
+depth 2 exterior-guarded results at 0.0005 mm model tolerance
+
+    Part                         shots    prior errors   pilot errors
+    FC174_Def_FanAdjustCotter     1112              34              4
+    IZ144Def_UnitCam              1120              10              8
+    ICC_DefDriverCap              1120               4              2
+    Eight other parts             8960              41             41
+    All                          12312              89             55
+
+All 34 changed shots matched both references within 2.54e-8 mm.
+No regressions observed. Sixteen extra prepared requests. Cotter
+recovered 18 shortened partitions and 12 with spurious splits.
+The 0.005497 mm first chord on f28-6--0.0005 survived correction
+of the second interval. Full database replay confirmed all 34
+cotter outcomes. Both directions of f33-16--1e-05 and f31-31--0.0005
+have trimmed observations only 0.000362 and 0.000446 mm from a
+neighbor. Both fail the 0.001 mm separation guard. Keep that guard.
+Driver cap f9-5--1e-05 still has unresolved boxes despite successful
+transfer. See bench/brep_m1917_oblique.csv for the added controls.
+
+Of the 55 remaining errors, 34 had a periodic root and 33 had at
+least one unresolved box. Sixteen had both. The other four were the
+cotter spacing cases. A periodic chart extension alone could therefore
+address at most 18 of these shots under the same coverage rules.
+
 2026-12-29 WINDOWS GUARDED EXTERIOR RECOVERY
 
 Use exterior-guarded in brep_capture.py. This adds

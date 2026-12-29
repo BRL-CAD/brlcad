@@ -376,6 +376,26 @@ extern "C" RT_EXPORT const char *_rt_brep_trim_point_test(
     const ON_BrepFace *face, const double uv[2], double *gap);
 
 
+extern "C" RT_EXPORT bool _rt_brep_arc_enclosure_test(
+    const ON_Interval &domain, const ON_Interval &angle, size_t count,
+    size_t index, const ON_Interval &local, ON_Interval &result);
+
+
+struct brep_trim_cell_study {
+    const char *chart = "unsupported";
+    const char *status = "unavailable";
+    ON_Interval nurbs[2] = {ON_Interval::EmptyInterval, ON_Interval::EmptyInterval};
+    ON_Interval trim[2] = {ON_Interval::EmptyInterval, ON_Interval::EmptyInterval};
+    double gap = 0.0;
+    size_t visited = 0;
+};
+
+
+extern "C" RT_EXPORT brep_trim_cell_study _rt_brep_trim_cell_test(
+    const struct brep_specific *bs, const fastf_t origin[3], const fastf_t direction[3],
+    const struct rt_brep_trace_local_root *root);
+
+
 struct brep_closure_study {
     const char *status = "unavailable";
     double width = 0.0;

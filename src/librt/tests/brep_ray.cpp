@@ -10104,6 +10104,37 @@ check_status2_arc_parameter_map()
 	    continue;
 	}
 	const ON_Interval domain = curve.Domain();
+	// Check finite boxes against independently evaluated curve points.
+	// No bracket may straddle a span boundary or accept a wrong layout.
+	const size_t spans = (size_t)nurbs.SpanCount();
+	const ON_Interval sweep = curve.m_arc.Domain();
+	ON_Interval bracket;
+	const ON_Interval interior(0.125, 0.375);
+	if (_rt_brep_arc_enclosure_test(domain, sweep, spans, 0, ON_Interval(0.0, 0.5), bracket) ||
+		_rt_brep_arc_enclosure_test(domain, sweep, spans, 0, ON_Interval(0.5, 1.0), bracket) ||
+		_rt_brep_arc_enclosure_test(domain, sweep, spans + 1, 0, interior, bracket) ||
+		_rt_brep_arc_enclosure_test(domain, sweep, spans, spans, interior, bracket)) {
+	    std::printf("FAIL: unsafe arc enclosure %s\n", test.name);
+	    ++failures;
+	}
+	for (size_t i = 0; i < spans; ++i) {
+	    if (!_rt_brep_arc_enclosure_test(domain, sweep, spans, i, interior, bracket)) {
+		std::printf("FAIL: arc enclosure %s span=%zu\n", test.name, i);
+		++failures;
+		continue;
+	    }
+	    for (double t : {interior.Min(), interior.Mid(), interior.Max()}) {
+		const double u = domain.ParameterAt((i + t) / spans);
+		double v;
+		if (!curve.GetCurveParameterFromNurbFormParameter(u, &v) ||
+			!bracket.Includes(v, true) ||
+			curve.PointAt(v).DistanceTo(nurbs.PointAt(u)) >
+			    8192.0 * DBL_EPSILON * std::max(1.0, test.radius)) {
+		    std::printf("FAIL: arc enclosure witness %s span=%zu\n", test.name, i);
+		    ++failures;
+		}
+	    }
+	}
 	double previous = -DBL_MAX;
 	for (size_t sample = 0; sample < sample_count; ++sample) {
 	    const double fraction = (double)sample / (sample_count - 1);
@@ -25976,15 +26007,20 @@ report_shot_intervals(const shot_intervals &intervals)
 // rejected observations and recheck their UVs against the actual loops.
 // A point classification does not certify the surrounding root box.
 static bool
-report_crossings(const ON_Brep &brep, const sampled_ray &ray,
+report_crossings(const brep_specific &bs, const sampled_ray &ray,
     const rt_brep_shot_trace &trace, size_t shot, const shot_intervals &fast)
 {
+    const auto &brep = *bs.brep;
+    static constexpr char cell_fields[] =
+	",chart,cell_status,nurbs_u_min,nurbs_u_max,nurbs_v_min,nurbs_v_max,"
+	"trim_u_min,trim_u_max,trim_v_min,trim_v_max,cell_gap,cell_visits";
+    const std::string blank_cell(std::count(std::begin(cell_fields), std::end(cell_fields), ','), ',');
     static constexpr char root_fields[] =
 	",face,t,normal_dot,hit_class,trim_status,adjacent_face,trim_distance,u,v,"
 	"parity,join_gap,x,y,z,residual_mm";
     if (!shot)
 	std::cout << "shot,fast_mm,fallback,truncated,unresolved,unmatched_enter,unmatched_leave,"
-	    "isolated_grazing,stage" << root_fields << '\n';
+	    "isolated_grazing,stage" << root_fields << cell_fields << '\n';
     const bool truncated = trace.root_overflow || trace.local_root_overflow ||
 	trace.surface_box_overflow || trace.fixed_hit_overflow || trace.fixed_leaf_overflow ||
 	trace.surface_workspace_exhausted;
@@ -26016,20 +26052,33 @@ report_crossings(const ON_Brep &brep, const sampled_ray &ray,
 	    << ',' << root.hit_class << ',' << root.trim_status << ',' << root.adjacent_face_index
 	    << ',' << root.trim_distance << ',' << uv[0] << ',' << uv[1]
 	    << ',' << parity << ',' << gap << ',' << point.x << ',' << point.y << ',' << point.z
-	    << ',' << point.DistanceTo(target) << '\n';
+	    << ',' << point.DistanceTo(target);
 	return true;
     };
     if (!trace.stored_roots && !trace.stored_local_roots) {
 	prefix("empty");
-	std::cout << std::string(std::count(std::begin(root_fields), std::end(root_fields), ','), ',') << '\n';
+	std::cout << std::string(std::count(std::begin(root_fields), std::end(root_fields), ','), ',')
+	    << blank_cell << '\n';
     }
-    for (size_t i = 0; i < trace.stored_roots; ++i)
+    for (size_t i = 0; i < trace.stored_roots; ++i) {
 	if (!report("raw", trace.roots[i], trace.roots[i].uv))
 	    return false;
+	std::cout << blank_cell << '\n';
+    }
     for (size_t i = 0; i < trace.stored_local_roots; ++i) {
 	const auto &root = trace.local_roots[i];
 	if (!root.evaluation_valid || !report("prepared", root, root.surface_uv))
 	    return false;
+	const auto study = _rt_brep_trim_cell_test(&bs, ray.origin, ray.direction, &root);
+	std::cout << ',' << study.chart << ',' << study.status;
+	for (const auto *cell : {study.nurbs, study.trim}) {
+	    if (cell[0].IsIncreasing() && cell[1].IsIncreasing())
+		std::cout << ',' << cell[0].Min() << ',' << cell[0].Max()
+		    << ',' << cell[1].Min() << ',' << cell[1].Max();
+	    else
+		std::cout << ",,,,";
+	}
+	std::cout << ',' << study.gap << ',' << study.visited << '\n';
     }
     return std::cout.good();
 }
@@ -26067,7 +26116,7 @@ replay_census(soltab *solid, prepared_model &model, const sampled_ray &ray,
     rt_brep_midpoint_guide refine(rt_brep_midpoint_guide::policy::refinement);
     if (crossings)
 	return shoot_brep_trace(solid, model.rtip, &model.resp, ray, trace, &refine) >= 0 &&
-	    report_crossings(*bs->brep, ray, trace, shot, fast);
+	    report_crossings(*bs, ray, trace, shot, fast);
     const bool refine_first = shot % 2;
     for (bool guided : {refine_first, !refine_first}) {
 	shot_intervals actual;

@@ -9,6 +9,20 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE COTTER TRIM CHART STUDY
+
+* Implement the bounded line-revolution map behind a separate
+  opt-in exterior recovery policy. Share the diagnostic proof.
+  Restrict both request and support checks to open nonsingular
+  charts with a direct line profile. Preserve identity behavior
+  and the existing refusal of periodic charts. Keep the original
+  trim budget, separation, direction and reversal checks.
+* Verify transposed faces and subdivision boundaries. Benchmark
+  against exterior-guarded on ordinary views and disputed shots.
+  Require the 34 pilot corrections and preserve all previous
+  recoveries, thin chords and unresolved controls. Keep periodic
+  chart handling separate until its benefit and safety are known.
+
 2026-12-29 AFTER GUARDED EXTERIOR RECOVERY
 
 * Keep exterior-guarded opt-in. Investigate whether a bounded UV

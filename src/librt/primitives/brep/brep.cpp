@@ -1477,6 +1477,17 @@ brep_parameter_round_trip_close(double first, double second,
 static constexpr std::equal_to<double> brep_exact_equal{};
 
 
+static constexpr double BREP_PARAMETER_MAP_ULPS = 4096.0;
+
+
+static size_t
+brep_arc_span_count(double angle)
+{
+    const double span_limit = (0.5 + ON_SQRT_EPSILON) * ON_PI;
+    return angle <= span_limit ? 1 : (angle <= 2.0 * span_limit ? 2 : 4);
+}
+
+
 /* ON_ArcCurve::GetNurbForm() represents each at-most-pi/2 angular piece as a
  * rational quadratic Bezier and then affinely maps its knot vector onto the
  * curve domain.  Express that parameter map directly.  In particular, avoid
@@ -1494,7 +1505,7 @@ brep_arc_nurbs_parameter_map(const ON_Interval &domain, double angle,
 	return false;
     const double domain_scale = std::max(1.0,
 	std::max(fabs(domain.Min()), fabs(domain.Max())));
-    const double domain_tolerance = 4096.0 * DBL_EPSILON * domain_scale;
+    const double domain_tolerance = BREP_PARAMETER_MAP_ULPS * DBL_EPSILON * domain_scale;
     if (input < domain.Min() - domain_tolerance ||
 	    input > domain.Max() + domain_tolerance)
 	return false;
@@ -1507,9 +1518,7 @@ brep_arc_nurbs_parameter_map(const ON_Interval &domain, double angle,
 	return true;
     }
 
-    const double span_limit = (0.5 + ON_SQRT_EPSILON) * ON_PI;
-    const int span_count = angle <= span_limit ? 1 :
-	(angle <= 2.0 * span_limit ? 2 : 4);
+    const int span_count = (int)brep_arc_span_count(angle);
     double scaled = normalized * span_count;
     int span_index = (int)floor(scaled);
     if (span_index >= span_count)
@@ -1542,8 +1551,8 @@ brep_arc_nurbs_parameter_map(const ON_Interval &domain, double angle,
 	local = 2.0 * atan2(numerator, denominator) / span_angle;
     }
     if (!std::isfinite(local) ||
-	    local < -4096.0 * DBL_EPSILON ||
-	    local > 1.0 + 4096.0 * DBL_EPSILON)
+	    local < -BREP_PARAMETER_MAP_ULPS * DBL_EPSILON ||
+	    local > 1.0 + BREP_PARAMETER_MAP_ULPS * DBL_EPSILON)
 	return false;
     local = std::max(0.0, std::min(1.0, local));
     normalized = (span_index + local) / span_count;
@@ -2441,7 +2450,7 @@ brep_routing_surface_domain_to_nurbs(const struct brep_specific *bs,
 	    std::max(fabs(minimum), std::max(fabs(maximum),
 		std::max(fabs(record->nurbs_domain[parameter].Min()),
 		    fabs(record->nurbs_domain[parameter].Max())))));
-	const double map_error = 4096.0 * DBL_EPSILON * map_scale;
+	const double map_error = BREP_PARAMETER_MAP_ULPS * DBL_EPSILON * map_scale;
 	double outward_minimum = std::nextafter(minimum - map_error,
 	    -std::numeric_limits<double>::infinity());
 	double outward_maximum = std::nextafter(maximum + map_error,
@@ -45540,6 +45549,35 @@ brep_supported_root_chart(const struct brep_specific *bs, int face)
 }
 
 
+static bool
+brep_enclose_support_root(const struct brep_specific *bs, const ON_Ray &ray,
+    const rt_brep_trace_local_root &root, brep_interval &bound, ON_Interval cell[2],
+    brep_subdivision_box &enclosure)
+{
+    int sign;
+    if (!brep_trace_tight_local_event_mode(bs, ray, root, false, false,
+	    bound.minimum, bound.maximum, sign, nullptr, nullptr, &enclosure))
+	return false;
+    const auto &span = bs->surface_spans[root.span_index];
+    for (int d = 0; d < 2; ++d) {
+	const auto uv = brep_enclosure_domain(span.surface_domain[d], enclosure, d);
+	cell[d] = ON_Interval(uv.minimum, uv.maximum);
+    }
+    return true;
+}
+
+
+static const char *
+brep_root_cell_classification(const brep_specific *bs, const rt_brep_trace_local_root &root,
+    const ON_Interval cell[2], bool independent_trim)
+{
+    bool trimmed;
+    if (!bs->ctrees[root.face_index]->classifyCell(cell[0], cell[1], 0.0, trimmed))
+	return independent_trim ? nullptr : "indeterminate";
+    return root.trim_status == (trimmed ? 1 : 0) ? nullptr : "disagree";
+}
+
+
 // Return the first failed check so that a trim ambiguity is distinct
 // from failure to enclose a transverse support root.
 static const char *
@@ -45552,19 +45590,9 @@ brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
 	return "chart";
 
     brep_subdivision_box enclosure;
-    int sign;
-    if (!brep_trace_tight_local_event_mode(bs, ray, root, false, false,
-	    bound.minimum, bound.maximum, sign, nullptr, nullptr, &enclosure))
+    if (!brep_enclose_support_root(bs, ray, root, bound, cell, enclosure))
 	return "support";
-    const auto &span = bs->surface_spans[root.span_index];
-    for (int d = 0; d < 2; ++d) {
-	const auto uv = brep_enclosure_domain(span.surface_domain[d], enclosure, d);
-	cell[d] = ON_Interval(uv.minimum, uv.maximum);
-    }
-    bool trimmed;
-    if (!bs->ctrees[face]->classifyCell(cell[0], cell[1], 0.0, trimmed))
-	return independent_trim ? nullptr : "indeterminate";
-    return root.trim_status == (trimmed ? 1 : 0) ? nullptr : "disagree";
+    return brep_root_cell_classification(bs, root, cell, independent_trim);
 }
 
 
@@ -45759,6 +45787,155 @@ _rt_brep_trim_point_test(const ON_BrepFace *face, const double uv[2], double *ga
     size_t visited = 0;
     *gap = 0.0;
     return brep_trim_cell_parity(*face, cell, visited, *gap);
+}
+
+
+// On [0,1] the alternating sine series has decreasing terms. In nested
+// form the remaining factor at degree 17 lies in [0,1], enclosing both
+// adjacent partial sums without relying on a libm rounding guarantee.
+static brep_interval
+brep_small_sine(const brep_interval &x)
+{
+    const auto square = brep_interval_multiply(x, x);
+    brep_interval factor = {0.0, 1.0};
+    // At x = 1 the first uncertain term is at most 1/17!.
+    constexpr int remainder_degree = 17;
+    for (int degree = remainder_degree; degree >= 3; degree -= 2) {
+	const double coefficient = -1.0 / (degree * (degree - 1));
+	factor = brep_interval_add({1.0, 1.0}, brep_interval_multiply(
+	    brep_interval_expanded(coefficient, coefficient),
+	    brep_interval_multiply(square, factor)));
+    }
+    return brep_interval_multiply(x, factor);
+}
+
+
+// A quadratic arc's local NURBS parameter at angular fraction f is
+// sin(h*f) / (sin(h*f) + sin(h*(1-f))), h the half sweep. Its derivative
+// has the sign of h*sin(h). Use the scalar inverse only to propose a
+// bracket. Prove strict separation in the forward direction at both ends.
+extern "C" bool
+_rt_brep_arc_enclosure_test(const ON_Interval &domain, const ON_Interval &angle,
+    size_t count, size_t index, const ON_Interval &local, ON_Interval &result)
+{
+    if (!brep_status2_finite_domain(domain) || !brep_status2_finite_domain(angle) ||
+	    !brep_status2_finite_domain(local) || !(local.Min() > 0.0 && local.Max() < 1.0) ||
+	    count != brep_arc_span_count(angle.Length()) || index >= count)
+	return false;
+    const auto half = brep_interval_scale(0.5 / count,
+	brep_interval_difference(angle.Max(), angle.Min()));
+    if (!(half.minimum > 0.0 && half.maximum <= 1.0))
+	return false;
+
+    const double scale = std::max({1.0, fabs(domain.Min()), fabs(domain.Max())});
+    const double pad = BREP_PARAMETER_MAP_ULPS * DBL_EPSILON * scale;
+    double endpoint[2];
+    for (int side = 0; side < 2; ++side) {
+	const double seed = domain.ParameterAt((index + local[side]) / count);
+	double proposed;
+	if (!brep_arc_nurbs_parameter_map(domain, angle.Length(), seed, false, proposed))
+	    return false;
+	endpoint[side] = proposed + (side ? pad : -pad);
+	brep_interval normalized;
+	if (!brep_interval_divide(brep_interval_difference(endpoint[side], domain.Min()),
+		brep_interval_difference(domain.Max(), domain.Min()), normalized))
+	    return false;
+	const double offset = -(double)index;
+	const auto f = brep_interval_add(brep_interval_scale((double)count, normalized),
+	    {offset, offset});
+	const auto complement = brep_interval_add({1.0, 1.0}, brep_interval_scale(-1.0, f));
+	const auto a = brep_interval_multiply(half, f);
+	const auto b = brep_interval_multiply(half, complement);
+	if (!(a.minimum > 0.0 && a.maximum <= 1.0 && b.minimum > 0.0 && b.maximum <= 1.0))
+	    return false;
+	const auto numerator = brep_small_sine(a);
+	brep_interval mapped;
+	if (!brep_interval_divide(numerator,
+		brep_interval_add(numerator, brep_small_sine(b)), mapped) ||
+		!(side ? local.Max() < mapped.minimum : mapped.maximum < local.Min()))
+	    return false;
+    }
+    result = ON_Interval(endpoint[0], endpoint[1]);
+    return result.IsIncreasing();
+}
+
+
+// A direct line has a single span and identical profile parameters.
+// Consequently the sorted span index also identifies the angular piece,
+// including on a transposed surface. Refuse more general profile maps.
+static bool
+brep_line_revolution_chart(const ON_RevSurface *rev, const brep_face_record &record)
+{
+    if (record.nurb_form_status != 2 || !record.status2_revolution_interval_map ||
+	    !rev || !ON_LineCurve::Cast(rev->m_curve) ||
+	    rev->Domain(0) != record.nurbs_domain[0] || rev->Domain(1) != record.nurbs_domain[1])
+	return false;
+    // GetNurbForm can snap an entire end row to the revolution axis.
+    for (int side = 0; side < 4; ++side)
+	if (rev->IsSingular(side))
+	    return false;
+    return true;
+}
+
+
+extern "C" brep_trim_cell_study
+_rt_brep_trim_cell_test(const struct brep_specific *bs, const fastf_t origin[3],
+    const fastf_t direction[3], const struct rt_brep_trace_local_root *root)
+{
+    brep_trim_cell_study study;
+    if (!bs || !bs->brep || !origin || !direction || !root || root->face_index < 0 ||
+	    root->face_index >= bs->brep->m_F.Count())
+	return study;
+    const int face_index = root->face_index;
+    const auto &face = bs->brep->m_F[face_index];
+    const auto *record = brep_face_surface_record(bs, face_index);
+    if (!record || !record->supported || (size_t)face_index >= bs->ctrees.size() ||
+	    !bs->ctrees[face_index])
+	return study;
+    if (brep_periodic_trim_chart(face)) {
+	study.chart = "periodic";
+	return study;
+    }
+    const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
+    if (record->nurb_form_status == 1)
+	study.chart = "identity";
+    else if (brep_line_revolution_chart(rev, *record))
+	study.chart = "line-revolution";
+    else
+	return study;
+
+    const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
+    brep_interval bound;
+    brep_subdivision_box enclosure;
+    if (!brep_enclose_support_root(bs, ray, *root, bound, study.nurbs, enclosure) ||
+	    !(bound.minimum <= root->dist && root->dist <= bound.maximum)) {
+	study.status = "support";
+	return study;
+    }
+    ON_Interval cell[2] = {study.nurbs[0], study.nurbs[1]};
+    if (record->nurb_form_status == 2) {
+	const int d = rev->m_bTransposed ? 1 : 0;
+	const ON_Interval local(enclosure.minimum[d], enclosure.maximum[d]);
+	if (!_rt_brep_arc_enclosure_test(rev->m_t, rev->m_angle, record->span_count,
+		(size_t)root->span_index - record->span_begin, local, cell[d])) {
+	    study.status = "bracket";
+	    return study;
+	}
+    }
+    for (int d = 0; d < 2; ++d) {
+	const auto domain = face.Domain(d);
+	if (!cell[d].IsIncreasing() || !(domain.Min() < cell[d].Min() &&
+		cell[d].Max() < domain.Max())) {
+	    study.status = "boundary";
+	    return study;
+	}
+    }
+    study.trim[0] = cell[0];
+    study.trim[1] = cell[1];
+    study.status = brep_root_cell_classification(bs, *root, cell, true);
+    if (!study.status)
+	study.status = brep_trim_cell_parity(face, cell, study.visited, study.gap);
+    return study;
 }
 
 

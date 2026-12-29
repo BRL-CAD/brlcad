@@ -266,27 +266,46 @@ class CaptureTest(unittest.TestCase):
 
     def test_crossing_study(self):
         shots, _, _ = self.render_shots(self.component, 8, "fast")
-        hit = next(shots[key][0] for key in sorted(shots) if shots[key][0]["endpoints"])
-        # Follow a production hit with a ray pointing away from the fixture.
-        data = " ".join(map(str, hit["ray"])) + "\n100000 100000 100000 1 0 0\n"
+        hits = [shots[key][0] for key in sorted(shots) if shots[key][0]["endpoints"]]
+        # Follow the production hits with a ray pointing away from the fixture.
+        data = "".join(" ".join(map(str, hit["ray"])) + "\n" for hit in hits)
+        data += "100000 100000 100000 1 0 0\n"
         command = [self.replay, "--surface-tree-depth=2", "--crossing-study",
                    self.db, self.component, "0.0005"]
-        result = subprocess.run(command, env=brep_capture.environment("fast", 2, 64),
+        result = subprocess.run(command, env=brep_capture.environment("exterior-guarded", 2, 64),
                                 input=data, text=True, capture_output=True, check=True)
         rows = list(csv.DictReader(result.stdout.splitlines()))
-        self.assertEqual({r["shot"] for r in rows}, {"0", "1"})
-        self.assertEqual([r["stage"] for r in rows if r["shot"] == "1"], ["empty"])
+        self.assertEqual({int(r["shot"]) for r in rows}, set(range(len(hits) + 1)))
+        self.assertEqual([r["stage"] for r in rows if int(r["shot"]) == len(hits)], ["empty"])
         raw = [r for r in rows if r["stage"] == "raw"]
         self.assertTrue(raw)
         for row in rows:
             self.assertNotIn(None, row)
             self.assertNotIn(None, row.values())
             self.assertEqual(row["truncated"], "0")
-            expected = hit["endpoints"] if row["shot"] == "0" else []
+            shot = int(row["shot"])
+            expected = hits[shot]["endpoints"] if shot < len(hits) else []
             self.assert_close_endpoints(expected, list(map(float, row["fast_mm"].split())))
+            if row["stage"] != "prepared":
+                self.assertFalse(row["chart"] or row["cell_status"] or row["trim_u_min"])
         for row in raw:
             self.assertTrue(row["parity"])
             self.assertLessEqual(float(row["residual_mm"]), 5e-6)
+        prepared = [r for r in rows if r["stage"] == "prepared"]
+        self.assertTrue(any(r["chart"] == "identity" and r["trim_u_min"] for r in prepared))
+        self.assertTrue(any(r["chart"] == "periodic" for r in prepared))
+        for row in prepared:
+            self.assertTrue(row["chart"] and row["cell_status"])
+            if not row["trim_u_min"]:
+                self.assertIn(row["cell_status"], ("unavailable", "support", "bracket", "boundary"))
+                continue
+            for axis in ("u", "v"):
+                for chart in ("nurbs", "trim"):
+                    prefix = f"{chart}_{axis}"
+                    self.assertLess(float(row[prefix + "_min"]), float(row[prefix + "_max"]))
+                if row["chart"] == "identity":
+                    for end in ("min", "max"):
+                        self.assertEqual(row[f"trim_{axis}_{end}"], row[f"nurbs_{axis}_{end}"])
 
     def test_near_hit_audit(self):
         for policy in ("near-hit-audit", "paired-discard-audit"):
