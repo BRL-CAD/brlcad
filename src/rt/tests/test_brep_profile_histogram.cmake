@@ -13,7 +13,7 @@ execute_process(
     "${CMAKE_COMMAND}" -E env
     "LIBRT_CACHE=off"
     "LIBRT_BREP_SOLVER="
-    "LIBRT_BREP_PROFILE=prepared"
+    "LIBRT_BREP_PROFILE=restrictions"
     "LIBRT_BREP_EARLY_CONTRACTION=1"
     "LIBRT_BREP_EVENT_CONTRACTION="
     "LIBRT_BREP_CAPTURE=2"
@@ -107,6 +107,28 @@ foreach(stage isolate restriction krawczyk early-accepted early-rejected
     message(FATAL_ERROR "Missing prepared hit timings for ${stage}")
   endif()
 endforeach()
+
+# Each bounded restriction has one caller and at most one shape.
+# Identity domains use neither axis. Opportunities may overlap.
+string(REGEX MATCH "BREP prepared detail group=hit stage=restriction calls=([0-9]+)"
+  restriction_match "${profile_log}")
+set(restrictions "${CMAKE_MATCH_1}")
+set(classified 0)
+foreach(use pending clipped child distance other)
+  string(REGEX MATCH
+    "BREP restriction work group=hit use=${use} calls=([0-9]+) u-only=([0-9]+) v-only=([0-9]+) both=([0-9]+) same-u=([0-9]+) screened=([0-9]+)"
+    work "${profile_log}")
+  if(work)
+    math(EXPR classified "${classified} + ${CMAKE_MATCH_1}")
+    math(EXPR restricted "${CMAKE_MATCH_2} + ${CMAKE_MATCH_3} + ${CMAKE_MATCH_4}")
+    if(restricted GREATER CMAKE_MATCH_1 OR CMAKE_MATCH_5 GREATER CMAKE_MATCH_4 OR CMAKE_MATCH_6 GREATER CMAKE_MATCH_1)
+      message(FATAL_ERROR "Inconsistent restriction counts in ${work}")
+    endif()
+  endif()
+endforeach()
+if(NOT classified EQUAL restrictions)
+  message(FATAL_ERROR "Classified ${classified} of ${restrictions} hit restrictions")
+endif()
 
 function(require_histogram reason name metric unit finite_max expected_rays)
   string(REGEX MATCH

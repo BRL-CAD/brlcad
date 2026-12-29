@@ -5807,6 +5807,30 @@ enum outcome { hit, miss, fallback, outcome_count };
 static counter totals[outcome_count][stage_count];
 static std::mutex merge_mutex;
 
+// Isolation alone can reuse a restricted U net across multiple V
+// ranges. Key it by equation and reset it when the source span changes.
+// Child inputs are already restricted and must never share this key.
+enum restriction_use { pending, clipped, child, distance_bound, other, use_count };
+struct restriction_row {
+    uint64_t calls;
+    uint64_t u_only;
+    uint64_t v_only;
+    uint64_t both;
+    uint64_t same_u;
+    uint64_t screened;
+};
+
+struct restriction_sample {
+    restriction_row rows[use_count];
+    struct u_range {
+	double minimum, maximum;
+    } last[2];
+};
+
+static thread_local restriction_sample *study = nullptr;
+static restriction_row restriction_totals[outcome_count][use_count];
+
+
 class scope;
 static thread_local scope *active = nullptr;
 
@@ -5861,12 +5885,19 @@ template <typename Operation>
 static int
 measure(const brep_hit_workspace &hits, Operation operation)
 {
-    static const bool enabled = []() {
+    enum class mode { off, prepared, restrictions };
+    static const mode selected = []() {
 	const char *setting = getenv("LIBRT_BREP_PROFILE");
-	return setting && BU_STR_EQUAL(setting, "prepared");
+	if (setting && BU_STR_EQUAL(setting, "restrictions"))
+	    return mode::restrictions;
+	return setting && BU_STR_EQUAL(setting, "prepared") ? mode::prepared : mode::off;
     }();
-    if (!enabled)
+    if (selected == mode::off)
 	return operation();
+
+    restriction_sample work = {};
+    auto *outer = study;
+    study = selected == mode::restrictions ? &work : nullptr;
 
     counter sample[stage_count] = {};
     int result;
@@ -5874,6 +5905,7 @@ measure(const brep_hit_workspace &hits, Operation operation)
 	scope timer(solve, sample);
 	result = operation();
     }
+    study = outer;
     const outcome group = result != RT_BREP_PREPARED_FALLBACK_NONE ?
 	fallback : (hits.empty() ? miss : hit);
     // Merge once, outside the measured interval, even with deferred folds.
@@ -5883,6 +5915,18 @@ measure(const brep_hit_workspace &hits, Operation operation)
 	dst.calls += sample[i].calls;
 	dst.total += sample[i].total;
 	dst.self += sample[i].self;
+    }
+    if (selected == mode::restrictions) {
+	for (size_t i = 0; i < use_count; ++i) {
+	    auto &dst = restriction_totals[group][i];
+	    const auto &row = work.rows[i];
+	    dst.calls += row.calls;
+	    dst.u_only += row.u_only;
+	    dst.v_only += row.v_only;
+	    dst.both += row.both;
+	    dst.same_u += row.same_u;
+	    dst.screened += row.screened;
+	}
     }
     return result;
 }
@@ -5900,6 +5944,8 @@ report()
 	"local-root", "taylor-term", "first-radius", "grow-radius",
 	"enclosure", "contract", "early-accepted", "early-rejected", "partition"
     };
+    static const char *const uses[] = {"pending", "clipped", "child", "distance", "other"};
+    static_assert(sizeof(uses)/sizeof(uses[0]) == use_count, "missing restriction use");
     static_assert(sizeof(groups)/sizeof(groups[0]) == outcome_count, "missing group");
     static_assert(sizeof(names)/sizeof(names[0]) == stage_count, "missing stage");
     for (size_t g = 0; g < outcome_count; ++g) {
@@ -5911,6 +5957,16 @@ report()
 		    (unsigned long long)value.calls,
 		    (unsigned long long)value.total,
 		    (unsigned long long)value.self);
+	}
+	for (size_t i = 0; i < use_count; ++i) {
+	    const auto &row = restriction_totals[g][i];
+	    if (row.calls)
+		bu_log("BREP restriction work group=%s use=%s calls=%llu "
+		    "u-only=%llu v-only=%llu both=%llu same-u=%llu screened=%llu\n",
+		    groups[g], uses[i], (unsigned long long)row.calls,
+		    (unsigned long long)row.u_only, (unsigned long long)row.v_only,
+		    (unsigned long long)row.both, (unsigned long long)row.same_u,
+		    (unsigned long long)row.screened);
 	}
     }
 }
@@ -12288,11 +12344,70 @@ brep_scalar_surface_identity_error(const double *input, int u_order,
 }
 
 
+// A convex de Casteljau step preserves the incoming absolute error.
+// Each axis takes at most two splits. For binary64, let M bound the
+// original controls and be at least DBL_MIN to cover subnormal rounding.
+// At most 60 levels (orders <= 16) keep intermediate magnitudes below
+// 2M. In units of epsilon*M, rounding the local split ratio costs at
+// most 4, its complement 2, the two products 4 and the sum 4. Allow 16
+// per level. This bound is independent of the requested subdomain.
+static double
+brep_restriction_error_bound(const double *input, int u_order, int v_order,
+    double input_error)
+{
+    double scale = DBL_MIN;
+    for (int i = 0; i < u_order * v_order; ++i)
+	scale = std::max(scale, fabs(input[i]));
+    if (scale > DBL_MAX / 2.0)
+	return INFINITY;
+    constexpr double rounding_units = 16.0;
+    const int levels = 2 * ((u_order - 1) + (v_order - 1));
+    const double roundoff = brep_interval_step(
+	rounding_units * levels * DBL_EPSILON * scale, true);
+    return brep_interval_step(input_error + roundoff, true);
+}
+
+
+// Count opportunities without feeding a wider error back into
+// clipping, correction or publication. Charge every child its own
+// incoming error. Only a sign-definite hull could omit interval work.
+static void
+brep_observe_restriction(brep_prepared_profile::restriction_use use,
+    int equation, const double *input, int u_order, int v_order, double input_error,
+    double u_minimum, double u_maximum, double v_minimum, double v_maximum,
+    const double *output)
+{
+    namespace profile = brep_prepared_profile;
+    auto &row = profile::study->rows[use];
+    const bool u = u_minimum > 0.0 || u_maximum < 1.0;
+    const bool v = v_minimum > 0.0 || v_maximum < 1.0;
+    ++row.calls;
+    row.u_only += u && !v;
+    row.v_only += v && !u;
+    row.both += u && v;
+    if (use != profile::pending && use != profile::clipped && use != profile::child)
+	return;
+    if (use != profile::child && u && v) {
+	auto &last = profile::study->last[equation];
+	if (brep_exact_equal(last.minimum, u_minimum) &&
+		brep_exact_equal(last.maximum, u_maximum))
+	    ++row.same_u;
+	last = {u_minimum, u_maximum};
+    }
+    const double error = brep_restriction_error_bound(input, u_order, v_order, input_error);
+    if (std::isfinite(error) &&
+	    brep_coefficient_hull_excluded(output, (size_t)u_order * v_order, error))
+	++row.screened;
+}
+
+
 static bool
 brep_scalar_surface_restrict_bounded(const double *input, int u_order,
     int v_order, double input_error, double u_minimum, double u_maximum,
     double v_minimum, double v_maximum, double *output,
-    double &output_error, const double *uniform_error = nullptr)
+    double &output_error, const double *uniform_error = nullptr,
+    brep_prepared_profile::restriction_use use = brep_prepared_profile::other,
+    int equation = 0)
 {
     brep_prepared_profile::scope timer(brep_prepared_profile::restriction);
     if (!input || !output || input_error < 0.0 ||
@@ -12300,6 +12415,9 @@ brep_scalar_surface_restrict_bounded(const double *input, int u_order,
 	    !brep_scalar_surface_restrict(input, u_order, v_order, u_minimum,
 		u_maximum, v_minimum, v_maximum, output))
 	return false;
+    if (brep_prepared_profile::study)
+	brep_observe_restriction(use, equation, input, u_order, v_order, input_error,
+	    u_minimum, u_maximum, v_minimum, v_maximum, output);
     if (uniform_error && std::isfinite(*uniform_error)) {
 	output_error = *uniform_error;
 	return true;
@@ -12324,30 +12442,6 @@ brep_scalar_surface_restrict_bounded(const double *input, int u_order,
 	    return false;
     }
     return true;
-}
-
-
-// A convex de Casteljau step preserves the incoming absolute error.
-// Each axis takes at most two splits. For binary64, let M bound the
-// original controls and be at least DBL_MIN to cover subnormal rounding.
-// At most 60 levels (orders <= 16) keep intermediate magnitudes below
-// 2M. In units of epsilon*M, rounding the local split ratio costs at
-// most 4, its complement 2, the two products 4 and the sum 4. Allow 16
-// per level. This bound is independent of the requested subdomain.
-static double
-brep_restriction_error_bound(const double *input, int u_order, int v_order,
-    double input_error)
-{
-    double scale = DBL_MIN;
-    for (int i = 0; i < u_order * v_order; ++i)
-	scale = std::max(scale, fabs(input[i]));
-    if (scale > DBL_MAX / 2.0)
-	return INFINITY;
-    constexpr double rounding_units = 16.0;
-    const int levels = 2 * ((u_order - 1) + (v_order - 1));
-    const double roundoff = brep_interval_step(
-	rounding_units * levels * DBL_EPSILON * scale, true);
-    return brep_interval_step(input_error + roundoff, true);
 }
 
 
@@ -15094,11 +15188,13 @@ brep_surface_box_t_range(const brep_surface_coefficients &coefficients,
 	    coefficients.ray_numerator, coefficients.order[0],
 	    coefficients.order[1], coefficients.ray_numerator_error,
 	    box.minimum[0], box.maximum[0], box.minimum[1], box.maximum[1],
-	    restricted_numerator, numerator_error) ||
+	    restricted_numerator, numerator_error, nullptr,
+	    brep_prepared_profile::distance_bound) ||
 	    !brep_scalar_surface_restrict_bounded(coefficients.weight,
 	    coefficients.order[0], coefficients.order[1],
 	    coefficients.weight_error, box.minimum[0], box.maximum[0],
-	    box.minimum[1], box.maximum[1], restricted_weight, weight_error)) {
+	    box.minimum[1], box.maximum[1], restricted_weight, weight_error,
+	    nullptr, brep_prepared_profile::distance_bound)) {
 	return false;
     }
     const size_t count = (size_t)coefficients.order[0] *
@@ -16228,6 +16324,10 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
     bool exact_refinement, bool trace_fold_certificates)
 {
     brep_prepared_profile::scope timer(brep_prepared_profile::isolate);
+    if (brep_prepared_profile::study) {
+	for (auto &last : brep_prepared_profile::study->last)
+	    last = {};
+    }
     brep_subdivision_box pending[BREP_DIRECT_SUBDIVISION_CAPACITY];
     size_t pending_count = 1;
     pending[0].minimum[0] = 0.0;
@@ -16290,7 +16390,8 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 			coefficients.order[1], coefficients.error[equation],
 			box.minimum[0], box.maximum[0], box.minimum[1],
 			box.maximum[1], restricted[equation],
-			restricted_error[equation]);
+			restricted_error[equation], nullptr,
+			brep_prepared_profile::pending, equation);
 		if (!restriction_available) {
 		    trace->surface_workspace_exhausted++;
 		    return;
@@ -16335,7 +16436,8 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 			clipped_box.minimum[0], clipped_box.maximum[0],
 			clipped_box.minimum[1], clipped_box.maximum[1],
 			next_restricted[equation],
-			next_restricted_error[equation])) {
+			next_restricted_error[equation], nullptr,
+			brep_prepared_profile::clipped, equation)) {
 		    restriction_failed = true;
 		    break;
 		}
@@ -16741,7 +16843,8 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 		coefficients.order[1], restricted_error[equation],
 		local_minimum[0], local_maximum[0], local_minimum[1],
 		local_maximum[1], next_restricted[equation],
-		next_restricted_error[equation]);
+		next_restricted_error[equation], nullptr,
+		brep_prepared_profile::child);
 	}
 	/* The first child is the next LIFO entry.  Re-restricting an enclosing
 	 * Bernstein coefficient box remains conservative while avoiding a repeat

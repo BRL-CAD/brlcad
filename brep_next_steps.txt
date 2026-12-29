@@ -9,6 +9,27 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER COEFFICIENT RESTRICTION STUDY
+
+Keep the current interval bounds for all surviving boxes.
+Broad uniform substitution changed corrector outcomes and
+increased later proof work. A cache keyed on the complete
+restriction would rarely hit on a successful solve.
+
+* The combined first-axis cache and exclusion-only uniform
+  bound reduced replay time by about 3 to 5 percent. Before
+  adopting it, compare the benefit with simpler ways to reduce
+  the cost of the interval operations themselves.
+* Start with the interval Bezier restriction in one direction.
+  Every row or column currently computes the same local split
+  ratio and complement. Test preparing these intervals once per
+  axis, preserving the original rounding and midpoint handling.
+  This can benefit both equations, children and distance controls
+  without caching coefficient nets or widening enclosures.
+* Require paired replay, unchanged work and thin chord checks.
+  Confirm any small improvement with repeated larger renders
+  under stable load, with capture and profiling off.
+
 2026-12-28 AFTER EARLY REGULAR STREAM CONTRACTION
 
 Keep early contraction opt-in. The two views accepted 4883 trials

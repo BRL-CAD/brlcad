@@ -11,6 +11,98 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 COEFFICIENT RESTRICTION STUDY
+
+Use LIBRT_BREP_PROFILE=restrictions with the refine-contract-early
+settings below for the ordinary prepared profile plus BREP
+restriction work lines. This is a diagnostic. It changes no
+solver inputs. Use the ordinary profile for timing since the
+study additionally evaluates hypothetical exclusion bounds.
+
+Each row counts bounded scalar restrictions for one outcome
+and use. Pending and clipped boxes start from the original
+ray-plane net. Child is the immediate first half from the current
+net. Distance includes numerator and weight work across phases.
+Other includes component and event work. Count each equation
+separately. Full-domain calls, if any, are calls minus u-only,
+v-only and both. Direct identity error reductions bypassing
+the bounded restriction routine are outside this population.
+
+Same-u models a one-entry cache per original equation in a
+single isolation visit. For two-axis calls remember the last U
+range, with exact endpoints. Reuse both the scalar controls and
+their individual intervals after U, before reducing to one error.
+Reset at every span. Never reuse that key for a restricted child.
+Screened counts sign-definite scalar hulls under the conservative
+directional restriction bound. Count only the three isolation
+uses. The two opportunities can overlap.
+
+Six components and two views as in the preceding benchmark.
+With the new study on, both sets of captures and images matched
+the previous early-contraction controls exactly. All outcomes
+
+    size      calls    U only    V only      both    same U  screened
+    64     805918     89570    128324    588024     68266     44345
+    96    1642844    185401    256334   1201109    131127    100746
+
+A temporary per-solve census keyed on both orders, all input
+control bits, incoming error and four subdomain limits found
+3007 repeats among 805918 calls on the 64-square view. Only 561
+of 720172 hit calls repeated (0.08 percent). There were 120003
+hit calls with a new full key but a previously seen U restriction.
+This counts potential reuse across the entire solve. The much
+smaller last-U cache above has no lookup by coefficient array.
+Do not build a general cache of completed restrictions.
+
+Temporary experiments on all 10723 archived calls, same view.
+Substitute the existing uniform de Casteljau bound for interval
+reduction. Compute once per immutable input net. For the immediate
+child recompute using the restricted controls and incoming error.
+No experiment reduced the number of endpoints. All images still
+matched. Published route and endpoint changes relative to baseline
+
+    uniform substitution        gained  lost  endpoint rays  short
+    original plane equations         5     3           3605      5
+    numerator and weight             0     5              5      0
+    immediate child                  2     3           1815      1
+    all three                        3     9           3607      6
+
+Gained and lost count prepared calls. Short counts changed rays
+with a chord at most 0.032 mm. Largest endpoint change was
+1.205e-7 mm or less. All 12 routing changes in the combined trial
+were corrector stops. The distance-only trial increased exact local
+proofs across all outcomes from 48 to 543, and late order retries
+from 653 to 1320. A conservative bound can still change clipping,
+seeding and refinement choices, and hence the published path.
+
+Narrower experiments used single-worker production replay.
+Each ray ran once per variant, rotating which variant was first
+on successive rays. Measured elapsed time inside the prepared
+solve, excluding replay I/O, capture reporting and legacy work.
+Relative to the current solver, percent less solve time
+
+    temporary variant                      64-square  96-square
+    last U net only                              3.1        1.9
+    uniform hull exclusion only                  2.4        1.6
+    last U net and hull exclusion                4.6        3.0
+    skip a wide distance enclosure               0.5        0.7
+
+Hull exclusion used the uniform bound only when all controls
+of one equation have the same strict sign beyond that error.
+Otherwise keep interval restriction. The width experiment used
+nominal restricted control quotients only to request an already
+budgeted split. It skipped 7498 and 16520 enclosures respectively.
+Never use nominal widths to certify acceptance.
+
+All variants preserved subdivision and fallback counts. In
+separate complete comparisons the combined cache and screen
+and the width experiment each matched the original decisions,
+first stops and endpoints on all 32382 calls, including 48 short
+chords. These are replay measurements under variable host load.
+Small differences need confirmation with uninstrumented renders.
+Only the observational profile remains. No experimental solve
+policy was enabled or retained.
+
 2026-12-28 EARLY REGULAR STREAM CONTRACTION
 
 LIBRT_BREP_EARLY_CONTRACTION=1 enables a bounded trial before
