@@ -25,10 +25,12 @@
 #ifndef LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H
 #define LIBRT_PRIMITIVES_BREP_BREP_LOCAL_H
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <list>
 #include <memory>
@@ -145,6 +147,30 @@ brep_matches_bound(const Hit &hit, const Root &root, double tolerance)
     return hit.face == root.face && hit.direction == root.direction &&
 	std::fabs(hit.dist - root.bound.minimum) <= tolerance &&
 	std::fabs(hit.dist - root.bound.maximum) <= tolerance;
+}
+
+
+// A corrected point on a split is only a hint. Prove uniqueness over
+// the enclosing rectangle, including any extra area from clipping.
+// Require the root in the common transverse strip so no extra area
+// can supply the existence proof. Never bridge even a one-ulp gap.
+template <typename Box, typename Enclosure>
+inline bool
+brep_adjacent_box_hull(Box &box, const Box &other, const Enclosure &tight)
+{
+    for (int d = 0; d < 2; ++d) {
+	if (!std::equal_to<double>{}(box.maximum[d], other.minimum[d]))
+	    continue;
+	const int cross = 1 - d;
+	if (!(std::max(box.minimum[cross], other.minimum[cross]) < tight.minimum[cross] &&
+		tight.maximum[cross] < std::min(box.maximum[cross], other.maximum[cross])))
+	    return false;
+	box.maximum[d] = other.maximum[d];
+	box.minimum[cross] = std::min(box.minimum[cross], other.minimum[cross]);
+	box.maximum[cross] = std::max(box.maximum[cross], other.maximum[cross]);
+	return true;
+    }
+    return false;
 }
 
 

@@ -11,6 +11,70 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS MATTOCK UNIQUENESS AUDIT
+
+Select exterior-unique-audit in brep_capture.py. This adds
+LIBRT_BREP_EXTERIOR_AUDIT=1 to exterior-transfer. Read the BREP
+exterior audit records in the policy log. On a surviving prepared
+uniqueness failure, repeat the first pass privately and the fold
+pass if deferred. Record every unresolved box, its normalized
+bounds, matching local roots, the tight proof and any candidate
+endpoints. Count each directed shot once. Nothing is published.
+
+ETMattockHead.s, depth 2, tolerance 0.0005 mm. Of 1120 survey shots
+19 disagreed with the source solid. Of these, 17 on nine lines had
+Krawczyk uniqueness as the first prepared stop. Replaying all nine
+lines in both directions on the full M1917 database reproduced the
+subset results. The reverse of f12-14-1e-05 already agreed.
+
+    Lines                                  shots  proved  accepted
+    f32-21 and f12-14                          3       3         3
+    f8-2, f32-3 and f32-22                     6       6         6
+    f10-8 and f11-9                            4       4         0
+    f27-19 and f30-27                          4       0         0
+
+On f32-21-1e-05 the forward partition starts on face 4 at
+705.052423843 mm. Face 31 span 34 at depth 24 prevents covering
+the stream. This is a clean exterior miss at 621.202726616 mm.
+The forward Krawczyk image extends to -0.00005204 in box-local U,
+so strict inclusion fails. The tight enclosure around the local
+root proves existence. The interval Jacobian has fixed determinant
+sign across the parent. The existing bounded proof therefore covers
+all four roots with no further splits. Applying the exterior checks
+restores face 22 at 621.921108462 mm and retains the face 0 exit at
+728.150323083 mm, recovering 83.131315381 mm in either direction.
+The other single box is on face 19 span 22 of f12-14-1e-05.
+
+For the next ten shots the same root matches two consecutive
+boxes on a common subdivision boundary. Require equal face, span
+and depth, an exact shared split and just one matching root for
+both. Prove uniqueness over the enclosing rectangle. The tight
+root must lie strictly inside the common transverse strip so that
+extra area from clipping cannot supply a root. On f32-22 one
+transverse bound differs by one ulp. The split is exact. Compact
+only the private trace and rebuild all regular event checks. The
+six accepted shots needed one pair each and no further splits.
+Only f32-3 deferred folds among the accepted shots. Both passes
+there agreed. All candidates still require the original exterior
+request, trim, spacing, midpoint and reverse checks.
+
+On f10-8--1e-05 the closed chart on face 5 blocks recovery.
+On f11-9-1e-05 both pairs resolve but face 32 has a joined outside
+trim gap of 1.42113e-14 against a 7.10543e-15 limit. Keep both
+refusals. The last two lines bridge voids of 6.195392 and 3.075295
+mm respectively. They have additional unmatched corrector failures
+and no retained exterior near miss. A uniqueness retry alone cannot
+address them.
+
+The 180 offset shots had 24 discrepancies. Twelve more candidates
+passed with one pair. All 21 proposed changes matched both reference
+directions within 7.21e-11 mm. Rechecking the nine survey lines and
+90 offsets against the original FCStd solid reproduced the stored
+references within 2e-9 mm. No candidates on the eight already correct
+survey uniqueness controls or on 106 targeted controls including the
+six earlier gear uniqueness recoveries. The audit left all compared
+publication decisions and endpoints unchanged.
+
 2026-12-29 WINDOWS OPT-IN EXTERIOR UV TRANSFER
 
 Select exterior-transfer in brep_capture.py. This changes only

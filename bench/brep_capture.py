@@ -47,6 +47,7 @@ REFINE_CONTRACT_EARLY = dict(REFINE_CONTRACT, EARLY_CONTRACTION="1")
 CANDIDATE = dict(SELECTIVE_INTERVALS, **REFINE_CONTRACT_EARLY)
 GRAZING_SINGLETON = dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="singleton")
 NEAR_HIT_UNIQUE = dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="unique")
+EXTERIOR_TRANSFER = dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="transfer")
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -67,7 +68,8 @@ POLICIES = {
     "grazing-singleton": GRAZING_SINGLETON,
     "near-hit-unique": NEAR_HIT_UNIQUE,
     "exterior-guarded": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="1"),
-    "exterior-transfer": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="transfer"),
+    "exterior-transfer": EXTERIOR_TRANSFER,
+    "exterior-unique-audit": dict(EXTERIOR_TRANSFER, EXTERIOR_AUDIT="1"),
     "paired-discard-audit": dict(NEAR_HIT_UNIQUE, NEAR_HIT_AUDIT="pair"),
     "near-hit-local": dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="local"),
     "near-hit-audit": dict(GRAZING_SINGLETON, NEAR_HIT_AUDIT="1"),
@@ -215,11 +217,13 @@ def render(args):
         raise ValueError("unexpected production tree depth")
     # The executable alone does not identify the solver in a shared build.
     build_lines = log.splitlines()
-    if "NEAR_HIT_AUDIT" in POLICIES[args.policy]:
-        with (args.output / f"{args.policy}.log").open("w", encoding="utf-8") as stream:
-            for line in build_lines:
-                if line.startswith("BREP near audit "):
-                    print(line, file=stream)
+    for setting, prefix in (("NEAR_HIT_AUDIT", "BREP near audit "),
+                            ("EXTERIOR_AUDIT", "BREP exterior audit ")):
+        if setting in POLICIES[args.policy]:
+            with (args.output / f"{args.policy}.log").open("w", encoding="utf-8") as stream:
+                for line in build_lines:
+                    if line.startswith(prefix):
+                        print(line, file=stream)
     library = next((line for line in build_lines if "The BRL-CAD Ray-Tracing Library" in line), "")
     compilation = next((line.strip() for line in build_lines if "Compilation " in line), "")
     archive = dict(format=FORMAT, model_sha256=digest(args.database), library=library, compilation=compilation,

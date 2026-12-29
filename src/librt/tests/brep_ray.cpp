@@ -1388,6 +1388,39 @@ report_pole_trace(const char *label, const struct rt_brep_shot_trace &trace)
 
 
 static bool
+check_adjacent_box_hull()
+{
+    struct bounds {
+	double minimum[2], maximum[2];
+    };
+    // A root on the common split may straddle it. Offset the transverse
+    // ranges to check both the covered strip and the enclosing hull.
+    const bounds tight = {{0.375, 0.375}, {0.625, 0.625}};
+    for (int d = 0; d < 2; ++d) {
+	const int cross = 1 - d;
+	bounds left = {{0.0, 0.0}, {1.0, 1.0}};
+	bounds right = left;
+	left.maximum[d] = right.minimum[d] = 0.5;
+	left.maximum[cross] = 0.75;
+	right.minimum[cross] = 0.25;
+	auto hull = left;
+	if (!brep_adjacent_box_hull(hull, right, tight) ||
+		!ZERO(hull.minimum[cross]) || !EQUAL(hull.maximum[cross], 1.0) ||
+		!EQUAL(hull.maximum[d], 1.0))
+	    return false;
+	auto gap = right;
+	gap.minimum[d] = std::nextafter(right.minimum[d], INFINITY);
+	if (brep_adjacent_box_hull(left, gap, tight))
+	    return false;
+	right.minimum[cross] = tight.minimum[cross];
+	if (brep_adjacent_box_hull(left, right, tight))
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
 check_brep_unique_box()
 {
     // Bernstein coefficients of (u - a)(u - b). Dyadic roots make
@@ -1555,7 +1588,7 @@ check_brep_recovery()
 static int
 check_brep_direction_cleanup()
 {
-    if (!check_brep_unique_box()) {
+    if (!check_brep_unique_box() || !check_adjacent_box_hull()) {
 	std::printf("FAIL: BREP bounded uniqueness coverage\n");
 	return 1;
     }

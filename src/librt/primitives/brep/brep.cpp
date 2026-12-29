@@ -45983,7 +45983,7 @@ brep_near_root_stop(const struct rt_brep_shot_trace &trace)
 static bool
 brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
     const struct rt_brep_shot_trace &trace, std::vector<brep_near_recovery::endpoint> &roots,
-    std::vector<brep_near_recovery::endpoint> *exterior = nullptr)
+    std::vector<brep_near_recovery::endpoint> *exterior = nullptr, bu_vls *report = nullptr)
 {
     if (!brep_regular_coverage(&trace, bs) || trace.local_cluster_overflow ||
 	    trace.surface_fold_roots || trace.stored_surface_fold_roots ||
@@ -46007,11 +46007,15 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	int status = -1;
 	size_t visited = 0;
 	double gap = 0.0;
-	brep_trim_cell_parity(face, cell, visited, gap, &status, remaining);
+	const char *parity = brep_trim_cell_parity(face, cell, visited, gap, &status, remaining);
 	const double scale = std::max({1.0, fabs(root.surface_uv[0]), fabs(root.surface_uv[1])});
-	if (status < 0 || status != root.trim_status ||
-		gap > BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale)
+	const double gap_limit = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
+	if (status < 0 || status != root.trim_status || gap > gap_limit) {
+	    if (report)
+		bu_vls_printf(report, " trim_stop=%d,%s,%d,%.17g,%.17g",
+		    root.face_index, parity, root.trim_status, gap, gap_limit);
 	    return false;
+	}
 	remaining -= visited;
 	if (status == 1) {
 	    if (root.hit_class != brep_hit::CLEAN_MISS && root.hit_class != brep_hit::NEAR_MISS)
@@ -46203,7 +46207,7 @@ brep_near_fold_agrees(struct bu_vls *report, const rt_brep_shot_trace &trace,
 static bool
 brep_resolve_unique_box(struct bu_vls *report, const struct brep_specific *bs,
     const ON_Ray &ray, const struct bn_tol *tol, rt_brep_shot_trace &trace,
-    size_t index, brep_event_retry::bounds box)
+    size_t index, brep_event_retry::bounds box, const brep_event_retry::bounds *neighbor = nullptr)
 {
     auto &parent = trace.surface_boxes[index];
     if (report)
@@ -46257,6 +46261,14 @@ brep_resolve_unique_box(struct bu_vls *report, const struct brep_specific *bs,
     if (report)
 	bu_vls_printf(report, " tight=%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d",
 	    tight.minimum[0], tight.maximum[0], tight.minimum[1], tight.maximum[1], low, high, sign);
+    if (neighbor && !brep_adjacent_box_hull(box, *neighbor, tight)) {
+	if (report)
+	    bu_vls_strcat(report, " result=nonadjacent");
+	return false;
+    }
+    if (neighbor && report)
+	bu_vls_printf(report, " hull=%.17g,%.17g,%.17g,%.17g",
+	    box.minimum[0], box.maximum[0], box.minimum[1], box.maximum[1]);
     const char *result = brep_unique_box_coverage(report, coefficients, box, tight, sign, uv);
     if (report)
 	bu_vls_printf(report, " result=%s", result ? result : "unique");
@@ -46287,12 +46299,25 @@ brep_resolve_unique_box(struct bu_vls *report, const struct brep_specific *bs,
 }
 
 
+static void
+brep_rebuild_regular_events(struct bu_vls *report, const brep_specific *bs,
+    const ON_Ray &ray, const bn_tol *tol, rt_brep_shot_trace &trace)
+{
+    brep_reset_physical_events(trace);
+    brep_trace_regular_physical_events(&trace, bs, ray, tol);
+    if (report)
+	bu_vls_printf(report, " regular_stop=%s directions=%llu",
+	    trace.event_stop.reason ? trace.event_stop.reason : "-",
+	    (unsigned long long)trace.physical_event_direction_checks);
+}
+
+
 // Rebuild regular events on private data only. Keep the first
 // prepared pass intact for fallback and instrumentation.
 static bool
-brep_near_coverage(struct bu_vls *report, const struct brep_specific *bs,
+brep_rebuild_unique_events(struct bu_vls *report, const struct brep_specific *bs,
     const ON_Ray &ray, const struct bn_tol *tol, rt_brep_shot_trace &trace,
-    const brep_event_retry &bounds, brep_near_recovery &request)
+    const brep_event_retry &bounds)
 {
     if (trace.surface_box_overflow || trace.surface_workspace_exhausted ||
 	    trace.local_root_overflow || trace.physical_event_overflow ||
@@ -46304,15 +46329,20 @@ brep_near_coverage(struct bu_vls *report, const struct brep_specific *bs,
 	    continue;
 	if (!brep_resolve_unique_box(report, bs, ray, tol, trace, i, bounds.boxes[i]))
 	    return false;
-	brep_reset_physical_events(trace);
-	brep_trace_regular_physical_events(&trace, bs, ray, tol);
-	if (report)
-	    bu_vls_printf(report, " regular_stop=%s directions=%llu",
-		trace.event_stop.reason ? trace.event_stop.reason : "-",
-		(unsigned long long)trace.physical_event_direction_checks);
-	return brep_near_support(bs, ray, trace, request);
+	brep_rebuild_regular_events(report, bs, ray, tol, trace);
+	return true;
     }
     return false;
+}
+
+
+static bool
+brep_near_coverage(struct bu_vls *report, const struct brep_specific *bs,
+    const ON_Ray &ray, const struct bn_tol *tol, rt_brep_shot_trace &trace,
+    const brep_event_retry &bounds, brep_near_recovery &request)
+{
+    return brep_rebuild_unique_events(report, bs, ray, tol, trace, bounds) &&
+	brep_near_support(bs, ray, trace, request);
 }
 
 
@@ -46337,6 +46367,144 @@ brep_try_unique_replay(const struct brep_specific *bs, const ON_Ray &ray,
     if (!accepted)
 	request.roots.clear();
     return accepted;
+}
+
+
+// Diagnostic only. Try at most two consecutive pairs, each on one
+// span. Compact the private stream only after proving every pair.
+static bool
+brep_audit_unique_pairs(struct bu_vls *report, const brep_specific *bs,
+    const ON_Ray &ray, const bn_tol *tol, rt_brep_shot_trace &trace,
+    const brep_event_retry &bounds)
+{
+    constexpr size_t max_pairs = 2;
+    if (trace.surface_box_overflow || trace.surface_workspace_exhausted ||
+	    trace.local_root_overflow || trace.physical_event_overflow ||
+	    trace.stored_surface_singular_spans || trace.surface_fold_roots ||
+	    trace.surface_isolated_boxes != trace.stored_surface_boxes ||
+	    trace.stored_surface_boxes <= trace.stored_local_roots)
+	return false;
+    const size_t pairs = trace.stored_surface_boxes - trace.stored_local_roots;
+    if (pairs > max_pairs ||
+	    trace.surface_krawczyk_boxes + 2 * pairs != trace.stored_surface_boxes)
+	return false;
+
+    size_t second[max_pairs];
+    size_t proved = 0;
+    const auto eligible = [](const rt_brep_trace_surface_box &box) {
+	return box.disposition == RT_BREP_TRACE_BOX_UNRESOLVED &&
+	    box.uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS;
+    };
+    for (size_t i = 0; i < trace.stored_surface_boxes; ++i) {
+	const auto &a = trace.surface_boxes[i];
+	if (a.disposition == RT_BREP_TRACE_BOX_RESOLVED_REGULAR)
+	    continue;
+	if (proved == pairs || i + 1 == trace.stored_surface_boxes || !eligible(a))
+	    return false;
+	const auto &b = trace.surface_boxes[i + 1];
+	if (!eligible(b) || a.face_index != b.face_index ||
+		a.span_index != b.span_index || a.depth != b.depth)
+	    return false;
+	for (size_t j = 0; j < trace.stored_local_roots; ++j) {
+	    const auto &root = trace.local_roots[j];
+	    if (brep_prepared_box_matches_local_root(a, root, ray, tol) !=
+		    brep_prepared_box_matches_local_root(b, root, ray, tol))
+		return false;
+	}
+	if (!brep_resolve_unique_box(report, bs, ray, tol, trace, i,
+		bounds.boxes[i], &bounds.boxes[i + 1]))
+	    return false;
+	++i;
+	second[proved++] = i;
+    }
+    if (proved != pairs)
+	return false;
+    while (proved) {
+	const size_t index = second[--proved];
+	auto *boxes = trace.surface_boxes;
+	std::move(boxes + index + 1, boxes + trace.stored_surface_boxes, boxes + index);
+	--trace.stored_surface_boxes;
+	--trace.surface_isolated_boxes;
+    }
+    brep_rebuild_regular_events(report, bs, ray, tol, trace);
+    return true;
+}
+
+
+// Reproduce the first and deferred-fold passes on private workspaces.
+// Neither the rebuilt events nor the candidate partition reach the shot.
+static void
+brep_audit_exterior_uniqueness(const brep_specific *bs, const BBNode *const *leaves,
+    size_t count, const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
+    const brep_hit_workspace &prior, const brep_exterior_recovery *request)
+{
+    static const bool enabled = []() {
+	const char *setting = getenv("LIBRT_BREP_EXTERIOR_AUDIT");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
+    if (!enabled)
+	return;
+
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    for (bool folds : {false, true}) {
+	brep_event_retry bounds = {};
+	brep_hit_workspace hits;
+	brep_shot_trace_init(trace.get(), brep_production_guide());
+	const int fallback = brep_try_prepared_partition_pass(trace.get(), bs, ray, xray,
+	    tol, folds, false, true, hits, &bounds);
+	const bool deferred = trace->surface_fold_certificates_deferred != 0;
+	struct bu_vls report = BU_VLS_INIT_ZERO;
+	bu_vls_printf(&report, "BREP exterior audit origin=%.17g,%.17g,%.17g "
+	    "direction=%.17g,%.17g,%.17g pass=%s fallback=%d detail=%d request=%d "
+	    "boxes=%llu regular=%llu roots=%llu stop=%s near=%d singular=%llu",
+	    V3ARGS(xray.r_pt), V3ARGS(xray.r_dir), folds ? "fold" : "initial", fallback,
+	    trace->prepared_production_uncertified_reason, request ? 1 : 0,
+	    (unsigned long long)trace->stored_surface_boxes,
+	    (unsigned long long)trace->surface_krawczyk_boxes,
+	    (unsigned long long)trace->stored_local_roots,
+	    trace->event_stop.reason ? trace->event_stop.reason : "-",
+	    brep_near_root_stop(*trace) ? 1 : 0,
+	    (unsigned long long)trace->stored_surface_singular_spans);
+	for (size_t i = 0; i < trace->stored_surface_boxes; ++i) {
+	    const auto &box = trace->surface_boxes[i];
+	    if (box.disposition != RT_BREP_TRACE_BOX_UNRESOLVED)
+		continue;
+	    const auto &uv = bounds.boxes[i];
+	    bu_vls_printf(&report, " unresolved=%llu,%d,%d,%d,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g",
+		(unsigned long long)i, box.face_index, box.span_index, box.depth,
+		box.uncertified_reason, uv.minimum[0], uv.maximum[0],
+		uv.minimum[1], uv.maximum[1], box.t_min, box.t_max);
+	    for (size_t j = 0; j < trace->stored_local_roots; ++j) {
+		const auto &root = trace->local_roots[j];
+		if (brep_prepared_box_matches_local_root(box, root, ray, tol))
+		    bu_vls_printf(&report, " match=%llu,%llu,%d,%.17g",
+			(unsigned long long)i, (unsigned long long)j, root.hit_class, root.dist);
+	    }
+	}
+	const bool unique = fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+	    trace->prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS;
+	const bool paired = trace->stored_surface_boxes > trace->stored_local_roots;
+	bu_vls_printf(&report, " trial=%s deferred=%d", paired ? "pairs" : "single", deferred ? 1 : 0);
+	const bool rebuilt = unique && (paired ?
+	    brep_audit_unique_pairs(&report, bs, ray, tol, *trace, bounds) :
+	    brep_rebuild_unique_events(&report, bs, ray, tol, *trace, bounds));
+	brep_exterior_recovery candidate;
+	const bool support = rebuilt && brep_regular_trim_support(bs, ray, *trace,
+	    candidate.interior, &candidate.misses, &report);
+	if (support && request)
+	    candidate.raw = request->raw;
+	const bool accepted = support && request && brep_exterior_partition(bs, leaves, count,
+	    ray, xray, tol, prior, candidate, hits);
+	bu_vls_printf(&report, " rebuilt=%d support=%d accepted=%d",
+	    rebuilt ? 1 : 0, support ? 1 : 0, accepted ? 1 : 0);
+	if (accepted)
+	    for (const auto &hit : hits)
+		bu_vls_printf(&report, " endpoint=%d,%.17g", hit.face->m_face_index, hit.dist);
+	bu_log("%s\n", bu_vls_addr(&report));
+	bu_vls_free(&report);
+	if (!deferred)
+	    break;
+    }
 }
 
 
@@ -52622,6 +52790,10 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    return profile.emit([&]() {
 		return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
 	    });
+	if (prepared_fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+		prepared_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS)
+	    brep_audit_exterior_uniqueness(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,
+		    fixed_hits, supported && exterior ? &*exterior : nullptr);
 	// Never override a completed prepared, crack or recovery transaction.
 	if (exterior && exterior->supported) {
 	    const uint64_t start = sp::begin();

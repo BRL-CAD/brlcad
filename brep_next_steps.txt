@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE MATTOCK UNIQUENESS AUDIT
+
+* Add an opt-in exterior retry after ordinary prepared recovery
+  stops on uniqueness. Save normalized bounds from the final pass
+  only for eligible requests. Reuse the proof on a private trace
+  without repeating the solve. Preserve prior recoveries and the
+  original fallback details. Require all exterior safeguards.
+* Limit the retry to one unresolved box or one adjacent pair on
+  a single span. Keep fold and singular exclusions. Requiring a
+  deferred fold would miss seven of nine accepted shots. The old
+  near-hit transaction seeks an extra chord and cannot authorize
+  replacing one endpoint. Keep that transaction unchanged.
+* Compare against exterior-transfer on both origins. Require the
+  nine survey and twelve offset corrections, the eight remaining
+  refusals and the earlier transfer, gear and thin chord controls.
+  Measure ordinary renders and disputed lines separately. Address
+  the bridged voids separately from periodic charts and loop gaps.
+
 2026-12-29 AFTER OPT-IN EXTERIOR UV TRANSFER
 
 * Keep exterior-transfer opt-in. Preserve the 34 survey corrections
