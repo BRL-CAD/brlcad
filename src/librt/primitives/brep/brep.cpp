@@ -5368,6 +5368,97 @@ _rt_brep_prep_stats(const struct soltab *stp,
 }
 
 
+static uint64_t brep_shot_profile_now();
+
+
+// Unlike route audit mode, this observes the normal selective transaction.
+// In particular, an empty leaf or root population must not force preparation.
+namespace brep_selective_profile {
+enum stage {
+    shot, pin, build, wait, ready, release, fast_solve, decision, optional,
+    edges, surfaces, correspondence, discrepancy, vertices, metadata, routing,
+    singleton, repair_scan, edge_scan, edge_overflow, vertex_scan, requested,
+    published, stage_count
+};
+
+struct counter {
+    uint64_t calls = 0;
+    uint64_t ns = 0;
+};
+
+struct counters {
+    counter data[stage_count];
+    uint64_t phases[RT_BREP_ROUTE_PHASE_COUNT] = {};
+};
+
+static thread_local counters *active = nullptr;
+static counters *worker(const struct application *ap);
+
+
+static bool
+enabled()
+{
+    static const bool selected = []() {
+	const char *setting = getenv("LIBRT_BREP_PROFILE");
+	return setting && BU_STR_EQUAL(setting, "selective");
+    }();
+    return selected;
+}
+
+
+static void
+record(stage id, uint64_t elapsed = 0)
+{
+    if (active) {
+	++active->data[id].calls;
+	active->data[id].ns += elapsed;
+    }
+}
+
+
+static uint64_t
+begin()
+{
+    return active ? brep_shot_profile_now() : 0;
+}
+
+
+static void
+end(stage id, uint64_t start)
+{
+    if (active)
+	record(id, brep_shot_profile_now() - start);
+}
+
+
+struct sample {
+    const bool measured;
+    counters *previous = nullptr;
+    uint64_t start = 0;
+
+    sample(bool direct, const struct application *ap) : measured(direct && enabled())
+    {
+	if (measured) {
+	    previous = active;
+	    active = worker(ap);
+	    start = begin();
+	}
+    }
+
+    sample(const sample &) = delete;
+    sample &operator=(const sample &) = delete;
+
+    ~sample()
+    {
+	if (measured) {
+	    end(shot, start);
+	    active = previous;
+	}
+    }
+};
+} // namespace brep_selective_profile
+
+
 struct brep_certification_times {
     int64_t edge_us = 0;
     int64_t surface_us = 0;
@@ -5384,7 +5475,14 @@ brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
 {
     brep_certification_times times;
     int64_t start = profile ? bu_gettime() : 0;
-    const auto record = [&](int64_t &field) {
+    namespace sp = brep_selective_profile;
+    uint64_t phase = sp::begin();
+    const auto record = [&](int64_t &field, sp::stage id) {
+	if (sp::active) {
+	    const uint64_t now = sp::begin();
+	    sp::record(id, now - phase);
+	    phase = now;
+	}
 	if (profile) {
 	    const int64_t now = bu_gettime();
 	    field = now - start;
@@ -5392,18 +5490,18 @@ brep_prepare_certification(struct brep_specific *bs, const struct bn_tol *tol,
 	}
     };
     brep_build_edge_data(bs, tol, cached_samples);
-    record(times.edge_us);
+    record(times.edge_us, sp::edges);
     brep_build_surface_data(bs);
-    record(times.surface_us);
+    record(times.surface_us, sp::surfaces);
     brep_certify_edge_correspondences(bs);
-    record(times.correspondence_us);
+    record(times.correspondence_us, sp::correspondence);
     brep_bound_edge_discrepancies(bs, *bs);
-    record(times.discrepancy_us);
+    record(times.discrepancy_us, sp::discrepancy);
     brep_build_vertex_data(bs);
-    record(times.vertex_us);
+    record(times.vertex_us, sp::vertices);
     brep_build_routing_metadata(bs);
     brep_update_prepared_support(bs);
-    record(times.metadata_us);
+    record(times.metadata_us, sp::metadata);
     return times;
 }
 
@@ -5420,6 +5518,8 @@ public:
 
     void acquire(brep_specific *bs, const struct bn_tol *tol)
     {
+	namespace sp = brep_selective_profile;
+	const uint64_t pin_start = sp::begin();
 	brep_deferred_cache &cache = *bs->cache;
 	{
 	    std::lock_guard<std::mutex> lock(cache.mutex);
@@ -5430,9 +5530,15 @@ public:
 	    entry = &**bs->entry;
 	    ++entry->users;
 	}
+	sp::end(sp::pin, pin_start);
+	const uint64_t start = sp::begin();
+	bool built = false;
 	std::call_once(entry->once, [&]() {
+	    built = true;
 	    brep_prepare_certification(bs, tol, false);
+	    const uint64_t routing_start = sp::begin();
 	    brep_prepare_routing(bs);
+	    sp::end(sp::routing, routing_start);
 	    struct rt_brep_prep_stats stats = {};
 	    brep_certification_stats(bs, &stats);
 	    std::lock_guard<std::mutex> lock(cache.mutex);
@@ -5443,17 +5549,28 @@ public:
 		brep_vector_retained_bytes(bs->boundary_boxes);
 	    cache.retained += entry->bytes;
 	    cache.trim();
+	    entry->profile_ready_ns = sp::begin();
 	});
+	// call_once publishes the completion time to every pinned reader.
+	// A concurrent reader can spend most of its shot waiting here.
+	if (sp::active)
+	    sp::end(built ? sp::build :
+		(start < entry->profile_ready_ns ? sp::wait : sp::ready), start);
     }
 
     ~brep_certification_guard()
     {
 	if (!entry)
 	    return;
+	namespace sp = brep_selective_profile;
+	const uint64_t start = sp::begin();
 	brep_deferred_cache &cache = *entry->bs->cache;
-	std::lock_guard<std::mutex> lock(cache.mutex);
-	--entry->users;
-	cache.trim();
+	{
+	    std::lock_guard<std::mutex> lock(cache.mutex);
+	    --entry->users;
+	    cache.trim();
+	}
+	sp::end(sp::release, start);
     }
 };
 
@@ -5782,7 +5899,6 @@ static const double BREP_ROOT_RESIDUAL_FLOOR = 1.0e-13;
 
 
 static bool brep_shot_profile_enabled();
-static uint64_t brep_shot_profile_now();
 
 /* Attribute all passes of one production solve to its final disposition.
  * Nested scopes charge their parent only for time outside measured children.
@@ -20413,9 +20529,11 @@ brep_observe_edges(struct rt_brep_shot_trace *trace,
     // Each record must either occupy a slot or fail evaluation. Both
     // overflow and evaluation failure disqualify the whole transaction.
     if (events && bs->edge_records.size() > RT_BREP_TRACE_MAX_EDGES) {
+	brep_selective_profile::record(brep_selective_profile::edge_overflow);
 	trace->edge_overflow++;
 	return;
     }
+    brep_selective_profile::record(brep_selective_profile::edge_scan);
     trace->prepared_edge_spans = bs->edge_spans.size();
     brep_surface_bbox_cull_context cull_context;
     brep_surface_bbox_cull_context_init(ray, NULL, cull_context);
@@ -23643,6 +23761,7 @@ repair_fixed_brep_crack(brep_hit_workspace &hits,
     if (!bs || !bs->is_solid || bs->plate_mode || hits.size() != 1)
 	return false;
 
+    brep_selective_profile::record(brep_selective_profile::singleton);
     const brep_hit &existing_hit = hits.front();
     const int face_index = existing_hit.face ?
 	existing_hit.face->m_face_index : -1;
@@ -23657,6 +23776,7 @@ repair_fixed_brep_crack(brep_hit_workspace &hits,
     if (bs->edge_records.size() > RT_BREP_TRACE_MAX_EDGES)
 	return false;
 
+    brep_selective_profile::record(brep_selective_profile::repair_scan);
     struct rt_brep_shot_trace repair = {};
     repair.closure_edge_index = -1;
     repair.closure_missing_direction = -1;
@@ -26533,6 +26653,7 @@ brep_trace_vertex_physical_events(struct rt_brep_shot_trace *trace,
     if (!workspace_complete)
 	return false;
 
+    brep_selective_profile::record(brep_selective_profile::vertex_scan);
     struct vertex_event_candidate {
 	size_t vertex_record = 0;
 	size_t canonical_root = 0;
@@ -48346,7 +48467,8 @@ brep_shot_profile_enabled()
     static const bool enabled = []() {
 	const char *setting = getenv("LIBRT_BREP_PROFILE");
 	const bool requested = setting && setting[0] &&
-	    !BU_STR_EQUAL(setting, "0") && !BU_STR_EQUAL(setting, "off");
+	    !BU_STR_EQUAL(setting, "0") && !BU_STR_EQUAL(setting, "off") &&
+	    !brep_selective_profile::enabled();
 	if (requested) {
 	    (void)brep_shot_profile_data();
 	    std::atexit(brep_shot_profile_report);
@@ -48522,6 +48644,7 @@ struct brep_route_profile_totals {
 struct alignas(64) brep_route_profile_worker_slot {
     brep_route_profile_totals totals;
     brep_route_phase_profile current_phase;
+    brep_selective_profile::counters selective;
 };
 
 /* The final slot handles a valid serial caller that does not provide a
@@ -48541,6 +48664,58 @@ brep_route_profile_worker_index(const struct application *ap)
 	return (size_t)ap->a_resource->re_cpu;
     return MAX_PSW;
 }
+
+
+static const char * const brep_route_phase_names[RT_BREP_ROUTE_PHASE_COUNT] = {
+    "eligibility-dispatch", "direction-cache", "cell-span",
+    "grazing-continuation", "root-certificate", "selective-replay"
+};
+
+
+namespace brep_selective_profile {
+static void
+report()
+{
+    static const char *names[] = {
+	"shot", "pin", "build", "wait", "ready", "release", "fast-solve",
+	"decision", "optional", "edges", "surfaces", "correspondence",
+	"discrepancy", "vertices", "metadata", "routing", "singleton",
+	"repair-scan", "edge-scan", "edge-overflow", "vertex-scan",
+	"requested", "published"
+    };
+    static_assert(sizeof(names) / sizeof(names[0]) == stage_count,
+	"missing selective profile stage");
+    for (size_t i = 0; i < stage_count; ++i) {
+	counter sum;
+	for (const auto &slot : brep_route_profile_workers) {
+	    sum.calls += slot.selective.data[i].calls;
+	    sum.ns += slot.selective.data[i].ns;
+	}
+	bu_log("BREP selective stage=%s calls=%llu total-ns=%llu\n",
+	    names[i], (unsigned long long)sum.calls, (unsigned long long)sum.ns);
+    }
+    for (int i = 0; i < RT_BREP_ROUTE_PHASE_COUNT; ++i) {
+	uint64_t ns = 0;
+	for (const auto &slot : brep_route_profile_workers)
+	    ns += slot.selective.phases[i];
+	bu_log("BREP selective phase=%s total-ns=%llu\n",
+	    brep_route_phase_names[i], (unsigned long long)ns);
+    }
+}
+
+
+static counters *
+worker(const struct application *ap)
+{
+    static const bool registered = []() {
+	if (std::atexit(report))
+	    bu_log("Cannot register BREP selective profile report\n");
+	return true;
+    }();
+    (void)registered;
+    return &brep_route_profile_workers[brep_route_profile_worker_index(ap)].selective;
+}
+} // namespace brep_selective_profile
 
 
 static brep_route_profile_totals &
@@ -49187,16 +49362,12 @@ brep_route_profile_report()
 	(unsigned long long)totals.capability_mask.load(),
 	(unsigned long long)totals.risk_mask.load());
 
-    static const char *phase_names[RT_BREP_ROUTE_PHASE_COUNT] = {
-	"eligibility-dispatch", "direction-cache", "cell-span",
-	"grazing-continuation", "root-certificate", "selective-replay"
-    };
     uint64_t phase_total = 0;
     for (int phase = 0; phase < RT_BREP_ROUTE_PHASE_COUNT; ++phase) {
 	const uint64_t nanoseconds = totals.phase_nanoseconds[phase].load();
 	phase_total += nanoseconds;
 	bu_log("BREP route phase: name=%s nanoseconds=%llu estimated-ms=%.3f "
-	    "ns/sample=%.1f\n", phase_names[phase],
+	    "ns/sample=%.1f\n", brep_route_phase_names[phase],
 	    (unsigned long long)nanoseconds,
 	    nanoseconds * timing_scale / 1000000.0,
 	    timing_samples ? nanoseconds / (double)timing_samples : 0.0);
@@ -49812,6 +49983,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	selective_mode == BREP_SELECTIVE_ROUTE_PUBLISH && !trace;
     const bool selective_profile = selective_direct &&
 	brep_route_profile_enabled();
+    namespace sp = brep_selective_profile;
+    sp::sample selective_sample(selective_direct, ap);
     brep_certification_guard guard;
     // The fast traversal and Newton solve read only permanent geometry.
     // Without a cell probe, delay construction until a root or an
@@ -50105,13 +50278,17 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	const bool certify_missing_roots =
 	    legacy_root_fault != BREP_LEGACY_ROOT_FAULT_NONE ||
 	    brep_route_missing_root_certificate_enabled();
+	// Reuse the phase timers without enabling audit probes or changing
+	// the audit profiler's own sampling rate.
+	auto *phases = sp::active ? &brep_route_profile_phase_data(ap) : direct_route_profile;
 	direct_decision = brep_route_decide(bs, fixed_leaves,
 	    std::min(fixed_leaf_count, (size_t)RT_BREP_MAX_LEAVES),
 	    fixed_leaf_overflow, route_observations.roots,
 	    route_observations.stored_roots,
 	    route_observations.root_overflow, r, tol, partition,
 	    brep_route_missing_root_probe_enabled() || certify_missing_roots,
-	    certify_missing_roots, false, direct_route_profile);
+	    certify_missing_roots, false, phases);
+	sp::record(sp::decision, direct_decision.decision_nanoseconds);
 
 	bool optional_attempted = false;
 	bool optional_complete = false;
@@ -50120,7 +50297,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	if (direct_decision.optional_work ==
 		RT_BREP_ROUTE_WORK_COMPLEX_PREPARED) {
 	    optional_attempted = true;
-	    const uint64_t route_start = profile_route ?
+	    const uint64_t route_start = profile_route || sp::active ?
 		brep_shot_profile_now() : 0;
 	    /* A certified incomplete fast transaction has a narrower and much
 	     * cheaper recovery than the general prepared solver.  Replay it first,
@@ -50135,8 +50312,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		direct_decision.missing_root_certificate_triggered;
 	    if (selective_replay)
 		optional_complete = run_selective_refinement(direct_decision,
-		    brep_selective_refinement_max_level(), direct_route_profile ?
-		    direct_route_profile->nanoseconds : NULL);
+		    brep_selective_refinement_max_level(), phases ?
+		    phases->nanoseconds : NULL);
 	    const bool require_empty_partition =
 		require_empty_result(partition, direct_decision);
 	    if (route_test)
@@ -50146,6 +50323,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		    (!selective_replay ||
 		     direct_decision.directional_grazing_triggered)) {
 		general_prepared_attempted = true;
+		sp::record(sp::requested);
 		const uint64_t prepared_profile_start = profile.begin();
 		if (bs->plate_mode)
 		    prepared_fallback = RT_BREP_PREPARED_FALLBACK_PLATE;
@@ -50169,8 +50347,15 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    if (direct_optional_published)
 		direct_decision.publication_authority =
 		    RT_BREP_ROUTE_AUTHORITY_PREPARED;
-	    if (profile_route)
+	    if (profile_route || sp::active)
 		optional_nanoseconds = brep_shot_profile_now() - route_start;
+	    sp::record(sp::optional, optional_nanoseconds);
+	    if (direct_optional_published)
+		sp::record(sp::published);
+	}
+	if (sp::active) {
+	    for (int i = 0; i < RT_BREP_ROUTE_PHASE_COUNT; ++i)
+		sp::active->phases[i] += phases->nanoseconds[i];
 	}
 	if (capture) {
 	    capture->routed = 1;
@@ -50304,10 +50489,12 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
     std::list<brep_hit> hits;
     brep_hit_workspace fixed_hits;
     uint64_t solve_start = profile.begin();
+    const uint64_t fast_start = sp::begin();
     bool unresolved_grazing = collect_brep_hits(bs, fixed_leaves,
 	fixed_leaf_count, fallback_leaves,
 	fixed_leaf_overflow, r, tol, trace ? &hits : NULL, &fixed_hits, trace,
 	selective_direct_evaluate ? &route_observations : NULL);
+    sp::end(sp::fast_solve, fast_start);
     if (defer_until_roots) {
 	if (!unresolved_grazing && !route_observations.stored_roots &&
 		!route_observations.root_overflow &&

@@ -554,6 +554,7 @@ struct brep_certification_entry {
     explicit brep_certification_entry(struct brep_specific *solid) : bs(solid) {}
     struct brep_specific *bs;
     std::once_flag once;
+    uint64_t profile_ready_ns = 0;
     size_t users = 0;
     size_t bytes = 0;
 };

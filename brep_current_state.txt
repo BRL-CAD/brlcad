@@ -11,6 +11,103 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 SELECTIVE PREPARATION AND ROUTING COSTS
+
+Committed the preceding render study as cc9c316b7d. No change to
+solver defaults, preparation order or publication authority here.
+
+Use LIBRT_BREP_PROFILE=selective with the selective policy (direct
+routing, publication and deferred preparation). Leave the separate
+LIBRT_BREP_ROUTE_PROFILE audit switch off. The audit enters the
+cache before the fast traversal. This profile preserves the normal
+root check, including early empty returns. It reports per-stage
+counts and summed worker elapsed nanoseconds after rendering.
+
+Each pin has a release and one call_once result. Build measures
+the initializing call including memory accounting. Wait covers
+other calls entering before the builder's final timestamp, including
+wake-up time. Ready covers subsequent calls. Pin and release include
+locking and any trimming. Build includes the preparation stages.
+Fast-solve measures initial hit collection. Decision includes the
+routing phases except selective replay, which is inside optional.
+Requested counts general prepared solves. Singleton through
+vertex-scan, requested and published are counts only. Per-worker
+time includes simultaneous work and blocking, so it cannot be added
+to SHOT wall time or interpreted as CPU time.
+
+Repeated the seven 256-square views below at depth 2, four workers,
+capture off. One profiled round, milliseconds across workers
+
+    part       build     wait    fast solve    decision   optional
+    nut        124.7    374.0       496.8        123.8        0.0
+    wheel       83.7    251.1       418.9        121.8        5.0
+    TSD03032    85.7    258.1       552.0        126.7        0.0
+    TSD01695     4.3      2.9      2759.0       1230.7       50.3
+    TSD02973    18.7     56.3       276.1        112.8        0.0
+    cage        39.4    119.1       438.8        216.8        2.8
+    microphone 611.7   1835.0       279.6         25.0       43.6
+    total      968.2   2896.4      5221.1       1957.6      101.7
+
+Of 188800 calls, 152965 pinned the cache. Seven built data, 19
+waited and 152939 found them ready. Pin, release and ready together
+cost 26.7 ms. The microphone build included 252 ms for edges and
+238 ms for surfaces. Three workers waited concurrently. At 512
+square the build still cost 608 ms. The cage build took 39 ms at
+both sizes, but routing rose from 217 to 985 ms. Cell-span work
+accounted for 1687 of 1958 ms of decisions at 256 square, including
+1049 ms on TSD01695.s and 190 ms on the cage. This stage includes
+the directional probe. These instrumented times locate costs, not
+the absolute speed of an uninstrumented render.
+
+The normal route needs face and span metadata, controls, correction
+cells and directional bounds. Its topology risk flags come from the
+source BREP. The edge-dependent legacy_repair_candidate bit in
+brep_build_routing_metadata serves singleton crack repair before
+the route decision. Leaving that bit clear until optional work
+would silently skip a repair check. There were 26 singletons, 83
+general solves and 23 prepared publications. Among edge event
+requests, 20 scanned records and 58 exceeded the fixed 64-record
+limit. Twelve vertex scans used a separate path. The microphone
+alone had 17 singletons, 56 edge overflows and six vertex scans.
+
+Guarded omission experiment, separate temporary build only
+
+* Kept surface and routing preparation. Omitted edge construction,
+  correspondence, discrepancy bounds and vertex fans. Counted the
+  records the edge builder would append using its two-trim and
+  valid trim-index checks. The current edge observer always reports
+  overflow above RT_BREP_TRACE_MAX_EDGES. Singleton repair also
+  rejects that population. Preserved those outcomes. Stopped the
+  experiment if either path needed records within the limit.
+* For vertex events with complete workspaces, applied the existing
+  brep_vertex_ray_parameter predicate to every valid raw vertex
+  point, a superset of supported fans. Stopped if any could match.
+  Skipping the records without this check would be unsound.
+* The cage and TSD01695.s deliberately stopped at the singleton
+  guard. The other five views completed. Compared all 134956 calls
+  against the prior selective captures, including route decisions,
+  fallback reasons, event stops and endpoints. All matched. The
+  final profile with ordinary preparation matched all 188800 calls
+  and seven images, including all 350 short chords and the six
+  source-confirmed recoveries. Only the diagnostic copy raised
+  the per-outcome capture limit to 65536.
+
+Three alternating pairs per eligible part at 256 square, same
+executable with omission disabled and enabled. Capture and profiling
+off. All 30 images matched. Summed SHOT seconds over the five parts
+
+    trial      CPU full   omitted     wall full   omitted
+    1             4.234     3.469         1.902     1.281
+    2             3.641     3.109         1.625     1.163
+    3             4.422     3.703         1.953     1.299
+
+Median paired savings were 16.25% CPU, 32.66% SHOT wall and 6.68%
+process wall. This estimates the opportunity on these views only.
+The diagnostic cannot handle positive demand, cache publication
+or concurrent first-use accounting for a second preparation stage.
+It is excluded from the production build. No new fast ratio follows
+from this experiment.
+
 2026-12-29 PERFORMANCE GAP TO FAST MODE
 
 Measured full part autoviews on the one-sided restriction build

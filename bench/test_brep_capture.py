@@ -10,6 +10,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -26,15 +27,15 @@ class CaptureTest(unittest.TestCase):
 
     db = Path(__file__).resolve().parents[1] / "src/libbrep/tests/nurbs_csg.g"
     replay = os.environ.get("BREP_CAPTURE_REPLAY", "rt_brep_ray")
+    rt = os.environ.get("BREP_CAPTURE_RT", "rt")
+    component = "recursive_child_linkage_complex_subtractions.s"
 
     def capture(self, policy, limit):
-        rt = os.environ.get("BREP_CAPTURE_RT", "rt")
         driver = [sys.executable, str(Path(brep_capture.__file__))]
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         output = Path(work.name) / "run"
-        subprocess.run([*driver, "render", rt, self.db,
-                        "recursive_child_linkage_complex_subtractions.s", output,
+        subprocess.run([*driver, "render", self.rt, self.db, self.component, output,
                         "--size", "16", "--workers", "2", "--limit", str(limit),
                         "--policy", policy, "--control"], check=True)
         path = output / "capture.json"
@@ -42,29 +43,65 @@ class CaptureTest(unittest.TestCase):
         subprocess.run(command, check=True)
         return json.loads(path.read_text(encoding="utf-8")), path, command
 
+    def index_shots(self, groups, shots):
+        # This single-instance fixture has at most one shot per pixel.
+        self.assertFalse(any(g["omitted"] for g in groups))
+        result = {}
+        for shot in shots:
+            key = shot["x"], shot["y"], tuple(shot["ray"])
+            self.assertNotIn(key, result)
+            result[key] = shot, groups[shot["group"]]
+        return result
+
+    def assert_same_shots(self, base, actual):
+        self.assertEqual(base.keys(), actual.keys())
+        for key, (before, group) in base.items():
+            after, outcome = actual[key]
+            for field in ("published", "fallback", "detail", "hit", "reason"):
+                self.assertEqual(group[field], outcome[field], (key, field))
+            for field in (*brep_capture.DECISIONS, "event_stop", "endpoints"):
+                self.assertEqual(before[field], after[field], (key, field))
+
+    def test_selective_profile(self):
+        size = 16
+        limit = size * size
+
+        def render(path, profile):
+            env = brep_capture.environment("selective", 2, limit)
+            if profile:
+                env["LIBRT_BREP_PROFILE"] = "selective"
+            log, _ = brep_capture.run([self.rt, "-B", "-R", "-P", "2", "-s", str(size),
+                                       "-l", "2", "-o", path, self.db, self.component], env)
+            return self.index_shots(*brep_capture.parse(log, limit)), log
+
+        with tempfile.TemporaryDirectory() as folder:
+            control = Path(folder) / "control.pix"
+            profiled = Path(folder) / "profiled.pix"
+            base, quiet = render(control, False)
+            actual, log = render(profiled, True)
+            self.assertEqual(control.read_bytes(), profiled.read_bytes())
+        self.assert_same_shots(base, actual)
+        self.assertNotIn("BREP selective stage=", quiet)
+        counts = {k: int(v) for k, v in re.findall(r"BREP selective stage=(\S+) calls=(\d+)", log)}
+        self.assertEqual(counts["shot"], len(base))
+        # A routing audit would pin every shot, even empty rays.
+        self.assertLess(counts["pin"], counts["shot"])
+        self.assertEqual(counts["build"], 1)
+        self.assertEqual(counts["pin"], counts["build"] + counts["wait"] + counts["ready"])
+        self.assertEqual(counts["pin"], counts["release"])
+        self.assertEqual(counts["decision"], sum(s["routed"] for s, _ in base.values()))
+        self.assertEqual(counts["published"], sum(g["published"] != "fast" for _, g in base.values()))
+
     def test_event_contraction(self):
         def by_ray(policy):
-            # This single-instance fixture has at most one shot per pixel.
             archive, _, _ = self.capture(policy, 16 * 16)
-            self.assertFalse(any(g["omitted"] for g in archive["groups"]))
-            result = {}
-            for shot in archive["shots"]:
-                key = shot["x"], shot["y"], tuple(shot["ray"])
-                self.assertNotIn(key, result)
-                result[key] = shot, archive["groups"][shot["group"]]
-            return result, archive
+            return self.index_shots(archive["groups"], archive["shots"]), archive
 
         base, archive = by_ray("base")
         # The early proof replaces expansion work on regular streams.
         # With the late retry off, even the original stops must survive.
         early, _ = by_ray("early")
-        self.assertEqual(base.keys(), early.keys())
-        for key, (before, group) in base.items():
-            after, outcome = early[key]
-            for field in ("published", "fallback", "detail", "hit", "reason"):
-                self.assertEqual(group[field], outcome[field], (key, field))
-            for field in (*brep_capture.DECISIONS, "event_stop", "endpoints"):
-                self.assertEqual(before[field], after[field], (key, field))
+        self.assert_same_shots(base, early)
 
         trial, _ = by_ray("contract")
         self.assertEqual(base.keys(), trial.keys())

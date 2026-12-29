@@ -9,6 +9,33 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER SELECTIVE COST AND TOPOLOGY STUDY
+
+Proceed with an opt-in two-stage preparation experiment on the
+deferred selective path. Keep the ordinary path as the control.
+
+* Publish surface and routing data first. Separate repair eligibility
+  from face routing flags. Derive edge ledger capacity from the
+  same record inclusion predicate as the full builder. Preserve the
+  current overflow result. Do not infer edge overflow from the raw
+  number of BREP edges or treat it as vertex rejection.
+* Initially require the full topology stage before a singleton
+  repair or a general prepared solve on an in-capacity solid. For
+  larger populations require it whenever a vertex can meet the
+  existing line predicate. Keep full data on trace and diagnostic
+  paths. Missing or uncertain prerequisites must retain the existing
+  behavior. An unbuilt table is never evidence of an empty result.
+* Audit reads of vertex counts, support flags and repair candidates.
+  Use one-time publication per pinned cache entry without modifying
+  published routing data. Charge added retained bytes under the
+  cache lock. Test simultaneous readers, failure, eviction and
+  rebuild. Keep the six source-confirmed hits, thin chords, all
+  route and fallback decisions, and the analytic repair fixtures.
+* Compare all seven parts against both selective and fast with
+  capture off, separating GETTREE + PREP from SHOT. Next investigate
+  the cell-span phase on TSD01695.s and the cage. Their routing
+  costs grow with ray count even when the topology stage is small.
+
 2026-12-29 AFTER LARGER FAST COMPARISONS
 
 Keep the current policies separate. Selective missed the 1.20 wall
