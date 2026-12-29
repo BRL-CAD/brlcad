@@ -9,6 +9,31 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER TSD01980.s FACE 77
+
+Treat the supplied TSD01980.s as a conversion regression.
+Retain the original capture for reproducibility. Keep its
+source discrepancies separate from valid-solid ray errors.
+
+* For raytracing, screen converted inputs as well as the source
+  solids. Endpoint checks alone miss interior discrepancies.
+  The remaining six components saw 10723 calls per policy.
+  Of 704 base and 756 refinement event stops, ambiguous gaps
+  and expected entries account for 565 and 610 respectively.
+  No missing-exit stops remain. Test bounded contraction of
+  regular root enclosures on those controls first. Preserve
+  thin chords, empty intervals and fallback whenever separation
+  or coverage is unproved.
+* For the FreeCAD importer, reproduce with an analytic cylindrical
+  face trimmed by a multi-turn helical strip. Require edge and
+  lifted-trim agreement throughout the curves. Investigate
+  splitting into patches no wider than one revolution while
+  preserving the unwrapped pcurves, matching edges and face
+  orientation. Avoid silently rescaling a single turn under
+  unchanged pcurves. Test a fresh conversion with all 50
+  reference rays and the full 1826-ray control. Surface and
+  trim indices can change, so compare material intervals.
+
 2026-12-28 AFTER FIRST EVENT ATTRIBUTION
 
 Prioritize TSD01980.s face 77 over interval tightening. Start

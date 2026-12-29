@@ -11,6 +11,105 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 TSD01980.s FACE 77 CONVERSION DISCREPANCY
+
+Retain this component for conversion and replay regressions.
+Exclude the current converted solid from valid-solid qualification.
+The FCStd solid passed source validity and self-intersection tests,
+but its converted face does not match its own 3D edges. The 38
+source discrepancies below do not establish a ray solver defect
+on valid input. The successful prepared transaction at (30,35)
+also shows why a local certificate depends on consistent input.
+
+Geometry and mapping
+
+* Intersected the saved source solid with both directions of the
+  38 rays. All 40 disputed endpoints have a single source face
+  at the reference distance (within 5e-6 mm). All 80 observations
+  were interior to the reversed cylinder at zero-based face 77.
+  The cylinder has radius 3.781388503619153 mm. Its point at
+  (u,v) is (v-0.5, -radius*sin(u), radius*cos(u)).
+* Compare the outer wire in forward face orientation with the
+  converted face's outer loop 79, trims 340 through 395. Sample
+  65 evenly spaced fractions per oriented trim, including both
+  ends. The 3640 sample pairs agree within 6.74e-12 in U and
+  5.33e-15 in V. The loop spans [-12.919490576,19.202675883]
+  in U and [0.5,8.4375] in V. It winds 5.112401575 times
+  around the source cylinder.
+* The stored ON_NurbsSurface covers just ONE revolution over
+  that U range. Unwrapped atan2(-y,z) along 512 consecutive
+  equal U steps at mid V increases monotonically by 2*pi in
+  total. The surface is closed in U and reports NURBS form 1.
+  Its surface and NURBS parameters round-trip unchanged at the
+  roots. This is already the wrong embedding for the stored loop.
+* Compare each lifted trim endpoint to its edge endpoint with
+  m_bRev3d applied. All 112 distances are 0.2195 to 7.4964 mm.
+  The 3D edge endpoints agree with the corresponding lifted
+  source endpoints within 2.55e-11 mm. Reversing edge sense
+  cannot reconcile any of the 56 pairs. All 2076 other
+  edge-backed trims across the seven converted components pass
+  this endpoint screen within 1e-7 mm. Six trims lack an edge.
+  This screen cannot certify interiors or whole-solid validity.
+
+Classification experiment
+
+For each source intersection, enumerate u + k*2*pi in the loop
+domain. Locate the two V bounds by bisecting the monotone source
+pcurves at each U. Exactly one image lies inside, at least
+0.002917 mm from either V bound there. The converted root also
+evaluates to the reference 3D point within 9.3e-12 mm, but its
+U is outside the helical strip at that V. The source pcurves
+also exclude those converted UVs. At the unwrapped source UVs
+the converted surface misses the points by 0.053 to 7.562 mm.
+
+Using the same CurveTree for both coordinate sets, all 40 source
+images were inside and all 40 converted roots were outside in
+both ray directions. Checked zero tolerance without gap healing
+and BREP_EDGE_MISS_TOLERANCE with healing. Independent +U and
++V leaf parity agreed. At the converted roots classifyCell also
+certified outside for UV half-width 1e-7. No alternate seam
+ownership, wider tolerance or extra solver is warranted here.
+
+Full view control
+
+Across the 1826 captured rays, solve the circular cylinder in YZ
+and retain roots in the face V range. For the converted surface
+invert the monotonically increasing angle by bisection. For the
+source use the face intersector and compare against the same
+tree queried at each original angular image. Of 311 support
+roots, 40 belonged to the source face. The angular image test
+matched all 311, with one accepted image per interior root.
+The converted chart rejected all 40, accepted eight other roots
+and rejected the other 263. None of those eight became published
+endpoints. All eight rays used fallback and matched the source
+partitions. This test of a known analytic chart is diagnostic
+only. A general raytracer cannot infer it from the stored NURBS.
+
+Extended bench/brep_m1917_events.csv from 42 to 50 rays with
+these eight controls. Reuse the replay commands in the previous
+entry. All 50 source references passed. Fast, default and
+selective reproduced the same 38 count discrepancies and 12
+matches in each direction, with no reversal disagreement.
+The replay comparison exits nonzero for the known differences.
+The moving-plane run confirmed both the 40 exclusions and
+eight extra inclusions per direction at certified support roots.
+
+Importer evidence
+
+src/libgcv/plugins/freecad/occt_brep.cpp limits analytic_revolution
+to one turn. The fallback treats this as full U, trims V, converts
+one cylinder revolution to a B-spline and may rescale its U knots
+to the entire face range. Scaling knots alone preserves the set
+of support points but changes where pcurves lift. Replayed those
+operations with Open CASCADE bindings. Segment on the expanded
+outer knots raised a construction error as allowed for by the
+importer's catch. The remaining active domain was [0,2*pi].
+Mapping the full face interval linearly back to that domain
+reproduced all disputed 3D points within 9.3e-12 mm at the
+converted UVs. The native importer was unavailable in this build.
+The stored inconsistency is directly measured. The conversion
+path is a reproduction, not provenance for the supplied .g.
+
 2026-12-28 FIRST UNRESOLVED EVENT
 
 BREP_CAPTURE_V2 extends the production capture below. The final
