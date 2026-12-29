@@ -9,6 +9,26 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER THE COMPONENT EXCLUSION RETRY
+
+Keep the retry bounded and retain both the oblique proof assertions
+and axial fallback checks. Measure the net shooting cost on a
+representative render before drawing performance conclusions.
+
+Next prototype a diagnostic boundary certificate on identity
+NURBS spans. Test for one ray-plane equation identically zero on
+the shared side, strict one-sided control signs off it, and one
+simple scalar root on the common boundary. Account for collapsed
+sides separately. Verify the internal knot or the paired seam
+trims, endpoint bounds, incident directions, trim membership and
+ownership of every retained box. Reject shifted controls and leave
+ambiguous cases on fallback. Start with the 20 equator shots
+involving only internal knots, then the 20 axial shots requiring
+a seam.
+Check prevalence in real verified solids before publication.
+Do not relax the singular-span guard or merge nearby roots by
+distance.
+
 2026-12-28 AFTER THE POLE NORMAL FIX
 
 Keep the fast pole correction and the mirrored near-miss tests.

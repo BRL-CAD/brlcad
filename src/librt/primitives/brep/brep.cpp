@@ -27037,8 +27037,9 @@ brep_surface_component_complement_excluded(
     static const size_t maximum_visited = 8192;
     brep_subdivision_box pending[BREP_DIRECT_SUBDIVISION_CAPACITY];
     size_t pending_count = 1;
-    visited = 0;
-    high_water = pending_count;
+    /* A larger certified box may justify a retry.  Both traversals
+     * share the caller's visit count and the same work limit. */
+    high_water = std::max(high_water, pending_count);
     if ((!local_root && local_root_count) || !restricted ||
 	!restricted_error ||
 	local_root_count > RT_BREP_TRACE_MAX_LOCAL_ROOTS)
@@ -27852,15 +27853,21 @@ brep_trace_regular_root_component(
 	return false;
     double restricted[2][BREP_DIRECT_BEZIER_MAX_CVS];
     double restricted_error[2] = {0.0, 0.0};
-    for (int equation = 0; equation < 2; ++equation) {
-	if (!brep_scalar_surface_restrict_bounded(
-		coefficients.value[equation], coefficients.order[0],
-		coefficients.order[1], coefficients.error[equation],
-		hull.minimum[0], hull.maximum[0], hull.minimum[1],
-		hull.maximum[1], restricted[equation],
-		restricted_error[equation]))
-	    return false;
-    }
+    const auto restrict_hull = [&]() {
+	for (int equation = 0; equation < 2; ++equation) {
+	    if (!brep_scalar_surface_restrict_bounded(
+		    coefficients.value[equation], coefficients.order[0],
+		    coefficients.order[1], coefficients.error[equation],
+		    hull.minimum[0], hull.maximum[0], hull.minimum[1],
+		    hull.maximum[1], restricted[equation],
+		    restricted_error[equation]))
+		return false;
+	}
+	return true;
+    };
+    if (!restrict_hull())
+	return false;
+
     failure_stage = 4;
     bool localized = false;
     if (!brep_surface_krawczyk_certified(restricted,
@@ -27876,43 +27883,57 @@ brep_trace_regular_root_component(
 		hull.maximum[parameter] - normalized_root[parameter]));
 	}
 	const double maximum_radius = std::nextafter(0.5 * clearance, 0.0);
-	struct rt_brep_local_root_test_result local = {};
 	if (!(maximum_radius > 0.0) || !std::isfinite(maximum_radius) ||
 		!brep_surface_coefficients_expansion_init(coefficients, span,
-		    coefficient_context) ||
-		!brep_surface_local_root_certificate_from_coefficients(span,
-		    coefficients, canonical.uv, maximum_radius, false, local) ||
-		!local.available ||
-		!local.certified || !(local.radius > 0.0) ||
-		!(local.radius < maximum_radius))
+		    coefficient_context))
 	    return false;
-	brep_subdivision_box local_box = {};
-	for (int parameter = 0; parameter < 2; ++parameter) {
-	    local_box.minimum[parameter] = std::nextafter(
-		normalized_root[parameter] - local.radius, -INFINITY);
-	    local_box.maximum[parameter] = std::nextafter(
-		normalized_root[parameter] + local.radius, INFINITY);
-	    if (!(local_box.minimum[parameter] > hull.minimum[parameter]) ||
-		    !(local_box.maximum[parameter] < hull.maximum[parameter]))
-		return false;
-	}
+
+	/* A minimal contraction box can leave the complement too close
+	 * to the root for Bernstein exclusion.  Only pay for the larger
+	 * certificate if exclusion failed with the first one. */
 	size_t complement_visited = 0;
 	size_t complement_high_water = 0;
-	if (!brep_surface_component_complement_excluded(coefficients, hull,
-		&local_box, 1, restricted, restricted_error,
-		complement_visited, complement_high_water))
-	    return false;
-	hull = local_box;
-	for (int equation = 0; equation < 2; ++equation) {
-	    if (!brep_scalar_surface_restrict_bounded(
-		    coefficients.value[equation], coefficients.order[0],
-		    coefficients.order[1], coefficients.error[equation],
-		    hull.minimum[0], hull.maximum[0], hull.minimum[1],
-		    hull.maximum[1], restricted[equation],
-		    restricted_error[equation]))
+	double previous_radius = 0.0;
+	for (bool largest : {false, true}) {
+	    struct rt_brep_local_root_test_result local = {};
+	    if (!brep_surface_local_root_certificate_from_coefficients(span,
+		    coefficients, canonical.uv, maximum_radius, largest, local,
+		    false) || !local.available || !local.certified ||
+		    !(local.radius > previous_radius) ||
+		    !(local.radius < maximum_radius))
 		return false;
+
+	    /* Only omit points covered by the contraction proof.  Exclusion
+	     * must cover any slivers left by rounding the box inward. */
+	    brep_subdivision_box local_box = {};
+	    for (int parameter = 0; parameter < 2; ++parameter) {
+		local_box.minimum[parameter] = std::nextafter(
+		    normalized_root[parameter] - local.radius, INFINITY);
+		local_box.maximum[parameter] = std::nextafter(
+		    normalized_root[parameter] + local.radius, -INFINITY);
+		if (!(local_box.minimum[parameter] > hull.minimum[parameter]) ||
+			!(local_box.maximum[parameter] < hull.maximum[parameter]))
+		    return false;
+	    }
+	    failure_stage = RT_BREP_COMPONENT_COMPLEMENT;
+	    if (brep_surface_component_complement_excluded(coefficients, hull,
+		    &local_box, 1, restricted, restricted_error,
+		    complement_visited, complement_high_water)) {
+		hull = local_box;
+		localized = true;
+		break;
+	    }
+	    /* Preserve the fold proof's priority.  A deferred fold
+	     * triggers a full pass before any larger-box retry. */
+	    if (trace->surface_fold_certificates_deferred)
+		return false;
+	    previous_radius = local.radius;
 	}
-	localized = true;
+	if (!localized)
+	    return false;
+	failure_stage = 3;
+	if (!restrict_hull())
+	    return false;
     }
     failure_stage = 5;
     if (!determinant_sign && !brep_surface_determinant_sign(restricted,

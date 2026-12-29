@@ -18911,7 +18911,7 @@ check_cobb_isolated_defect_corpus(const struct bn_tol *tol,
     size_t family_component_certified[2] = {0, 0};
     size_t family_component_boxes[2] = {0, 0};
     size_t family_component_roots[2] = {0, 0};
-    size_t family_component_failure_stage[2][7] = {};
+    size_t family_component_failure_stage[2][RT_BREP_COMPONENT_STAGE_COUNT] = {};
     size_t family_fallback_reason[2][RT_BREP_PREPARED_FALLBACK_COUNT] = {};
     double maximum_endpoint_error = 0.0;
     double maximum_gap_calibration = 0.0;
@@ -19178,7 +19178,8 @@ check_cobb_isolated_defect_corpus(const struct bn_tol *tol,
 			    if (trace.physical_event_regular_component_attempts >
 				    trace.physical_event_regular_component_certified &&
 				    trace.physical_event_regular_component_failure_stage > 0 &&
-				    trace.physical_event_regular_component_failure_stage < 7)
+				    trace.physical_event_regular_component_failure_stage <
+					RT_BREP_COMPONENT_STAGE_COUNT)
 				family_component_failure_stage[family_index]
 				    [trace.physical_event_regular_component_failure_stage]++;
 			    if (!selected && trace.prepared_production_fallback >= 0 &&
@@ -19296,7 +19297,7 @@ check_cobb_isolated_defect_corpus(const struct bn_tol *tol,
 		family_component_boxes[family_index],
 		family_component_roots[family_index]);
 	    bool first_stage = true;
-	    for (int stage = 0; stage < 7; ++stage) {
+	    for (int stage = 0; stage < RT_BREP_COMPONENT_STAGE_COUNT; ++stage) {
 		if (!family_component_failure_stage[family_index][stage])
 		    continue;
 		std::printf("%s%d:%zu", first_stage ? "" : ",", stage,
@@ -25284,7 +25285,18 @@ inventory_shot(soltab *solid, rt_i *rtip, resource *resp, rt_brep_shot_trace &tr
 	<< ',' << trace.stored_surface_boxes << ',' << trace.surface_krawczyk_boxes
 	<< ',' << trace.surface_terminal_expansion_refinements
 	<< ',' << trace.physical_event_regular_stream_attempts
-	<< ',' << trace.physical_event_regular_stream_failure_stage << '\n';
+	<< ',' << trace.physical_event_regular_stream_failure_stage
+	<< ',' << trace.surface_singular_span_failures << ',';
+    // Preserve the observation order of root_mm, including both sides
+    // of a seam or knot. Coincident distances alone cannot identify it.
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	if (i)
+	    std::cout << ' ';
+	std::cout << root.face_index << '/' << root.span_index << '/' << root.uv[0]
+	    << '/' << root.uv[1] << '/' << root.hit_class << '/' << root.adjacent_face_index;
+    }
+    std::cout << '\n';
     return std::cout.good();
 }
 
@@ -25307,6 +25319,7 @@ check_pole_chords(soltab *solid, rt_i *rtip, resource *resp, double radius)
     int failures = 0;
     // Match the inventory's 30 mm approach on the radius-10 sphere.
     const double start = 3.0 * radius;
+    auto trace = std::make_unique<rt_brep_shot_trace>();
     const auto check = [&](const ON_3dVector &direction, double height,
 	    double ratio, const shot_intervals &expected) {
 	sampled_ray ray;
@@ -25327,10 +25340,26 @@ check_pole_chords(soltab *solid, rt_i *rtip, resource *resp, double radius)
 		failures++;
 	    }
 	}
+	// A correct fallback could mask a lost component proof on the
+	// interior meridian. Require the prepared stream for those hits.
+	if (!expected.empty() && !ZERO(direction.y)) {
+	    shot_intervals prepared;
+	    const int hits = shoot_test_intervals(rtip, resp, ray, &prepared,
+		[&](xray *rp, application *ap, seg *head) {
+		    return _rt_brep_shot_trace(solid, rp, ap, head, trace.get());
+		});
+	    if (hits < 0 || !trace->prepared_production_selected ||
+		!BU_STR_EQUAL(chord_status(expected, prepared), "match")) {
+		bu_log("Unproved pole chord z=%.17g direction=(%g,%g) width=%gT stage=%d\n",
+		    height, direction.x, direction.y, ratio,
+		    trace->physical_event_regular_stream_failure_stage);
+		failures++;
+	    }
+	}
     };
     // Cover a quadrant boundary and an interior meridian in both senses.
     const ON_3dVector oblique(-0.8, 0.6, 0.0);
-    for (double ratio : {1.25, 2.0, 4.0}) {
+    for (double ratio : {1.25, 2.0, 4.0, 128.0}) {
 	const double offset = circle_half_chord(radius, 0.5 * ratio * rtip->rti_tol.dist);
 	const double half = circle_half_chord(radius, offset);
 	const shot_intervals chord = {{start - half, start + half}};
@@ -25360,7 +25389,8 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
 	"production_status,production_mm,selective_status,selective_mm,trace_status,trace_mm,"
 	"fast_raw,fast_after_grazing,fast_after_duplicates,fast_after_direction,fast_cleaned,"
 	"roots,root_mm,retained,events,selected,fallback,uncertified_reason,"
-	"boxes,regular_boxes,refinements,stream_attempts,stream_failure_stage\n";
+	"boxes,regular_boxes,refinements,stream_attempts,stream_failure_stage,"
+	"singular_span_failures,root_face_span_u_v_class_neighbor\n";
     const auto survey = [&](const char *name, ON_Brep *brep, auto cases) {
 	bool oriented = false, boundary = true;
 	if (!brep || !brep->IsManifold(&oriented, &boundary) || !oriented || boundary) {

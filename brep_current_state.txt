@@ -11,6 +11,105 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 REGULAR COMPONENT EXCLUSION AND AXIAL OWNERSHIP
+
+On oblique 1.25T and 128T chords near the NURBS sphere pole,
+both directions stopped at regular stream stage 24. The first
+local contraction succeeded. Excluding the rest of its span
+component hit depth 24. In a depth-3 forward trace the first
+1.25T component used a normalized radius of 6.92e-12 and stopped
+after 44 visits. At 128T the radius was 2.27e-13 and traversal
+stopped after 43 visits. Neither case lacked a candidate root.
+
+Retry exclusion once with the largest contraction certified by
+the existing bounded radius search, only after the first exclusion
+fails. Require a strictly larger radius within the same clearance
+limit. Round the omitted box inward so every omitted point is
+covered by the proof. Both traversals share the 8192 visit budget.
+The determinant, ray bounds, tight event and complete ownership
+checks still apply. No tolerances or dispatch defaults changed.
+Stage 24 covers initial localization. Stage 27 identifies a
+certified neighborhood whose complement remained unresolved.
+The larger boxes in the diagnostic trial took nine visits each
+on the four oblique rays. Successful first attempts skip that
+extra search in the retained implementation.
+
+An initial retry during the deferred-fold pass changed the
+certificate type on six forward/reverse Crofton torus traces.
+All six interval sets were correct, but regular events had
+preempted the fold proof. If folds are pending, the retry now
+waits for the full pass. Mixed fold expectations are unchanged.
+
+Axial ownership on the same NURBS sphere
+
+* All 20 directed above-T lines at depth 3 have four NEAR_HIT
+  observations with trim status zero. All four spans failed the
+  singular proof. The line misses the collapsed side,
+  and the adjacent-span and span-grid paths reject the ledger
+  before looking for partners. Both also require clean roots.
+* The boxes on spans 3 and 5 meet at u = 0.5. Both near-trim
+  cells certify. With only the hit class changed to clean on
+  diagnostic copies, the internal adjacency test passes on all
+  20 lines. The original observations were left unchanged.
+* Spans 1 and 7 touch u = 0 and 1. Their trims traverse the same
+  seam edge in opposite directions. The two-sided near-trim cell
+  test fails there, and these endpoints cannot satisfy internal
+  knot adjacency. The status-2 periodic proof requires a different
+  surface map. This fixture has an identity NURBS map (status 1).
+
+An independent check used the actual homogeneous control points
+from the test fixture. For an axial ray at y = 0, the Y controls
+vanish on the meridian and pole and have a strict common sign
+elsewhere in each quadrant. Opposite quadrants across each
+meridian have opposite signs. Positive weights and the Bernstein
+basis exclude all off-meridian roots except at the poles, which
+the height excludes. The two seam columns agree exactly. On each
+north meridian the three coefficients of Z - height * W have
+signs (-,+,+), so there is exactly one simple crossing there.
+The south half is strictly below the ray. Exact rational bisection
+on the two boundary quadratics (90 steps) reproduced the analytic
+ray distances within 1.8e-15 mm. All 80 numerical witnesses
+agreed within 1.12e-8 mm. This proves the fixture's two roots
+independently of the raytracer. A general trimmed-face ownership
+proof is still outstanding.
+
+The equator exhibits the same structure on an internal knot.
+Here Z vanishes along v = 0.5, and Y - offset * W changes sign
+once along each of the two incident quadrant arcs. The same
+bisection check agreed within 1.8e-15 mm on these arcs too. Together
+these two families account for 40 of the 108 outstanding directed
+cases per depth. The other 68 use the revolution sphere or torus.
+
+Before the fold priority change, a separate lateral sweep used
+the actual section radius h at each above-T height with offsets
+y = +/- h/8, +/- h/2 and +/- 9h/8.
+In the first two pairs the half chord is sqrt((h-y)*(h+y)).
+The last pair must miss. At each depth 2 through 4 all four
+paths matched on all 120 directed shots. The prepared solver
+completed 48. The other 72 filled all 64 box slots. Address
+that capacity problem separately. Even an offset smaller
+than T can change the number of roots.
+
+--chord-inventory now records failed singular-span attempts and
+face/span/u/v/class/neighbor for each root in distance-column
+order. --pole-only requires prepared selection for the oblique
+1.25T, 2T, 4T and 128T hits at both poles in both directions.
+Fast and production checks include the exterior mirrors.
+
+At each of depths 2, 3 and 4 the prepared count rose from 266
+to 272 of 380 above-T shots with no losses. The gains were both
+directions of the oblique 1.25T and 128T pole chords and the 8T
+latitude chord. Fast, production, selective and explicit trace
+results matched on all 1140 shots. Largest endpoint error was
+below 9.35e-8 mm. Half-T control outcomes stayed unchanged.
+The shared Crofton comparison found zero differing rays across
+128000 shots on 13 fixtures. Pole checks passed at depths 0
+through 6. With refinement-only midpoint probing enabled, the
+shifted M1917 bearing rays preserved both intervals in all 18
+directed replays at depths 2 through 4. At each depth both
+default and midpoint modes matched the original 16 M1917 and
+44 Mark VIII references. Mark VIII checks stability only.
+
 2026-12-28 THIN CHORDS NEAR A COLLAPSED NURBS SIDE
 
 The fast Newton solve found both real endpoints on all four failing
