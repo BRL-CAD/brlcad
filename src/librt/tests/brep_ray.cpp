@@ -1390,18 +1390,39 @@ report_pole_trace(const char *label, const struct rt_brep_shot_trace &trace)
 static bool
 check_brep_recovery()
 {
-    struct endpoint { double dist; };
+    enum side { entry, exit };
+    struct endpoint {
+	double dist;
+	int face = 0;
+	side direction = entry;
+    };
     using partition = std::vector<endpoint>;
     constexpr double tolerance = 0.0005;
     constexpr double thin = tolerance / 8;
     const partition prior = {{3}, {3 + thin}};
-    const partition complete = {{1}, {2}, {3}, {3 + thin}};
+    constexpr int face = 1;
+    const partition complete = {{1, face, entry}, {2, face, exit}, {3}, {3 + thin}};
     const double events[] = {1, 2, 3, 3 + thin};
     const double seam[] = {1, 1, 3, 3 + thin};
     const double contact[] = {1.5, 3, 3 + thin};
     const partition displaced = {{1}, {2}, {3 + thin}, {3 + 2 * thin}};
     const partition split = {{1}, {3}, {3 + thin}, {4}};
     const double cuts[] = {1, 3, 3 + thin, 4};
+
+    // Require the actual discarded crossing, even if the old chord
+    // was thinner than the endpoint tolerance.
+    const partition appended = {{3}, {3 + thin}, {4, face, entry}, {5, face, exit}};
+    const partition overlapping = {{1, face, entry}, {3 + thin}, {3}, {3 + thin}};
+    if (!brep_unmatched_pair_matches(prior, complete, complete.front(), tolerance) ||
+	    !brep_unmatched_pair_matches(prior, appended, appended.back(), tolerance) ||
+	    brep_unmatched_pair_matches(prior, complete, endpoint{1, face, exit}, tolerance) ||
+	    brep_unmatched_pair_matches(prior, complete, endpoint{1, face + 1}, tolerance) ||
+	    brep_unmatched_pair_matches(prior, complete, endpoint{1 + 2 * tolerance, face}, tolerance) ||
+	    brep_unmatched_pair_matches(prior, complete, complete.back(), tolerance) ||
+	    brep_unmatched_pair_matches(prior, displaced, displaced.front(), tolerance) ||
+	    brep_unmatched_pair_matches(prior, overlapping, overlapping.front(), tolerance) ||
+	    brep_unmatched_pair_matches(prior, prior, prior.front(), tolerance))
+	return false;
 
     // One missing mate is recoverable. Silent paired omissions and
     // repeated observations are not evidence for an extra interval.

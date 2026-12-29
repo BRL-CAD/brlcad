@@ -66,6 +66,53 @@ brep_interval_step(double value, bool upward)
 }
 
 
+// Keep even sub-tolerance chords around their original midpoints.
+template <typename Hits>
+inline bool
+brep_preserves_pair(const Hits &prior, size_t old, const Hits &retry, size_t i,
+    double tolerance)
+{
+    const double in = prior[old].dist;
+    const double out = prior[old + 1].dist;
+    const double middle = in + (out - in) * 0.5;
+    return retry[i].dist < middle && middle < retry[i + 1].dist &&
+	std::fabs(in - retry[i].dist) <= tolerance &&
+	std::fabs(out - retry[i + 1].dist) <= tolerance;
+}
+
+
+// Accept a single additional interval only when it restores the specific
+// discarded crossing. Never splice the witness into the replayed hits.
+template <typename Hits, typename Hit>
+inline bool
+brep_unmatched_pair_matches(const Hits &prior, const Hits &retry,
+    const Hit &lost, double tolerance)
+{
+    if (!prior.size() || prior.size() % 2 || retry.size() != prior.size() + 2 ||
+	    !std::isfinite(tolerance) || tolerance < 0.0)
+	return false;
+    size_t old = 0;
+    bool restored = false;
+    for (size_t i = 0; i < retry.size(); i += 2) {
+	const auto &in = retry[i];
+	const auto &out = retry[i + 1];
+	if (!std::isfinite(in.dist) || !std::isfinite(out.dist) ||
+		!(in.dist < out.dist) || (i && !(retry[i - 1].dist < in.dist)))
+	    return false;
+	if (old < prior.size() && brep_preserves_pair(prior, old, retry, i, tolerance)) {
+	    old += 2;
+	    continue;
+	}
+	const auto &match = in.direction == lost.direction ? in : out;
+	if (restored || match.face != lost.face || match.direction != lost.direction ||
+		!(std::fabs(match.dist - lost.dist) <= tolerance))
+	    return false;
+	restored = true;
+    }
+    return restored && old == prior.size();
+}
+
+
 // The prepared pass stopped short of proof. Match its sorted observations
 // to distinct boundaries. At most one endpoint (the mate of an odd last
 // observation) may lack evidence. No extra unobserved pair is justified.
@@ -87,18 +134,9 @@ brep_recovery_matches(const Hits &prior, const Hits &retry,
 	if (observed < count && std::fabs(events[observed] - t) <= tolerance)
 	    ++observed;
 
-	// Preserve whole material intervals. Even for sub-tolerance
-	// chords, both original ends must remain on their own side
-	// of the midpoint.
-	if (i % 2 && old < prior.size()) {
-	    const double in = prior[old].dist;
-	    const double out = prior[old + 1].dist;
-	    const double middle = in + (out - in) * 0.5;
-	    if (retry[i - 1].dist < middle && middle < t &&
-		    std::fabs(in - retry[i - 1].dist) <= tolerance &&
-		    std::fabs(out - t) <= tolerance)
-		old += 2;
-	}
+	if (i % 2 && old < prior.size() &&
+		brep_preserves_pair(prior, old, retry, i - 1, tolerance))
+	    old += 2;
     }
     return old == prior.size() && observed == count;
 }

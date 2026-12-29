@@ -9,6 +9,21 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE GEAR COVERAGE STUDY
+
+* Keep grazing-local opt-in and depth 2 as the comparison point.
+  Automatic promotion would still lose valid face 48 chords.
+* Next test the 44 empty results with one clean face 40 crossing.
+  Measure a bounded bidirectional replay after prepared failure.
+  Require both ends of a single chord to have independent support
+  and trim evidence before broadening the empty-result policy.
+  Use the angle 42 positive and nearby exterior tangent controls.
+* Keep near-hit, multiple-discard and endpoint replacements separate.
+  At angle 90 the missing exit can lie on a different face from the
+  observed entry. Use independent root coverage on all visible spans
+  to assess proposed changes. Recheck ordinary incidence, thin chords
+  and the other solids. Do not infer completeness from reversal.
+
 2026-12-29 AFTER THE OBLIQUE SURVEY
 
 * Keep automatic promotion disabled. The driver cap loses repairs

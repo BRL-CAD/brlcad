@@ -254,9 +254,9 @@ class CaptureTest(unittest.TestCase):
 
     def test_recovery_controls(self):
         # Ordinary rays, misses and event-class stops must take the same
-        # paths with both retry methods, including the original diagnostics.
+        # paths with each retry method, including the original diagnostics.
         control, image, _ = self.render_shots(self.component, 16, "candidate")
-        for policy in ("candidate-local", "candidate-whole"):
+        for policy in ("candidate-local", "candidate-whole", "grazing-local"):
             actual, pixels, _ = self.render_shots(self.component, 16, policy)
             self.assertEqual(image, pixels)
             self.assert_same_shots(control, actual)

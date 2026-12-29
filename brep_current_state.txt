@@ -11,6 +11,81 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS GEAR GRAZING RECOVERY AND INDEPENDENT ROOT COVERAGE
+
+Use grazing-local in brep_capture.py for candidate-local plus
+LIBRT_BREP_UNMATCHED_GRAZING=local. Defaults unchanged. With direct
+route profiling, LIBRT_BREP_ROUTE_DETAIL=all includes raw roots and
+cleanup counts even on rays without an optional solve. Check the
+attempted field. The ordinary detail setting still filters these out.
+
+The original gear losses were visible before solid cleanup. In the
+forward direction face 48 retained the entry and face 40 retained the
+exit. At 0.001 mm inward on face 40 the exit near 87.129362 mm had
+no entry near 87.003406 mm. Near-trim roots on faces 1 and 36 had
+obscured the clean crossing in the aggregate hazard count. A clear
+directional test does not exclude two transverse roots on one face.
+
+After ordinary routing, keep a prepared success and give any physical
+event discrepancy priority. Otherwise try the existing bounded local
+replay only for a supported partial solid with exactly one discarded
+clean, untrimmed crossing between the contact and grazing thresholds.
+Reject overflow. Replay the visible cells to total depth 5, including
+the reverse line. Require one additional disjoint chord containing
+the discarded endpoint on the same face, with the same sense and
+distance within T. Preserve every old interval within T on both ends
+and across its midpoint. Capture reports unmatched on success. This
+is still fast output. It confers no certification or completeness.
+
+Depth 2, T = 0.0005 mm, source endpoint limit 0.000005 mm
+
+* Local fixed all eight directed losses in the 12312-shot survey.
+  No other partition changed. Of 36 additional attempts, 28 correctly
+  declined to add a chord on rays with a displaced endpoint on the
+  filler, cam or cotter. The two prior driver cap repairs remained.
+  All 7046 earlier qualification shots matched, including 458 cage
+  recoveries. Analytic counts stayed 380/380 above T and 15/38 below.
+  No retry in the 20394 calls from the same 15 ordinary renders.
+* Compare the four original failing lines and 30 offset probes on
+  OJ2_LeftGear.s in both directions. Forcing a prepared request on
+  the same trigger still lost four of 68 at depth 2. The close face 48
+  pair stopped at uniqueness and face 40 at 0.001 mm stopped at an
+  indeterminate trim cell. Discard that experimental routing override.
+  Local lost 0, 0, 2 and 4 of 68 at initial depths 2, 3, 4 and 5.
+  At depth 4 the single remaining split did not recover the face 48
+  offset of 0.0001 mm. At depth 5 local is disabled by the depth cap.
+
+Rotate the face 40 tangent about the offset point in its tangent
+plane in 3 degree steps from 3 through 177 degrees, toward the
+cross product of the original direction and inward normal. Use
+inward offsets of 0.00001, 0.0001 and 0.0005 mm. Exclude two lines
+without a source interval containing the center. Check both source
+directions and quarter points of every material interval and gap.
+The 175 retained lines are a stress test, separate from the survey.
+
+    depth 2                disagreements / 350 directed
+    fast                              328
+    candidate-local                   144
+    grazing-local                     100
+
+All 44 new recoveries matched. Every target interval had at least
+one raw endpoint within the comparison limit. Remaining differences
+
+    44  Empty result. One clean face 40 hit and a face 1 clean miss.
+    40  Lost chord with other material retained. 28 single near hits
+        and 12 cases with two unmatched observations.
+    16  Displaced endpoint with a face 1 near miss and a face 40 hit.
+
+The independent Eigen moving-plane diagnostic on these 100 shots
+matched all 280 ordered source endpoints without extra untrimmed,
+locally certified candidates. Maximum distance error 6.6e-9 mm.
+Both ends of the target chord lay on face 40 in 82 shots. In 18 the
+entry on face 1 was the only raw target crossing and the missing exit
+was on face 40. A search limited to the observed face would miss it.
+This checks endpoint coverage, not authority to pair support roots
+or an exclusion proof for rays with no observed crossings. Keep
+Eigen diagnostic. See the five angle controls in brep_m1917_oblique.csv.
+
 2026-12-29 WINDOWS OBLIQUE SURVEY AND LOST GEAR CHORD
 
 Candidate-local at depth 2 on eleven additional M1917 parts. Use

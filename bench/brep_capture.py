@@ -61,6 +61,7 @@ POLICIES = {
     "candidate": CANDIDATE,
     "candidate-whole": dict(CANDIDATE, EVENT_RECOVERY="whole"),
     "candidate-local": dict(CANDIDATE, EVENT_RECOVERY="local"),
+    "grazing-local": dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="local"),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",
              "box_overflow", "workspace_exhausted", "roots", "events",

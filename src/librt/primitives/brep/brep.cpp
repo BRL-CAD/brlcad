@@ -23053,7 +23053,8 @@ coalesce_solid_hit_events(std::list<brep_hit> &hits,
  * back to zero are then the union boundary.  A lone original observation is
  * retained for the later certified seam/closure transaction. */
 static void
-cleanup_fixed_solid_hit_runs(brep_hit_workspace &hits, size_t *actions)
+cleanup_fixed_solid_hit_runs(brep_hit_workspace &hits, size_t *actions,
+    brep_hit *unmatched)
 {
     if (hits.size() < 2)
 	return;
@@ -23070,6 +23071,8 @@ cleanup_fixed_solid_hit_runs(brep_hit_workspace &hits, size_t *actions)
 	    --available_leaves;
 	    continue;
 	}
+	if (unmatched)
+	    *unmatched = hits[reverse_index];
 	hits.erase(reverse_index);
 	brep_legacy_cleanup_record(actions,
 	    RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_ENTER);
@@ -23084,6 +23087,8 @@ cleanup_fixed_solid_hit_runs(brep_hit_workspace &hits, size_t *actions)
 	    continue;
 	}
 	if (!material_depth) {
+	    if (unmatched)
+		*unmatched = hits[hit_index];
 	    hits.erase(hit_index);
 	    brep_legacy_cleanup_record(actions,
 		RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_LEAVE);
@@ -23209,7 +23214,8 @@ static brep_hit_cleanup_state
 cleanup_fixed_brep_hits(brep_hit_workspace &hits, const struct xray &ray,
 	const struct bn_tol *tol,
 	brep_cleanup_observation *observation = NULL,
-	bool solid_orientation = false, size_t *legacy_actions = NULL)
+	bool solid_orientation = false, size_t *legacy_actions = NULL,
+	brep_hit *unmatched = nullptr)
 {
     brep_hit_cleanup_state state = {};
 
@@ -23454,7 +23460,7 @@ cleanup_fixed_brep_hits(brep_hit_workspace &hits, const struct xray &ray,
 	brep_legacy_cleanup_record(legacy_actions,
 	    RT_BREP_LEGACY_CLEANUP_SOLID_COINCIDENT,
 	    coalesce_fixed_solid_hit_events(hits, ray, tol));
-	cleanup_fixed_solid_hit_runs(hits, legacy_actions);
+	cleanup_fixed_solid_hit_runs(hits, legacy_actions, unmatched);
     } else if (!hits.empty()) {
 	size_t last = 0;
 	size_t i = 1;
@@ -24294,6 +24300,25 @@ brep_whole_replay(struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
+// Only the crossing actually discarded by winding cleanup is evidence.
+// A near-trim observation elsewhere in the stream can be unrelated.
+static bool
+brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray)
+{
+    static const bool enabled = []() {
+	const char *setting = getenv("LIBRT_BREP_UNMATCHED_GRAZING");
+	return setting && BU_STR_EQUAL(setting, "local");
+    }();
+    if (!enabled || !lost.face || lost.hit != brep_hit::CLEAN_HIT ||
+	    lost.trimmed || !std::isfinite(lost.dist))
+	return false;
+    const double slope = fabs(VDOT(lost.normal, ray.r_dir));
+    const double length = MAGNITUDE(ray.r_dir);
+    return slope > BREP_GRAZING_DOT_TOL * length &&
+	slope < BREP_NEWTON_GRAZING_DOT * length;
+}
+
+
 struct brep_recovery_events {
     size_t count = 0;
     double distances[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS];
@@ -24304,7 +24329,8 @@ static bool
 brep_recover_events(struct brep_specific *bs, const BBNode *const *leaves,
     size_t count, const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
     const brep_hit_workspace &prior, const brep_recovery_events &events,
-    brep_hit_workspace &result, brep_capture_decision *capture)
+    brep_hit_workspace &result, brep_capture_decision *capture,
+    const brep_hit *lost)
 {
     enum class method { disabled, local, whole };
     static const method mode = []() {
@@ -24315,14 +24341,14 @@ brep_recover_events(struct brep_specific *bs, const BBNode *const *leaves,
 	    return method::whole;
 	return method::disabled;
     }();
-    if (mode == method::disabled || prior.size() % 2)
+    if ((!lost && mode == method::disabled) || prior.size() % 2)
 	return false;
     if (capture)
 	capture->refined = 1;
     namespace sp = brep_selective_profile;
     const uint64_t start = sp::begin();
     bool complete;
-    if (mode == method::local) {
+    if (lost || mode == method::local) {
 	// Spend just the remaining adaptive depth in each visible UV cell.
 	// The grid does not reproduce adaptive split directions or culling.
 	const size_t levels = BREP_RECOVERY_DEPTH - bs->surface_tree_depth_limit;
@@ -24333,14 +24359,16 @@ brep_recover_events(struct brep_specific *bs, const BBNode *const *leaves,
     } else {
 	complete = brep_whole_replay(bs, ray, xray, tol, result);
     }
-    const bool accepted = complete && brep_recovery_matches(prior, result,
-	events.distances, events.count, brep_solid_event_parameter_tolerance(xray, tol));
+    const double tolerance = brep_solid_event_parameter_tolerance(xray, tol);
+    const bool accepted = complete && (lost ?
+	brep_unmatched_pair_matches(prior, result, *lost, tolerance) :
+	brep_recovery_matches(prior, result, events.distances, events.count, tolerance));
     sp::end(sp::recovery_attempt, start);
     if (!accepted)
 	return false;
     sp::record(sp::recovery_success);
     if (capture)
-	capture->published = "recovered";
+	capture->published = lost ? "unmatched" : "recovered";
     return true;
 }
 
@@ -50451,14 +50479,18 @@ brep_route_publish_enabled()
 
 
 static bool
-brep_route_detail_enabled()
+brep_route_detail_enabled(bool attempted)
 {
-    static const bool enabled = []() {
+    // Coverage audits need the raw roots even when no solve was requested.
+    enum class detail { disabled, optional, all };
+    static const auto mode = []() {
 	const char *setting = getenv("LIBRT_BREP_ROUTE_DETAIL");
-	return setting && setting[0] && !BU_STR_EQUAL(setting, "0") &&
-	    !BU_STR_EQUAL(setting, "off");
+	if (!setting || !setting[0] || BU_STR_EQUAL(setting, "0") ||
+		BU_STR_EQUAL(setting, "off"))
+	    return detail::disabled;
+	return BU_STR_EQUAL(setting, "all") ? detail::all : detail::optional;
     }();
-    return enabled;
+    return mode == detail::all || (attempted && mode == detail::optional);
 }
 
 
@@ -51115,7 +51147,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    route_test->prepared_uncertified_reason =
 		prepared_uncertified_reason;
 	}
-	if (profile_route && optional_attempted && brep_route_detail_enabled()) {
+	if (profile_route && brep_route_detail_enabled(optional_attempted)) {
 	    const uint64_t detail_id = brep_route_detail_next_id();
 	bu_log("BREP route optional detail: id=%llu solid=%s "
 		"origin=(%.17g,%.17g,%.17g) direction=(%.17g,%.17g,%.17g) "
@@ -51126,7 +51158,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		"unmatched-enter=%llu unmatched-leave=%llu fallback=%d "
 		"uncertified=%d legacy-incomplete=%llu refinement-attempted=%llu "
 		"refinement-complete=%llu refinement-level=%llu "
-		"refinement-hits=%llu reversal-mismatches=%llu\n",
+		"refinement-hits=%llu reversal-mismatches=%llu attempted=%d\n",
 		(unsigned long long)detail_id,
 		stp->st_name ? stp->st_name : "(unnamed)",
 		r.m_origin.x, r.m_origin.y, r.m_origin.z,
@@ -51158,7 +51190,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		(unsigned long long)direct_decision.selective_refinement_level,
 		(unsigned long long)direct_decision.selective_refinement_hits,
 		(unsigned long long)direct_decision.
-		    selective_refinement_reversal_mismatches);
+		    selective_refinement_reversal_mismatches, optional_attempted ? 1 : 0);
 	    if (optional_complete) {
 		const fastf_t *matrix = stp->st_matp ? stp->st_matp :
 		    bn_mat_identity;
@@ -51340,18 +51372,29 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 
     if (!trace && !fixed_hits.overflow()) {
 	profile.begin_cleanup();
+	brep_hit lost;
 	(void)cleanup_fixed_brep_hits(fixed_hits, *rp, tol, NULL,
-	    solid_orientation, legacy_cleanup_actions);
+	    solid_orientation, legacy_cleanup_actions, selective_publish ? &lost : nullptr);
 	(void)repair_fixed_brep_crack(fixed_hits, bs, r, tol);
 	const auto partition = classify_partition(fixed_hits);
 	/* Account for routing and bounded replay separately from cleanup. */
 	profile.end_cleanup();
 	run_direct_routing(partition);
-	// This is a fast fallback, never prepared authority. Retain the
-	// original stop reason and leave explicit proof requests unresolved.
-	if (direct_optional_published || (recovery.count > fixed_hits.size() &&
+	// Preserve the stronger physical event check when both triggers
+	// apply. Neither fallback changes a prepared certification failure.
+	const bool discrepancy = recovery.count > fixed_hits.size();
+	const bool retry_grazing = !direct_optional_published && !discrepancy &&
+	    partition == brep_fast_partition::partial &&
+	    selective_publish && selective_direct_evaluate &&
+	    !fixed_leaf_overflow && !route_observations.root_overflow &&
+	    bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH &&
+	    !(direct_decision.qualification_flags & RT_BREP_ROUTE_QUAL_UNSUPPORTED) &&
+	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_ENTER] +
+	    legacy_cleanup_actions[RT_BREP_LEGACY_CLEANUP_SOLID_UNMATCHED_LEAVE] == 1 &&
+	    brep_unmatched_grazing(lost, *rp);
+	if (direct_optional_published || ((discrepancy || retry_grazing) &&
 		brep_recover_events(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,
-		    fixed_hits, recovery, prepared_hits, capture)))
+		    fixed_hits, recovery, prepared_hits, capture, retry_grazing ? &lost : nullptr)))
 	    return profile.emit([&]() {
 		return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
 	    });
