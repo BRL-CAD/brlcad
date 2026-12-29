@@ -1993,6 +1993,8 @@ struct rt_brep_fold_graph_test_result {
     size_t expansion_high_water;
 };
 
+RT_EXPORT extern const char *_rt_brep_unique_box_test(
+    const fastf_t *polynomial, int order, fastf_t root, int sign);
 RT_EXPORT extern int _rt_brep_interval_test(
     const fastf_t *first_coefficients, const fastf_t *second_coefficients,
     int u_order, int v_order, const fastf_t coefficient_error[2],

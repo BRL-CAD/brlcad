@@ -11,6 +11,65 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS EARLY UNIQUENESS RECOVERY
+
+Use near-hit-unique in brep_capture.py. It selects the same settings
+as near-hit-local with LIBRT_BREP_NEAR_HIT_RECOVERY=unique. The
+default is unchanged. This mode keeps the original event-class path.
+
+Only try after a failed first prepared pass with one unresolved
+uniqueness box, deferred fold work and a near-trim stop on a local
+root. Require the partial partition, one discarded near hit and
+remaining depth as before. Leave singular spans and fold pairs to
+the regular solver. A single mixed fold stream requires clean inside
+roots. The near root precludes that path.
+
+On a private trace, use the original normalized bounds and the
+bounded interval Jacobian proof from the audit. Rebuild regular
+events and check full root, direction and trim coverage. Skip the
+fold pass only after the complete depth-5 local replay and its
+reverse pass the existing near-hit guards. Otherwise resume the
+original prepared path. Never merge the two solves. Capture keeps
+the original uniqueness fallback and labels publication unique.
+The audit remains separate and checks the later fold witness.
+
+At depth 2 on Windows, comparing near-hit-local to near-hit-unique
+
+    Sample                       shots   previous errors   remaining
+    Gear rotation                  350                32          28
+    Gear separate offsets          140                12          10
+    Original gear probes            68                 0           0
+    Oblique survey               12312               120         120
+    Earlier nine parts            7046                 0           0
+
+Only the six intended directed shots changed in these samples.
+Worst endpoint error against the two source directions was 2.04e-10
+mm, within 5e-6 mm. All 48 earlier event-class rescues and the 458
+cage recoveries survived. The original 28 near-hit shots also matched
+at depths 3 through 5. At depth 3 two needed the new path. Depths 4
+and 5 needed none. No change to the 418 analytic cases, including
+380/380 above tolerance and 15/38 below. All 15 four-worker 64 by 64
+renders matched byte for byte, with no retries in 20394 calls.
+
+Four alternating pairs in the same build, one warm-up line excluded
+per run. Median summed shot times in ms, including recovery
+
+    Directed shots           near-hit-local    near-hit-unique
+    Six uniqueness stops             1478                274
+    Prior 24 event-class stops        791                854
+    Combined 30                      2268               1128
+
+The apparent slowdown on the earlier recoveries reversed in an
+isolated control. Four alternating pairs with three repeats per run
+gave medians of 829 and 773 ms per 24 shots respectively. Treat that
+difference as inconclusive. The 5.4-fold speedup is specific to the
+six uniqueness stops. It is not a render speedup estimate.
+
+The analytic coverage tests exercise direct and subdivided proof,
+wrong orientation, a second root, a split through the root, boundary
+contact and a root-free sibling with an inconclusive hull at the
+depth limit.
+
 2026-12-29 WINDOWS NEAR HIT UNIQUENESS AUDIT
 
 The near-hit-local policy remains opt-in. This investigation extends

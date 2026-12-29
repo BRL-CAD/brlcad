@@ -1388,6 +1388,42 @@ report_pole_trace(const char *label, const struct rt_brep_shot_trace &trace)
 
 
 static bool
+check_brep_unique_box()
+{
+    // Bernstein coefficients of (u - a)(u - b). Dyadic roots make
+    // these cases independent of corrector and model tolerances.
+    const auto quadratic = [](double a, double b, int sign = -1) {
+	const double p[] = {a * b, a * b - 0.5 * (a + b), (1 - a) * (1 - b)};
+	return _rt_brep_unique_box_test(p, 3, a, sign);
+    };
+    constexpr double root = 0.375;
+    const auto rejected = [](const char *reason, const char *expected) {
+	return reason && BU_STR_EQUAL(reason, expected);
+    };
+    // A second root outside the domain permits direct proof or one
+    // split. Neither sign reversal nor a second interior root qualifies.
+    if (quadratic(root, 2) || quadratic(root, 1.125) ||
+	    !rejected(quadratic(root, 2, 1), "orientation") ||
+	    !rejected(quadratic(root, 0.75), "sibling") ||
+	    !rejected(quadratic(0.5, 1.125), "straddle") ||
+	    !rejected(quadratic(0, 2), "not-nested"))
+	return false;
+
+    // 3(u-root)((u-b)^2+e) has only one root, but its positive
+    // minimum near b lies inside a sibling whose hull still contains
+    // zero at the subdivision limit. The retry must stay inconclusive.
+    constexpr double b = 0.8125;
+    constexpr double e = 1.0 / 65536;
+    constexpr double q = b * b + e;
+    constexpr double c = q + 2 * root * b;
+    const double p[] = {-3 * root * q, -3 * root * q + c,
+	-3 * root * q + 2 * c - (root + 2 * b),
+	3 * (1 - root) * ((1 - b) * (1 - b) + e)};
+    return rejected(_rt_brep_unique_box_test(p, 4, root, 1), "sibling");
+}
+
+
+static bool
 check_brep_recovery()
 {
     enum side { entry, exit };
@@ -1498,6 +1534,10 @@ check_brep_recovery()
 static int
 check_brep_direction_cleanup()
 {
+    if (!check_brep_unique_box()) {
+	std::printf("FAIL: BREP bounded uniqueness coverage\n");
+	return 1;
+    }
     if (!check_brep_recovery()) {
 	std::printf("FAIL: BREP event recovery partition checks\n");
 	return 1;

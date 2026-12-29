@@ -9,6 +9,19 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER EARLY UNIQUENESS RECOVERY
+
+* Keep near-hit-unique opt-in at depth 2. Use it as the comparison
+  point for the next gear study. Preserve all six uniqueness and
+  48 prior event-class recoveries and the 34 negative controls.
+* Next trace both unmatched cleanup actions on the 12 remaining
+  missing-chord shots of the rotation set. Identify which crossings
+  they represent, including any exterior trim candidates. Compare
+  the complete prepared roots and independent trim parity with the
+  surviving fast interval. Use the ten offset omissions as controls.
+  Keep the single-discard publication rule until the multiple-discard
+  evidence is understood. Treat the 16 displaced endpoints separately.
+
 2026-12-29 AFTER THE UNIQUENESS AUDIT
 
 * Next test an opt-in extension to near-hit-local for one otherwise
