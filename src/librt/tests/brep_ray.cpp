@@ -902,11 +902,10 @@ shoot_brep_route(struct soltab *stp, struct rt_i *rtip,
 using shot_intervals = std::vector<std::pair<double, double>>;
 
 
+template <typename Shot>
 static int
-shoot_brep_trace(struct soltab *stp, struct rt_i *rtip,
-    struct resource *resp, const sampled_ray &ray,
-    struct rt_brep_shot_trace &trace, rt_brep_isolation_guide *guide = nullptr,
-    shot_intervals *intervals = nullptr)
+shoot_test_intervals(struct rt_i *rtip, struct resource *resp, const sampled_ray &ray,
+    shot_intervals *intervals, Shot shot)
 {
     struct application ap;
     struct seg seghead;
@@ -918,10 +917,7 @@ shoot_brep_trace(struct soltab *stp, struct rt_i *rtip,
     VMOVE(xray.r_dir, ray.direction);
     xray.magic = RT_RAY_MAGIC;
     BU_LIST_INIT(&seghead.l);
-    const int hits = guide ?
-	_rt_brep_shot_trace_guided(stp, &xray, &ap, &seghead, &trace, guide) :
-	_rt_brep_shot_trace(stp, &xray, &ap, &seghead, &trace);
-
+    const int hits = shot(&xray, &ap, &seghead);
     struct seg *segp;
     while (BU_LIST_WHILE(segp, seg, &seghead.l)) {
 	if (intervals)
@@ -932,6 +928,20 @@ shoot_brep_trace(struct soltab *stp, struct rt_i *rtip,
     if (intervals)
 	std::sort(intervals->begin(), intervals->end());
     return hits;
+}
+
+
+static int
+shoot_brep_trace(struct soltab *stp, struct rt_i *rtip,
+    struct resource *resp, const sampled_ray &ray,
+    struct rt_brep_shot_trace &trace, rt_brep_isolation_guide *guide = nullptr,
+    shot_intervals *intervals = nullptr)
+{
+    return shoot_test_intervals(rtip, resp, ray, intervals,
+	[&](xray *rp, application *ap, seg *head) {
+	    return guide ? _rt_brep_shot_trace_guided(stp, rp, ap, head, &trace, guide) :
+		_rt_brep_shot_trace(stp, rp, ap, head, &trace);
+	});
 }
 
 
@@ -25181,6 +25191,229 @@ check_hybrid_sphere(struct soltab *solid, struct rt_i *rtip, struct resource *re
 }
 
 
+// The model tolerance controls the size sweep. Keep the stricter
+// endpoint threshold used by the independent partition surveys.
+static const char *
+chord_status(const shot_intervals &expected, const shot_intervals &actual)
+{
+    constexpr double endpoint_limit = 5.0e-6;
+    if (actual.size() < expected.size())
+	return "missing";
+    if (actual.size() > expected.size())
+	return "extra";
+    for (size_t i = 0; i < actual.size(); ++i) {
+	const auto &a = actual[i];
+	const auto &e = expected[i];
+	if (!(a.first < a.second))
+	    return "collapsed";
+	if (i && actual[i - 1].second >= a.first)
+	    return "merged";
+	if (fabs(a.first - e.first) > endpoint_limit || fabs(a.second - e.second) > endpoint_limit)
+	    return "endpoint";
+    }
+    return "match";
+}
+
+
+// Use the same prepared object and ray for all paths. Traces are
+// evidence about the stage of a loss, never the expected partition.
+static bool
+inventory_shot(soltab *solid, rt_i *rtip, resource *resp, rt_brep_shot_trace &trace,
+    const sampled_ray &ray, const shot_intervals &expected, const char *name,
+    const char *feature, double ratio, int sign)
+{
+    shot_intervals fast, production, selective, prepared;
+    const auto shoot = [&](shot_intervals &out, auto method) {
+	return shoot_test_intervals(rtip, resp, ray, &out, method) >= 0 &&
+	    std::all_of(out.begin(), out.end(), [](const auto &p) {
+		return std::isfinite(p.first) && std::isfinite(p.second);
+	    });
+    };
+    if (!shoot(production, [&](xray *rp, application *ap, seg *head) {
+	    return rt_obj_shot(solid, rp, ap, head);
+	}) || !shoot(selective, [&](xray *rp, application *ap, seg *head) {
+	    return _rt_brep_shot_route(solid, rp, ap, head, 1);
+	}) || !shoot(fast, [&](xray *rp, application *ap, seg *head) {
+	    return _rt_brep_shot_legacy_trace(solid, rp, ap, head, &trace);
+	}))
+	return false;
+    const auto raw = trace.raw_hits;
+    const auto grazing = trace.after_grazing;
+    const auto duplicates = trace.after_duplicates;
+    const auto direction = trace.after_direction_cleanup;
+    const auto cleaned = trace.final_hits;
+    if (!shoot(prepared, [&](xray *rp, application *ap, seg *head) {
+	    return _rt_brep_shot_trace(solid, rp, ap, head, &trace);
+	}))
+	return false;
+    std::cout << brep_test_surface_tree_depth << ',' << name << ',' << feature << ',' << ratio
+	<< ',' << (sign > 0 ? "forward" : "reverse");
+    const auto write = [](const shot_intervals &spans) {
+	char separator = ',';
+	for (const auto &span : spans) {
+	    std::cout << separator << span.first << ' ' << span.second;
+	    separator = ' ';
+	}
+	if (spans.empty())
+	    std::cout << ',';
+    };
+    write(expected);
+    for (const auto *out : {&fast, &production, &selective, &prepared}) {
+	std::cout << ',' << chord_status(expected, *out);
+	write(*out);
+    }
+    std::cout << ',' << raw << ',' << grazing << ',' << duplicates << ',' << direction
+	<< ',' << cleaned << ',' << trace.stored_local_roots << ',';
+    size_t retained = 0;
+    for (size_t i = 0; i < trace.stored_local_roots; ++i) {
+	const auto &root = trace.local_roots[i];
+	if (root.trim_status != 1)
+	    ++retained;
+	if (i)
+	    std::cout << ' ';
+	std::cout << root.dist;
+    }
+    std::cout << ',' << retained << ',' << trace.stored_physical_events << ','
+	<< trace.prepared_production_selected << ',' << trace.prepared_production_fallback
+	<< ',' << trace.prepared_production_uncertified_reason << '\n';
+    return std::cout.good();
+}
+
+
+// All references follow from the implicit solids, including the hole
+// of a ring torus and the reentrant corner of a simple L extrusion.
+static bool
+chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double radius)
+{
+    // Match the existing ring fixture and keep both origins outside it.
+    constexpr double major = 12.0;
+    constexpr double minor = 3.0;
+    const double radius_guard = std::max(radius, major + minor);
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    std::cout.precision(std::numeric_limits<double>::max_digits10);
+    std::cout << "depth,solid,feature,ratio,direction,expected_mm,fast_status,fast_mm,"
+	"production_status,production_mm,selective_status,selective_mm,trace_status,trace_mm,"
+	"fast_raw,fast_after_grazing,fast_after_duplicates,fast_after_direction,fast_cleaned,"
+	"roots,root_mm,retained,events,selected,fallback,uncertified_reason\n";
+    const auto survey = [&](const char *name, ON_Brep *brep, auto cases) {
+	bool oriented = false, boundary = true;
+	if (!brep || !brep->IsManifold(&oriented, &boundary) || !oriented || boundary) {
+	    delete brep;
+	    return false;
+	}
+	auto *solid = prep_brep_test_solid(rtip, brep);
+	if (!solid)
+	    return false;
+	// Include a sub-tolerance control and both sides of the
+	// single-tolerance transition, then double to tank chord scales.
+	bool ok = true;
+	for (double ratio : {0.5, 1.25, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0}) {
+	    const auto check = [&](const char *feature, const ON_3dPoint &center,
+		    const ON_3dVector &axis, const shot_intervals &spans) {
+		const double start = 2.0 * radius_guard;
+		for (int sign : {1, -1}) {
+		    sampled_ray ray;
+		    VSCALE(ray.direction, axis, sign);
+		    VJOIN1(ray.origin, center, -start, ray.direction);
+		    shot_intervals expected;
+		    for (const auto &span : spans) {
+			const double a = start + sign * span.first;
+			const double b = start + sign * span.second;
+			expected.emplace_back(std::min(a, b), std::max(a, b));
+		    }
+		    if (sign < 0)
+			std::reverse(expected.begin(), expected.end());
+		    if (!inventory_shot(solid, rtip, resp, *trace, ray, expected, name, feature, ratio, sign))
+			return false;
+		}
+		return true;
+	    };
+	    if (!cases(ratio * rtip->rti_tol.dist, check)) {
+		ok = false;
+		break;
+	    }
+	}
+	free_solid(solid);
+	return ok;
+    };
+    // Use the representable offset actually supplied to the ray.
+    // Subtracting squared radii loses precision on the shortest chords.
+    const auto ordinate = [](double r, double width) {
+	const double half = 0.5 * width;
+	return sqrt((r - half) * (r + half));
+    };
+    const auto half_chord = [](double r, double b) {
+	return sqrt((r - b) * (r + b));
+    };
+    // Rotate away from quadrant boundaries without changing the
+    // implicit equations of the sphere or the ring.
+    const ON_3dVector radial(0.6, 0.8, 0.0);
+    const ON_3dVector transverse(-radial.y, radial.x, 0.0);
+    const auto sphere = [&](double width, const auto &check) {
+	const double b = ordinate(radius, width);
+	const double h = half_chord(radius, b);
+	// The 3:4:5 section has an exactly representable radius and height.
+	const double r = radius * 4.0 / 5.0;
+	const double y = ordinate(r, width);
+	const double x = half_chord(r, y);
+	return check("equator", ON_3dPoint(0, b, 0), ON_3dVector::XAxis, {{-h, h}}) &&
+	    check("pole", ON_3dPoint(0, 0, b), ON_3dVector::XAxis, {{-h, h}}) &&
+	    check("pole-oblique", ON_3dPoint(0, 0, b), transverse, {{-h, h}}) &&
+	    check("oblique", ON_3dPoint(y * radial.x, y * radial.y, radius * 3.0 / 5.0),
+		transverse, {{-x, x}}) &&
+	    check("latitude", ON_3dPoint(0, y, radius * 3.0 / 5.0), ON_3dVector::XAxis, {{-x, x}}) &&
+	    check("outside", ON_3dPoint(0, radius + (radius - b), 0), ON_3dVector::XAxis, {});
+    };
+    if (!survey("nurbs-sphere", nurbs_ellipsoid_fixture(ell), sphere) ||
+	    !survey("revolution-sphere", ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, radius)), sphere))
+	return false;
+
+    const ON_Torus ring(ON_xy_plane, major, minor);
+    auto *surface = ring.RevSurfaceForm(nullptr);
+    if (!surface || !survey("torus", ON_BrepRevSurface(surface, false, false, nullptr),
+	    [&](double width, const auto &check) {
+		const double z = ordinate(minor, width);
+		const double h = half_chord(minor, z);
+		const double y = ordinate(major - minor, width);
+		const double outer = half_chord(major + minor, y);
+		const double inner = half_chord(major - minor, y);
+		// In the meridian plane the torus is two disjoint disks.
+		// Tilt the ray to pass near one center and graze the
+		// other. Losing both short-chord roots still leaves a
+		// perfectly alternating long chord.
+		const double sine = minor / (2.0 * major);
+		const double cosine = sqrt(1.0 - sine * sine);
+		const auto axis = cosine * radial + sine * ON_3dVector::ZAxis;
+		const auto normal = cosine * ON_3dVector::ZAxis - sine * radial;
+		const auto meridian = [&](const char *feature, double offset) {
+		    const auto center = ON_3dPoint(major * radial + offset * normal);
+		    const double far_center = -2.0 * major * cosine;
+		    const double half = half_chord(minor, offset - 2.0 * major * sine);
+		    shot_intervals spans = {{far_center - half, far_center + half}};
+		    if (offset < minor)
+			spans.emplace_back(-h, h);
+		    return check(feature, center, axis, spans);
+		};
+		return meridian("mixed", z) && meridian("near-miss", minor + (minor - z)) &&
+		    check("two-oblique", ON_3dPoint(0, 0, z), radial,
+			{{-major - h, -major + h}, {major - h, major + h}}) &&
+		    check("double", ON_3dPoint(0, 0, z), ON_3dVector::XAxis,
+		    {{-major - h, -major + h}, {major - h, major + h}}) &&
+		    check("void", ON_3dPoint(0, y, 0), ON_3dVector::XAxis, {{-outer, -inner}, {inner, outer}});
+	    }))
+	return false;
+
+    const double scale = sqrt(2.0);
+    const ON_3dVector diagonal(-1.0 / scale, 1.0 / scale, 0.0);
+    return survey("box", brep_test_unit_box(), [&](double width, const auto &check) {
+	return check("corner", ON_3dPoint(1.0 - width / scale, 1, 0), diagonal, {{-width, 0}});
+    }) && survey("L", concave_extrusion(), [&](double width, const auto &check) {
+	return check("void", ON_3dPoint(-1.0 + width / scale, -1, 2), diagonal,
+	    {{-2.0 * scale, 0}, {width, 2.0 * scale + width}});
+    });
+}
+
+
 static void
 report_shot_intervals(const shot_intervals &intervals)
 {
@@ -25505,7 +25738,8 @@ main(int argc, char **argv)
 	    mode = "--invalid";
 	}
     }
-    if (brep_test_surface_tree_depth_requested)
+    const bool inventory = mode && BU_STR_EQUAL(mode, "--chord-inventory");
+    if (brep_test_surface_tree_depth_requested && !inventory)
 	std::atexit(report_brep_test_prep);
     const bool report_grazing = mode &&
 	BU_STR_EQUAL(mode, "--grazing-report");
@@ -25570,7 +25804,7 @@ main(int argc, char **argv)
 	BU_STR_EQUAL(mode, "--throughput-only");
     const bool throughput_contact_only = mode &&
 	BU_STR_EQUAL(mode, "--throughput-contact-only");
-    if (mode && !report_grazing && !report_cobb &&
+    if (mode && !inventory && !report_grazing && !report_cobb &&
 	    !report_cobb_oblique && !affine_only &&
 	    !status2_routing_only && !status2_proxy_throughput &&
 	    !status2_proxy_polycurve_throughput &&
@@ -25588,7 +25822,7 @@ main(int argc, char **argv)
 	    !seam_only && !seam_authority_only && !endpoint_only &&
 	    !nonisoparametric_only && !contact_trim_only && !defect_only &&
 	    !throughput_only && !throughput_contact_only)
-	bu_exit(1, "Usage: %s [--moving-planes-test|--grazing-report|--cobb-report|"
+	bu_exit(1, "Usage: %s [--chord-inventory|--moving-planes-test|--grazing-report|--cobb-report|"
 	    "--cobb-oblique-report|"
 	    "--affine-only|--status2-routing-only|"
 	    "--status2-proxy-throughput|"
@@ -25689,6 +25923,13 @@ main(int argc, char **argv)
     struct resource resp = {};
     rt_init_resource(&resp, 0, rtip);
 
+    if (inventory) {
+	const bool complete = chord_inventory(rtip, &resp, ell, radius);
+	rt_clean_resource_basic(rtip, &resp);
+	BU_PTBL_SET(&rtip->rti_resources, 0, NULL);
+	rt_i_destroy(rtip);
+	return complete ? 0 : 1;
+    }
     if (incomplete_recovery_only) {
 	const int recovery_failures = check_status2_revolution_line_profile(
 	    rtip, &resp, deferred_recovery);

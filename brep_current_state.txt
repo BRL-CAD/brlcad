@@ -11,6 +11,115 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 VALID-SOLID INTERSECTION INVENTORY
+
+Use T = 0.0005 mm for the model and 0.000005 mm for along-ray
+endpoint comparisons. Each direction counts separately. This is
+a focused Windows survey. No solver settings or models changed.
+
+1. Missing material interval on a source-checked part
+
+The three displaced 54-near-15 lines in brep_m1917_bearing.csv
+each cross MI107D_BearingCage.s twice. Fast, default and selective
+lose the entire negative-t interval (1.09912 to 1.10184 mm long)
+in both directions at tree depths 2 and 3. The positive-t interval
+survives. Reversing the ray and checking alternation both miss
+this defect. Depth 4 returns both intervals on all six shots.
+
+The base prepared trace has one unresolved corrector box and
+falls back on each of the 12 failing shots. The moving-planes
+diagnostic certifies roots on the converted part at all four
+reference endpoints on every shot. Refinement-only midpoint
+probes complete all 12 prepared solves. With the existing
+LIBRT_BREP_REFINEMENT_MIDPOINT=1 setting, default and selective
+match on all six shots at each depth including 4. Fast still
+misses at depths 2 and 3. This isolates a fallback risk without
+establishing that every failed corrector hides a missing root.
+
+Independent check with Open CASCADE (cadquery-ocp-novtk 8.0.1.2.0)
+
+    python bench/brep_fcstd_check.py M1917.FCStd \
+        bench/brep_m1917.csv bench/brep_m1917_bearing.csv
+
+All seven saved source solids pass geometric validity and
+self-intersection checks. The checker intersects each line in
+both directions and classifies the open intervals between hits.
+All 11 reference partitions agree within 1.1e-8 mm. On the .g
+side all seven parts pass the OpenNURBS validity, closed oriented
+manifold and solid checks. Source validation and matching local
+roots do not certify the complete conversion.
+
+Replay each CSV at N = 2, 3 and the bearing cases also at 4
+
+    python bench/brep_replay.py rt_brep_ray M1917.g SURVEY.csv \
+        --depth N --offset 100 --model-tolerance 0.0005 --compare-solvers
+
+For the bearing study substitute --midpoint-study or --moving-planes
+DETAILS.csv for --compare-solvers. Leave the midpoint option unset
+for those diagnostics. Use LIBRT_CACHE=0 for the comparisons.
+
+2. Thin chords on analytic solids
+
+    rt_brep_ray --surface-tree-depth=N --chord-inventory
+
+Run at N = 2, 3, 4. A successful exit means the CSV is complete.
+Inspect the status columns for partition failures. The reference
+intervals come from the equations of a sphere in two representations,
+a ring torus, a box and a reentrant L extrusion. Check orientation,
+closure and validity during setup. The 19 configurations include
+exterior rays, a short chord alongside a long one, and thin voids.
+Each depth has 380 directed cases at 1.25T through 512T and 38
+separate controls at 0.5T.
+
+    Matches above T       fast    default    selective    prepared trace
+    depth 2                376       380          380               380
+    depth 3                375       377          377               377
+    depth 4                379       379          379               379
+
+All four default discrepancies above T are on the radius 10 mm
+NURBS sphere near its north pole. The revolution sphere passes.
+These are near-silhouette shots with normal clearance below T
+even when the along-ray separation exceeds T.
+
+* At depth 4 pole-oblique 1.25T forward loses a 0.000625 mm
+  chord. Use direction (-0.8, 0.6, 0) from (24, -18, z), with
+  z = sqrt((10 - 0.0003125) * (10 + 0.0003125)). The expected
+  interval is 29.9996875 to 30.0003125 mm. Both directions
+  have 70 raw fast hits and 46 after grazing cleanup. Duplicate
+  cleanup leaves one forward and two reverse. Reverse passes.
+* At depth 3 pole 2T reverse and 4T in both directions return
+  half of the 0.001 and 0.002 mm chords. One reported endpoint
+  is at the chord center. Fast cleanup retains three hits after
+  duplicate removal and two after direction cleanup.
+
+On these four shots the prepared trace records both endpoint
+locations, twice each on the axial cases. They survive trimming.
+The trace records a Krawczyk uniqueness failure, no physical
+events and fallback. Individual roots alone cannot establish
+complete coverage. Enabling refinement-only midpoint probing
+changes no status in the analytic inventory.
+
+At 0.5T default loses 20 sphere chords and fills the torus void
+in both directions at every depth. At depths 2 and 3 the reverse
+torus double case also loses one of two short chords. Keep these
+controls separate from above-T failures.
+
+3. Other references and limits
+
+The rt_brep_ray_crofton shared comparison reports zero differing
+rays across 128000 shots on 13 fixtures. The largest endpoint
+error is 1.07e-7 mm. Keep targeted near-pole and displaced tank
+lines alongside this broader sample.
+
+On the original 16 M1917 and 44 Mark VIII directed tank shots,
+default and selective match all references at depths 2 and 3.
+Fast has 46 and 30 count differences respectively. Only M1917
+has an independent source check here. Mark VIII remains a
+stability comparison. The earlier CSG comparisons on r.tail29
+(four endpoint differences) and rt_r.pyl1 (two count differences
+on a 0.00000115 mm interval) await fresh conversions. Exclude the
+self-intersecting microphone from valid-solid qualification.
+
 2026-12-28 TRANSVERSE SELF-INTERSECTION AT EDGE 879
 
 The microphone component passes the OpenNURBS validity, manifold,

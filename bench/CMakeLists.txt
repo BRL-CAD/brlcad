@@ -43,11 +43,13 @@ file(
 )
 
 cmakefiles(
+  brep_fcstd_check.py
   brep_gta02_microphone.csv
   brep_gta02_oracle.cmake
   brep_havoc_disputed.csv
   brep_havoc_edges.csv
   brep_m1917.csv
+  brep_m1917_bearing.csv
   brep_m35_disputed.csv
   brep_m35_r82.csv
   brep_markviii.csv

@@ -9,6 +9,29 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 PRESERVE COMPLETE MATERIAL INTERVALS
+
+First turn the three source-checked bearing-cage lines in
+bench/brep_m1917_bearing.csv into a two-direction regression.
+Require both intervals at depths 2, 3 and 4. Measure a bounded
+midpoint retry on corrector failure against refinement-only
+probing and ordinary fallback. Preserve full coverage and work
+limits before publishing. Check the original tank lines, negative
+controls and shooting cost before considering a default change.
+
+Next isolate the depth-4 oblique pole loss and depth-3 axial
+half chords from --chord-inventory. Require agreement with the
+analytic sphere and the revolution representation in both
+directions. Track the uniqueness failure and the fast cleanup
+stages separately. Include the nearby exterior rays and the
+torus short chord and thin void controls. A larger merge distance
+can erase a real interval. Keep sub-tolerance behavior separate.
+
+Recheck the historical conversion differences on fresh solids
+when those inputs are available. Keep Mark VIII as a regression
+baseline pending independent references. Leave edge 879 with
+geometry validation.
+
 2026-12-28 RETURN TO VALID-SOLID QUALIFICATION
 
 Stop the edge 879 repair investigation here. The local crossing
