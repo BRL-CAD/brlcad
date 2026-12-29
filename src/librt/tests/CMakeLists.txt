@@ -356,6 +356,14 @@ brlcad_add_test(
   NAME rt_brep_ray_pole
   COMMAND rt_brep_ray --pole-only --surface-tree-depth=2
 )
+# Pole observations depend on the Newton seeds at each tree depth.
+# Depth 3 formerly halved axial chords and depth 4 lost an oblique pair.
+foreach(depth 3 4)
+  brlcad_add_test(
+    NAME rt_brep_ray_pole_depth_${depth}
+    COMMAND rt_brep_ray --pole-only --surface-tree-depth=${depth}
+  )
+endforeach()
 brlcad_add_test(NAME rt_brep_ray_crofton COMMAND rt_brep_ray --crofton-only)
 brlcad_add_test(
   NAME rt_brep_ray_regular_stream

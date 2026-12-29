@@ -9,6 +9,27 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER THE POLE NORMAL FIX
+
+Keep the fast pole correction and the mirrored near-miss tests.
+Separate interval accuracy from proof coverage. The 1.20 selective
+to fast shooting ratio and 1.10 optimization goal are aggregate
+performance targets. Neither can authorize an unproved partition.
+
+Next distinguish failure to certify the local root from failure
+to exclude the rest of the retained box in regular stream stage 24.
+Use the oblique 1.25T and 128T cases with the already successful
+2T and 4T neighbors. For the axial cases follow the four adjacent
+span reports through the seam and internal knot ownership checks.
+Require a complete proof before changing prepared publication.
+
+Retain the Eigen solver as a diagnostic candidate source. Compare
+its incremental coverage and cost on outstanding failed correctors
+where ordinary methods lack a root. Require residual, trim, full
+coverage and material-event checks on every proposed recovery.
+No default dispatch or performance threshold change is indicated
+by the pole measurements alone.
+
 2026-12-28 AFTER THE CORRECTOR RETRY COMPARISON
 
 Keep the default unchanged. Refinement-only midpoint probing (=1)

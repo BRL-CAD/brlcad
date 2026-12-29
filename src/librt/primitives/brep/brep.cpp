@@ -5934,8 +5934,16 @@ utah_root_normal(const ON_Surface *surf, const ON_2dPoint &uv,
     const ON_3dPoint &S, const ON_3dVector &Su, const ON_3dVector &Sv,
     ON_3dVector &normal, bool &regular_normal)
 {
+    // At a collapsed side, normalizing roundoff in the vanishing partial
+    // can make a grazing near miss appear transverse. Use the existing
+    // one-sided normal evaluation there. Match EvNormal's relative
+    // partial-length test before querying the surface domain.
+    const double uu = Su * Su;
+    const double vv = Sv * Sv;
+    const bool singular = (uu <= ON_EPSILON * vv || vv <= ON_EPSILON * uu) &&
+	surf->IsAtSingularity(uv.x, uv.y, true);
     normal = ON_CrossProduct(Su, Sv);
-    regular_normal = utah_finite(normal) && normal.Unitize();
+    regular_normal = !singular && utah_finite(normal) && normal.Unitize();
     if (regular_normal)
 	return true;
 

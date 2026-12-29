@@ -11,6 +11,77 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 THIN CHORDS NEAR A COLLAPSED NURBS SIDE
+
+The fast Newton solve found both real endpoints on all four failing
+production shots. At the exact collapsed side one surface partial
+should vanish. Its roundoff cross product could still be normalized,
+giving the pole a spurious transverse direction. The perpendicular
+residual at the pole then passed the along-ray convergence test.
+The error was already present before trimming or duplicate removal.
+
+Temporary per-hit traces before the fix (radius 10 mm, T = 0.0005 mm)
+
+* At depth 4 the oblique 1.25T forward ray produced 70 observations.
+  Two were genuine crossings at 30 +/- 0.0003125 mm. The other 68
+  were at t = 30, off the ray by about 4.88e-9 mm. Apparent absolute
+  normal dots near one at the pole contrasted with about 3.13e-5 at
+  the real endpoints. Of 46 observations after grazing cleanup,
+  duplicate cleanup left only the entry. Reverse retained both.
+* At depth 3 the axial 2T reverse and 4T forward and reverse cases
+  retained three distances after duplicate cleanup. A false center
+  crossing replaced a real endpoint during direction cleanup.
+
+The fix in utah_root_normal checks for the relative partial-length
+imbalance used by OpenNURBS EvNormal. Only then test the exact UV
+for a singularity. At a collapsed side use the existing one-sided
+normal path. This lets the original residual test reject the false
+pole observations. Keep the root position, tolerances, cleanup,
+routing and prepared publication rules unchanged. The oblique
+failure now starts with two observations. The axial cases start with
+four, two per endpoint at the quadrant boundaries.
+
+On Windows Release the --chord-inventory runs at depths 2, 3 and 4
+each matched all 380 above-T cases on fast, production, selective
+and traced paths. Previously fast missed the endpoint or count
+criterion on 4, 5 and 1 respectively, production on 0, 3 and 1.
+The largest post-fix endpoint error was below 9.35e-8 mm. All
+half-T control classifications stayed unchanged. The original
+sub-tolerance sphere and torus differences remain.
+
+Proof coverage is unchanged. The prepared solver selected 266 of
+380 above-T shots at each depth. All four original failures still
+use fallback. The inventory now reports surface boxes, regular
+boxes, refinements, regular stream attempts and failure stage.
+
+* The axial roots sit on quadrant boundaries. Four depth-24 boxes
+  contain two pairs of root observations in adjacent spans. Strict
+  interior inclusion cannot authorize a boundary root and these
+  observations do not form an alternating regular stream.
+* The oblique roots are interior in two different spans. The 1.25T
+  forward boxes cover about 0.0276 mm each. Neither certifies a
+  unique root. Regular stream stage 24 stops during localization
+  and exclusion of the remainder of a component. Both directions
+  at 128T also stop there. A diagnostic extension of status-2
+  refinement to singular spans completed the oblique 1.25T case
+  but lost completion at 4T. It did not resolve the axial cases.
+  That extension was discarded.
+
+The experimental Eigen moving-plane audit and guide were also
+tested on these lines. The oblique 1.25T forward line returned
+no candidates. The axial 4T reverse line had locally certified
+candidates at both endpoints. Even there, guided isolation did
+not prove the complete partition. A candidate generator cannot
+by itself discharge span coverage or shared-boundary ownership.
+
+--pole-only checks 1.25T, 2T and 4T chords at both poles and
+the corresponding exterior rays on fast and production paths.
+Run at depths 2, 3 and 4 in CTest. The focused sweep also passed
+at 0, 1, 5 and 6. The existing shared Crofton test reported zero
+differences over 128000 rays. All 18 shifted bearing shots matched
+with LIBRT_BREP_REFINEMENT_MIDPOINT=1. All 22 selected CTests and
+both repository checks passed.
+
 2026-12-28 BOUNDED MIDPOINT RETRY
 
 LIBRT_BREP_REFINEMENT_MIDPOINT=retry first runs ordinary prepared

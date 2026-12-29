@@ -25280,8 +25280,68 @@ inventory_shot(soltab *solid, rt_i *rtip, resource *resp, rt_brep_shot_trace &tr
     }
     std::cout << ',' << retained << ',' << trace.stored_physical_events << ','
 	<< trace.prepared_production_selected << ',' << trace.prepared_production_fallback
-	<< ',' << trace.prepared_production_uncertified_reason << '\n';
+	<< ',' << trace.prepared_production_uncertified_reason
+	<< ',' << trace.stored_surface_boxes << ',' << trace.surface_krawczyk_boxes
+	<< ',' << trace.surface_terminal_expansion_refinements
+	<< ',' << trace.physical_event_regular_stream_attempts
+	<< ',' << trace.physical_event_regular_stream_failure_stage << '\n';
     return std::cout.good();
+}
+
+
+// Use the representable offset supplied to the ray. Subtracting
+// squared radii loses precision on the shortest chords.
+static double
+circle_half_chord(double radius, double offset)
+{
+    return sqrt((radius - offset) * (radius + offset));
+}
+
+
+// A false transverse hit at the collapsed side can remove a real
+// endpoint or truncate the chord at its center. Exercise fast cleanup
+// independently, since a prepared partition can mask either error.
+static int
+check_pole_chords(soltab *solid, rt_i *rtip, resource *resp, double radius)
+{
+    int failures = 0;
+    // Match the inventory's 30 mm approach on the radius-10 sphere.
+    const double start = 3.0 * radius;
+    const auto check = [&](const ON_3dVector &direction, double height,
+	    double ratio, const shot_intervals &expected) {
+	sampled_ray ray;
+	VMOVE(ray.direction, direction);
+	const ON_3dPoint center(0, 0, height);
+	VJOIN1(ray.origin, center, -start, ray.direction);
+	for (bool fast : {true, false}) {
+	    shot_intervals actual;
+	    const int hits = shoot_test_intervals(rtip, resp, ray, &actual,
+		[&](xray *rp, application *ap, seg *head) {
+		    return fast ? _rt_brep_shot_legacy(solid, rp, ap, head) :
+			rt_obj_shot(solid, rp, ap, head);
+		});
+	    const char *status = hits < 0 ? "shot error" : chord_status(expected, actual);
+	    if (!BU_STR_EQUAL(status, "match")) {
+		bu_log("Pole chord %s %s: z=%.17g direction=(%g,%g) width=%gT\n",
+		    fast ? "fast" : "production", status, height, direction.x, direction.y, ratio);
+		failures++;
+	    }
+	}
+    };
+    // Cover a quadrant boundary and an interior meridian in both senses.
+    const ON_3dVector oblique(-0.8, 0.6, 0.0);
+    for (double ratio : {1.25, 2.0, 4.0}) {
+	const double offset = circle_half_chord(radius, 0.5 * ratio * rtip->rti_tol.dist);
+	const double half = circle_half_chord(radius, offset);
+	const shot_intervals chord = {{start - half, start + half}};
+	for (const auto &dir : {ON_3dVector::XAxis, -ON_3dVector::XAxis, oblique, -oblique}) {
+	    for (int side : {-1, 1}) {
+		check(dir, side * offset, ratio, chord);
+		check(dir, side * (radius + (radius - offset)), ratio, {});
+	    }
+	}
+    }
+    return failures;
 }
 
 
@@ -25299,7 +25359,8 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
     std::cout << "depth,solid,feature,ratio,direction,expected_mm,fast_status,fast_mm,"
 	"production_status,production_mm,selective_status,selective_mm,trace_status,trace_mm,"
 	"fast_raw,fast_after_grazing,fast_after_duplicates,fast_after_direction,fast_cleaned,"
-	"roots,root_mm,retained,events,selected,fallback,uncertified_reason\n";
+	"roots,root_mm,retained,events,selected,fallback,uncertified_reason,"
+	"boxes,regular_boxes,refinements,stream_attempts,stream_failure_stage\n";
     const auto survey = [&](const char *name, ON_Brep *brep, auto cases) {
 	bool oriented = false, boundary = true;
 	if (!brep || !brep->IsManifold(&oriented, &boundary) || !oriented || boundary) {
@@ -25341,26 +25402,17 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
 	free_solid(solid);
 	return ok;
     };
-    // Use the representable offset actually supplied to the ray.
-    // Subtracting squared radii loses precision on the shortest chords.
-    const auto ordinate = [](double r, double width) {
-	const double half = 0.5 * width;
-	return sqrt((r - half) * (r + half));
-    };
-    const auto half_chord = [](double r, double b) {
-	return sqrt((r - b) * (r + b));
-    };
     // Rotate away from quadrant boundaries without changing the
     // implicit equations of the sphere or the ring.
     const ON_3dVector radial(0.6, 0.8, 0.0);
     const ON_3dVector transverse(-radial.y, radial.x, 0.0);
     const auto sphere = [&](double width, const auto &check) {
-	const double b = ordinate(radius, width);
-	const double h = half_chord(radius, b);
+	const double b = circle_half_chord(radius, 0.5 * width);
+	const double h = circle_half_chord(radius, b);
 	// The 3:4:5 section has an exactly representable radius and height.
 	const double r = radius * 4.0 / 5.0;
-	const double y = ordinate(r, width);
-	const double x = half_chord(r, y);
+	const double y = circle_half_chord(r, 0.5 * width);
+	const double x = circle_half_chord(r, y);
 	return check("equator", ON_3dPoint(0, b, 0), ON_3dVector::XAxis, {{-h, h}}) &&
 	    check("pole", ON_3dPoint(0, 0, b), ON_3dVector::XAxis, {{-h, h}}) &&
 	    check("pole-oblique", ON_3dPoint(0, 0, b), transverse, {{-h, h}}) &&
@@ -25377,11 +25429,11 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
     auto *surface = ring.RevSurfaceForm(nullptr);
     if (!surface || !survey("torus", ON_BrepRevSurface(surface, false, false, nullptr),
 	    [&](double width, const auto &check) {
-		const double z = ordinate(minor, width);
-		const double h = half_chord(minor, z);
-		const double y = ordinate(major - minor, width);
-		const double outer = half_chord(major + minor, y);
-		const double inner = half_chord(major - minor, y);
+		const double z = circle_half_chord(minor, 0.5 * width);
+		const double h = circle_half_chord(minor, z);
+		const double y = circle_half_chord(major - minor, 0.5 * width);
+		const double outer = circle_half_chord(major + minor, y);
+		const double inner = circle_half_chord(major - minor, y);
 		// In the meridian plane the torus is two disjoint disks.
 		// Tilt the ray to pass near one center and graze the
 		// other. Losing both short-chord roots still leaves a
@@ -25393,7 +25445,7 @@ chord_inventory(rt_i *rtip, resource *resp, const rt_ell_internal &ell, double r
 		const auto meridian = [&](const char *feature, double offset) {
 		    const auto center = ON_3dPoint(major * radial + offset * normal);
 		    const double far_center = -2.0 * major * cosine;
-		    const double half = half_chord(minor, offset - 2.0 * major * sine);
+		    const double half = circle_half_chord(minor, offset - 2.0 * major * sine);
 		    shot_intervals spans = {{far_center - half, far_center + half}};
 		    if (offset < minor)
 			spans.emplace_back(-h, h);
@@ -26182,6 +26234,7 @@ main(int argc, char **argv)
 	    grazing_report(implicit_stp, brep_stp, rtip, &resp, radius);
     }
     if (pole_only) {
+	failures += check_pole_chords(brep_stp, rtip, &resp, radius);
 	// Shared Crofton sphere line 8897 loses the crossing near the
 	// south pole at depth 2. Its mate is transverse, so a grazing
 	// test alone cannot identify this incomplete chord.
