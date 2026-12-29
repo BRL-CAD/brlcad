@@ -42,6 +42,8 @@ POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
     "refine": {"REFINEMENT_MIDPOINT": "1"},
+    "contract": {"EVENT_CONTRACTION": "1"},
+    "refine-contract": {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"},
     "retry": {"REFINEMENT_MIDPOINT": "retry"},
     "selective": {"ROUTE_DIRECT": "1", "ROUTE_PUBLISH": "1", "DEFER_PREP": "1"},
 }
@@ -200,6 +202,26 @@ def render(args):
           f"{len(groups)} groups, {len(records)} samples, {elapsed:.3f}s")
 
 
+def observe(executable, database, archive, shots, policy, tolerance):
+    """Run production calls without claiming equivalence to a reference."""
+    depth = archive["depth"]
+    lines = [" ".join(map(str, [*r["ray"], r["x"], r["y"], r["level"], r["instance"]]))
+             for r in shots]
+    command = [executable, f"--surface-tree-depth={depth}", "--production-replay",
+               database, archive["object"], str(tolerance)]
+    # Preserve observations even if a decision changes groups. Validate
+    # coverage below in case any group exceeds the worker storage bound.
+    limit = min(len(shots), MAX_SAMPLES)
+    log, elapsed = run(command, environment(policy, depth, limit),
+                       "\n".join(lines) + "\n")
+    groups, records = parse(log, limit)
+    records.sort(key=lambda r: r["serial"])
+    if (len(records) != len(shots) or sum(g["count"] for g in groups) != len(shots)
+            or any(r["worker"] or r["serial"] != i for i, r in enumerate(records))):
+        raise ValueError("missing or extra replay observations")
+    return groups, records, elapsed
+
+
 def replay(args):
     archive = json.loads(args.capture.read_text(encoding="utf-8"))
     legacy = archive["format"] == LEGACY_FORMAT
@@ -207,22 +229,9 @@ def replay(args):
         raise ValueError("capture version or database mismatch")
     shots = archive["shots"]
     check_sample(archive["groups"], shots, archive["limit"])
-    depth = archive["depth"]
     tolerance, = {row["tolerance"] for row in shots}
-    lines = [" ".join(map(str, [*r["ray"], r["x"], r["y"], r["level"], r["instance"]]))
-             for r in shots]
-    command = [args.executable, f"--surface-tree-depth={depth}", "--production-replay",
-               args.database, archive["object"], str(tolerance)]
-    # Preserve observations even if a decision changes groups. Validate
-    # coverage below in case any group exceeds the worker storage bound.
-    limit = min(len(shots), MAX_SAMPLES)
-    log, elapsed = run(command, environment(archive["policy"], depth, limit),
-                       "\n".join(lines) + "\n")
-    groups, records = parse(log, limit)
-    records.sort(key=lambda r: r["serial"])
-    if (len(records) != len(shots) or sum(g["count"] for g in groups) != len(shots)
-            or any(r["worker"] or r["serial"] != i for i, r in enumerate(records))):
-        raise ValueError("missing or extra replay observations")
+    groups, records, elapsed = observe(args.executable, args.database, archive, shots,
+                                       archive["policy"], tolerance)
     mismatches = 0
     evidence = []
     for expected, actual in zip(shots, records):

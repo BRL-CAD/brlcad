@@ -9,6 +9,27 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 AFTER REGULAR EVENT CONTRACTION
+
+Keep event contraction opt-in. It recovered every observed
+gap and order failure in the six controls. The remaining 161
+fallbacks with refinement include 103 trim decisions (52 chart,
+27 near miss, 23 mapped nonself, one cell), 46 corrector and
+12 uniqueness failures. No thin chord loss was observed.
+
+* Prioritize profiling the successful prepared path. It used
+  about 99 percent of summed primitive time in the captured
+  refinement plus contraction trial. Separate isolation and
+  root work from event resolution. Use matched, capture-off
+  runs on a quiet host and larger views for speed decisions.
+* Validate on independent views, especially longer streams and
+  grazing thin chords. Retain a case where contraction cannot
+  separate the gap at tolerance. Do not increase the four-chord
+  trial limit without evidence from the longer streams.
+* Keep remaining trim failures separate from interval work.
+  Check converted face correspondence before using the source
+  solid as an oracle. Preserve fallback on unproved membership.
+
 2026-12-28 AFTER TSD01980.s FACE 77
 
 Treat the supplied TSD01980.s as a conversion regression.

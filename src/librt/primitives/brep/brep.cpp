@@ -6978,7 +6978,18 @@ brep_surface_control_point(const brep_surface_control_access &access,
 }
 
 
+// Keep the exact normalized isolation bounds. Round-tripping through
+// surface parameters can move a face of the certified box inward.
+struct brep_event_retry {
+    const brep_specific *bs;
+    struct bounds {
+	double minimum[2], maximum[2];
+    } boxes[RT_BREP_TRACE_MAX_SURFACE_BOXES];
+};
+
+
 struct brep_ray_coefficient_context {
+    brep_event_retry *retry = nullptr;
     double origin[3];
     double direction[3];
     double plane[2][3];
@@ -16521,6 +16532,13 @@ brep_trace_surface_isolation(struct rt_brep_shot_trace *trace,
 		if (coefficient_context.short_circuit)
 		    return;
 	    } else {
+		if (coefficient_context.retry) {
+		    auto &bounds = coefficient_context.retry->boxes[trace->stored_surface_boxes];
+		    for (int i = 0; i < 2; ++i) {
+			bounds.minimum[i] = box.minimum[i];
+			bounds.maximum[i] = box.maximum[i];
+		    }
+		}
 		struct rt_brep_trace_surface_box &stored =
 		    trace->surface_boxes[trace->stored_surface_boxes++];
 		stored.uv_min[0] = span.surface_domain[0].ParameterAt(
@@ -17526,7 +17544,8 @@ static void
 brep_trace_surface_spans(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct bn_tol *tol, bool trace_fold_certificates,
-    const brep_prepared_candidate_preflight *preflight, bool short_circuit)
+    const brep_prepared_candidate_preflight *preflight, bool short_circuit,
+    brep_event_retry *retry)
 {
     if (!trace || !bs)
 	return;
@@ -17553,6 +17572,7 @@ brep_trace_surface_spans(struct rt_brep_shot_trace *trace,
     }
     brep_ray_coefficient_context coefficient_context;
     coefficient_context.short_circuit = short_circuit;
+    coefficient_context.retry = retry;
     brep_surface_bbox_cull_context cull_context;
     if (preflight)
 	cull_context = preflight->cull_context;
@@ -23679,89 +23699,214 @@ brep_stop_event(rt_brep_shot_trace *trace, const char *reason, size_t index)
 }
 
 
-static void
-brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
-    const ON_Ray &ray, const struct bn_tol *tol, bool complete)
+// Try one smaller box around the corrected point. Strict inclusion
+// proves existence there. Containment in the original uniqueness box
+// identifies the root without assuming any accuracy of the point.
+static bool
+brep_contract_event(rt_brep_trace_physical_event &event,
+    const brep_event_retry &retry, const brep_ray_coefficient_context &context,
+    double minimum_t)
 {
-    if (!trace)
-	return;
-    for (size_t i = 1; i < trace->stored_physical_events; ++i) {
-	const struct rt_brep_trace_physical_event value =
-	    trace->physical_events[i];
-	size_t j = i;
-	while (j && value.t_min < trace->physical_events[j - 1].t_min) {
-	    trace->physical_events[j] = trace->physical_events[j - 1];
-	    --j;
-	}
-	trace->physical_events[j] = value;
+    const auto &span = retry.bs->surface_spans[event.span_index];
+    const auto &parent = retry.boxes[event.source_box];
+    const double width = event.t_max - event.t_min;
+    if (!(width > 0.0) || !std::isfinite(width))
+	return false;
+
+    // Aim for half a model tolerance in ray distance, with at least
+    // a twofold reduction in each parameter. Only the proof below
+    // determines the actual distance interval.
+    const double fraction = std::min(0.25, 0.25 * minimum_t / width);
+    brep_subdivision_box box = {};
+    double local[2];
+    for (int i = 0; i < 2; ++i) {
+	const double uv = span.surface_domain[i].NormalizedParameterAt(event.uv[i]);
+	const double radius = fraction * (parent.maximum[i] - parent.minimum[i]);
+	box.minimum[i] = std::max(parent.minimum[i], uv - radius);
+	box.maximum[i] = std::min(parent.maximum[i], uv + radius);
+	if (!(box.minimum[i] < uv && uv < box.maximum[i]))
+	    return false;
+	local[i] = (uv - box.minimum[i]) / (box.maximum[i] - box.minimum[i]);
     }
 
-    brep_interval minimum_t;
-    if (complete && !brep_fold_minimum_t_interval(ray, tol, minimum_t)) {
-	brep_stop_event_class(trace, "minimum-gap-unavailable");
-	trace->physical_event_state_failures++;
-	complete = false;
+    brep_surface_coefficients coefficients;
+    if (!brep_surface_coefficients_init(coefficients, span, context, false))
+	return false;
+    double restricted[2][BREP_DIRECT_BEZIER_MAX_CVS];
+    double error[2];
+    for (int i = 0; i < 2; ++i) {
+	if (!brep_scalar_surface_restrict_bounded(coefficients.value[i],
+		coefficients.order[0], coefficients.order[1], coefficients.error[i],
+		box.minimum[0], box.maximum[0], box.minimum[1], box.maximum[1],
+		restricted[i], error[i]))
+	    return false;
     }
-    int state = 0;
-    size_t entering_index = 0;
-    for (size_t event_index = 0;
-	    complete && event_index < trace->stored_physical_events;
-	    ++event_index) {
-	const struct rt_brep_trace_physical_event &event =
-	    trace->physical_events[event_index];
+    double lower, upper;
+    if (!brep_surface_krawczyk_certified(restricted, coefficients.order[0],
+	    coefficients.order[1], error, local) ||
+	!brep_surface_box_t_range(coefficients, box, lower, upper) ||
+	!(lower <= event.dist && event.dist <= upper))
+	return false;
+    const bool improved = lower > event.t_min || upper < event.t_max;
+    event.t_min = std::max(event.t_min, lower);
+    event.t_max = std::min(event.t_max, upper);
+    return improved;
+}
+
+
+struct brep_event_order {
+    size_t segments = 0;
+    size_t contacts = 0;
+    size_t index = 0;
+    const char *failure = nullptr;
+    bool gap_failure = false;
+    bool retryable = false;
+};
+
+
+template <typename Event>
+static void
+brep_sort_events(Event *events, size_t count)
+{
+    for (size_t i = 1; i < count; ++i) {
+	const Event value = events[i];
+	size_t j = i;
+	while (j && value.t_min < events[j - 1].t_min) {
+	    events[j] = events[j - 1];
+	    --j;
+	}
+	events[j] = value;
+    }
+}
+
+
+template <typename Event>
+static brep_event_order
+brep_check_event_order(const Event *events, size_t count, const brep_interval &minimum_t)
+{
+    brep_event_order result;
+    bool inside = false;
+    for (size_t i = 0; i < count; ++i) {
+	const auto &event = events[i];
+	result.index = i;
 	if (!std::isfinite(event.dist) || !std::isfinite(event.t_min) ||
 		!std::isfinite(event.t_max) || event.t_min > event.t_max ||
 		event.t_min > event.dist || event.dist > event.t_max) {
-	    brep_stop_event(trace, "invalid-event-interval", event_index);
-	    trace->physical_event_state_failures++;
-	    complete = false;
-	    break;
+	    result.failure = "invalid-event-interval";
+	    return result;
 	}
-	if (event_index && state == 0 &&
-		trace->physical_events[event_index - 1].t_max >= event.t_min) {
-	    brep_stop_event(trace, "overlapping-intervals", event_index);
-	    trace->physical_event_state_failures++;
-	    complete = false;
-	    break;
+	if (i && !inside && events[i - 1].t_max >= event.t_min) {
+	    result.failure = "overlapping-intervals";
+	    result.retryable = true;
+	    return result;
 	}
-	if (event.direction == brep_hit::ENTERING && state == 0) {
-	    entering_index = event_index;
-	    state = 1;
+	if (!inside && event.direction == brep_hit::ENTERING) {
+	    inside = true;
 	    continue;
 	}
-	if (event.direction != brep_hit::LEAVING || state != 1) {
-	    brep_stop_event(trace, state ? "expected-exit" : "expected-entry", event_index);
-	    trace->physical_event_state_failures++;
-	    complete = false;
-	    break;
+	if (!inside || event.direction != brep_hit::LEAVING) {
+	    result.failure = inside ? "expected-exit" : "expected-entry";
+	    result.retryable = true;
+	    return result;
 	}
-	const struct rt_brep_trace_physical_event &entering =
-	    trace->physical_events[entering_index];
+	const auto &entering = events[i - 1];
 	brep_interval gap;
 	const int gap_class = brep_fold_gap_classify(
 	    {entering.t_min, entering.t_max}, {event.t_min, event.t_max},
 	    minimum_t, gap);
 	if (gap_class == RT_BREP_FOLD_GAP_RESOLVED) {
-	    trace->physical_event_material_segments++;
+	    result.segments++;
 	} else if (gap_class == RT_BREP_FOLD_GAP_SUBMINIMUM) {
-	    trace->physical_event_subminimum_contacts++;
+	    result.contacts++;
 	} else {
-	    trace->physical_event_tolerance_ambiguous++;
-	    brep_stop_event(trace, gap_class == RT_BREP_FOLD_GAP_AMBIGUOUS ?
-		"ambiguous-material-gap" : "invalid-material-gap", event_index);
-	    trace->physical_event_state_failures++;
-	    complete = false;
-	    break;
+	    result.gap_failure = true;
+	    result.retryable = gap_class == RT_BREP_FOLD_GAP_AMBIGUOUS;
+	    result.failure = result.retryable ? "ambiguous-material-gap" :
+		"invalid-material-gap";
+	    return result;
 	}
-	state = 0;
+	inside = false;
     }
-    if (complete && state != 0) {
-	brep_stop_event(trace, "missing-exit", entering_index);
+    if (inside)
+	result.failure = "missing-exit";
+    return result;
+}
+
+
+// Bound speculative work to one pass over short regular streams.
+// Failed trials must leave both the original ledger and stop intact.
+static void
+brep_retry_event_order(rt_brep_shot_trace *trace, const brep_event_retry &retry,
+    const ON_Ray &ray, const brep_interval &minimum_t, brep_event_order &order)
+{
+    constexpr size_t max_events = 8; // At most four chords per retry.
+    const size_t count = trace->stored_physical_events;
+    if (count > max_events || count % 2 || order.contacts)
+	return;
+
+    ON_3dVector first, second;
+    if (!brep_ray_plane_frame(ray, first, second))
+	return;
+    brep_ray_coefficient_context context;
+    brep_ray_coefficient_context_init(context, ray, first, second);
+    if (!context.valid)
+	return;
+
+    rt_brep_trace_physical_event candidate[max_events];
+    bool improved = false;
+    for (size_t i = 0; i < count; ++i) {
+	auto &event = candidate[i];
+	event = trace->physical_events[i];
+	if (event.source_kind != RT_BREP_TRACE_EVENT_SOURCE_LOCAL_ROOT ||
+	    event.source_box_count != 1 || event.source_box >= trace->stored_surface_boxes ||
+	    (size_t)event.span_index >= retry.bs->surface_spans.size() ||
+	    trace->surface_boxes[event.source_box].span_index != event.span_index ||
+	    trace->surface_boxes[event.source_box].disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR)
+	    return;
+	if (brep_contract_event(event, retry, context, minimum_t.minimum))
+	    improved = true;
+    }
+    if (!improved)
+	return;
+    brep_sort_events(candidate, count);
+    const auto trial = brep_check_event_order(candidate, count, minimum_t);
+    if (trial.failure || trial.contacts)
+	return;
+    std::copy_n(candidate, count, trace->physical_events);
+    order = trial;
+}
+
+
+static void
+brep_trace_finalize_physical_events(struct rt_brep_shot_trace *trace,
+    const ON_Ray &ray, const struct bn_tol *tol, bool complete,
+    const brep_event_retry *retry = nullptr)
+{
+    if (!trace)
+	return;
+    brep_sort_events(trace->physical_events, trace->stored_physical_events);
+    if (!complete)
+	return;
+
+    brep_interval minimum_t;
+    if (!brep_fold_minimum_t_interval(ray, tol, minimum_t)) {
+	brep_stop_event_class(trace, "minimum-gap-unavailable");
 	trace->physical_event_state_failures++;
-	complete = false;
+	return;
     }
-    if (complete)
+    auto order = brep_check_event_order(trace->physical_events,
+	trace->stored_physical_events, minimum_t);
+    if (retry && order.retryable)
+	brep_retry_event_order(trace, *retry, ray, minimum_t, order);
+    trace->physical_event_material_segments += order.segments;
+    trace->physical_event_subminimum_contacts += order.contacts;
+    if (order.failure) {
+	brep_stop_event(trace, order.failure, order.index);
+	trace->physical_event_tolerance_ambiguous += order.gap_failure;
+	trace->physical_event_state_failures++;
+    } else {
 	trace->physical_event_complete++;
+    }
 }
 
 
@@ -24630,7 +24775,7 @@ brep_trace_reparameterized_regular_physical_events(
 static void
 brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
-    const struct bn_tol *tol)
+    const struct bn_tol *tol, const brep_event_retry *retry = nullptr)
 {
     if (!trace || !bs || !bs->brep)
 	return;
@@ -24765,7 +24910,7 @@ brep_trace_regular_physical_events(struct rt_brep_shot_trace *trace,
 	    }
 	}
     }
-    brep_trace_finalize_physical_events(trace, ray, tol, complete);
+    brep_trace_finalize_physical_events(trace, ray, tol, complete, retry);
 }
 
 
@@ -24871,46 +25016,12 @@ brep_trace_regular_fast_physical_events(struct rt_brep_shot_trace *trace,
 	if (!root_owned[root_index])
 	    return false;
 
-    for (size_t event_index = 1;
-	    event_index < event_count; ++event_index) {
-	const brep_regular_fast_event value = events[event_index];
-	size_t previous = event_index;
-	while (previous && value.t_min < events[previous - 1].t_min) {
-	    events[previous] = events[previous - 1];
-	    --previous;
-	}
-	events[previous] = value;
-    }
+    brep_sort_events(events, event_count);
     brep_interval minimum_t;
     if (!brep_fold_minimum_t_interval(ray, tol, minimum_t))
 	return false;
-    int state = 0;
-    size_t entering_index = 0;
-    for (size_t event_index = 0;
-	    event_index < event_count; ++event_index) {
-	const brep_regular_fast_event &event = events[event_index];
-	if (!std::isfinite(event.dist) || !std::isfinite(event.t_min) ||
-		!std::isfinite(event.t_max) || event.t_min > event.t_max ||
-		event.t_min > event.dist || event.dist > event.t_max ||
-		(event_index && state == 0 &&
-		 events[event_index - 1].t_max >= event.t_min))
-	    return false;
-	if (event.direction == brep_hit::ENTERING && state == 0) {
-	    entering_index = event_index;
-	    state = 1;
-	    continue;
-	}
-	if (event.direction != brep_hit::LEAVING || state != 1)
-	    return false;
-	brep_interval gap;
-	if (brep_fold_gap_classify(
-		{events[entering_index].t_min, events[entering_index].t_max},
-		{event.t_min, event.t_max}, minimum_t, gap) !=
-		RT_BREP_FOLD_GAP_RESOLVED)
-	    return false;
-	state = 0;
-    }
-    if (state != 0)
+    const auto order = brep_check_event_order(events, event_count, minimum_t);
+    if (order.failure || order.contacts)
 	return false;
 
     /* Every mutating branch in the finalizer was checked above.  If a future
@@ -35398,7 +35509,7 @@ brep_profile_event_stage_void(int stage, Function function,
 static void
 brep_trace_physical_events(struct rt_brep_shot_trace *trace,
     const struct brep_specific *bs, const ON_Ray &ray,
-    const struct bn_tol *tol)
+    const struct bn_tol *tol, const brep_event_retry *retry)
 {
     if (trace && trace->stored_surface_singular_spans) {
 	if (!brep_profile_event_stage_bool(
@@ -35524,7 +35635,7 @@ brep_trace_physical_events(struct rt_brep_shot_trace *trace,
 	return;
     else
 	brep_profile_event_stage_void(BREP_EVENT_PROFILE_REGULAR_FINAL,
-	    [&]() { brep_trace_regular_physical_events(trace, bs, ray, tol); },
+	    [&]() { brep_trace_regular_physical_events(trace, bs, ray, tol, retry); },
 	    trace);
 }
 
@@ -43902,8 +44013,17 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
     trace->prepared_vertex_records = bs->vertex_records.size();
     trace->supported_vertex_records = bs->prepared_supported_vertices;
     phase_start = profile_prepared ? brep_shot_profile_now() : 0;
+    static const bool contract_events = []() {
+	const char *setting = getenv("LIBRT_BREP_EVENT_CONTRACTION");
+	return setting && BU_STR_EQUAL(setting, "1");
+    }();
+    brep_event_retry storage;
+    auto *retry = short_circuit && contract_events && !require_empty_partition ?
+	&storage : nullptr;
+    if (retry)
+	retry->bs = bs;
     brep_trace_surface_spans(trace, bs, ray, tol, trace_fold_certificates,
-	&preflight, short_circuit);
+	&preflight, short_circuit, retry);
     const uint64_t span_nanoseconds = profile_prepared ?
 	brep_shot_profile_now() - phase_start : 0;
     // A complete partition needs every isolated box. A fold certificate
@@ -43943,7 +44063,7 @@ brep_try_prepared_partition_pass(struct rt_brep_shot_trace *trace,
 	return RT_BREP_PREPARED_FALLBACK_UNCERTIFIED;
     }
     phase_start = profile_prepared ? brep_shot_profile_now() : 0;
-    brep_trace_physical_events(trace, bs, ray, tol);
+    brep_trace_physical_events(trace, bs, ray, tol, retry);
     const uint64_t event_nanoseconds = profile_prepared ?
 	brep_shot_profile_now() - phase_start : 0;
     /* Publication is authorized only after every retained root box and the

@@ -11,6 +11,102 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 BOUNDED REGULAR EVENT CONTRACTION
+
+LIBRT_BREP_EVENT_CONTRACTION=1 opts into a single retry in the
+last regular resolver on production calls. Off by default. For
+bench/brep_capture.py use --policy contract or refine-contract
+to combine it with the refinement midpoint guide. Replay uses
+the policy in the archive. The full diagnostic trace is unchanged.
+
+Only a complete regular ledger with a failed ordering, overlap
+or ambiguous gap check can try contraction. The limit is eight
+events (four chords, the largest affected stream in this view).
+The code retains normalized parent bounds directly from isolation.
+It does not infer them by inverting rounded surface coordinates.
+
+For each event, try one smaller box centered on the corrected UV
+and clipped to the unique parent. The radius aims for a distance
+width of half a model tolerance, at most half the parent width
+in each parameter. This choice only proposes a box. Restrict the
+original two ray equations with coefficient errors and require
+fresh strict Krawczyk inclusion inside that box. Parent uniqueness
+then identifies the root. Intersect its outward rational ray
+bounds with the old interval only if they contain the published
+distance. Retain old bounds on any unsuccessful attempt.
+
+Sort a private copy by the new lower bounds. Run the same state
+and gap checks used by the ordinary regular screen and finalizer.
+Keep the trial only for a fully resolved stream with no contacts.
+The existing orientation, ownership, trim and publication gates
+still apply. A failed trial leaves the original ledger and first
+stop intact. No fold, seam, edge or mixed-stream reconstruction
+is added. No endpoint is dropped to meet a gap threshold.
+
+Six M1917 components in the 64-square 35/25 view below, excluding
+TSD01980.s. Two workers, depth 2, K=2048, no omissions. Paired
+by instance, pixel, level and identical ray. Each policy saw
+10723 calls. All 21446 prior baseline and refine calls replayed
+exactly with the option off. All 21446 new calls replayed exactly
+with it on. Each of the 12 new images matched its capture-disabled
+control. Paired fallback counts before and after contraction
+
+    component                     base          refine
+    BR317_BodyNut625USS.s          153 ->  25    152 -> 23
+    E169_EP169Def_Wheel252A.s      184 ->  52    183 -> 51
+    TSD03032.s                     275 -> 133    205 -> 25
+    TSD01695.s                       0 ->   0      0 ->  0
+    TSD02973.s                     151 ->  47    134 -> 28
+    MI107D_BearingCage.s           178 ->  76    140 -> 34
+    total                          941 -> 333    814 -> 161
+
+    first stop recovered          base          refine
+    ambiguous-material-gap         375           397
+    expected-entry                 190           213
+    overlapping-intervals           33            33
+    expected-exit                   10            10
+    total                          608           653
+
+Every stop in these four categories recovered. The 96 and 103
+remaining event-class stops were trim related. All unchanged
+paths retained identical endpoints and first-stop evidence.
+No partition counts changed. Maximum endpoint shift under either
+policy was 1.184e-7 mm. Compared with contraction disabled, 12
+base and 13 refine pixels changed, all on recovered rays, by
+at most one code value per channel.
+
+Checked the union of original event stops and short output rays
+against the original FCStd solids in both directions, using the
+source checker with intersector, bounds and classifier reused
+per solid. All 762 distinct rays agreed on material intervals
+within 5e-6 mm, including every new prepared result. All 19
+chords at most 0.032 mm were preserved. Five were on recovered
+rays, the shortest of those 0.0223833 mm. The shortest overall
+(0.000369415 mm) remained on its previous path. This was not a
+full source census of all 10723 rays.
+
+The repository fixture in bench/test_brep_capture.py exercises
+recovery of ambiguous gaps and inverted entry order. Replaying
+the shortest chord with tolerance set to its measured length
+keeps the original ambiguous-gap fallback and endpoints.
+
+Capture-disabled timing, same six views, two workers. Rotated
+the three policies by part and repetition in fresh processes.
+Summed rt SHOT CPU seconds over six renders for each policy
+
+    trial      refine    refine-contract    fast
+    1          15.859             15.062   0.219
+    2          18.625             18.641   0.500
+    3          26.531             24.328   0.375
+
+Startup and prep are excluded. Host load varied substantially.
+The first trial overlapped a separate short fixture check at
+the start. Individual fast measurements can round to zero.
+These small views do not establish a repeatable speedup. The
+gap to fast is substantial even with fewer fallbacks. In the
+refine-contract captures, successfully prepared calls accounted
+for 98.9 percent of summed primitive time.
+
 2026-12-28 TSD01980.s FACE 77 CONVERSION DISCREPANCY
 
 Retain this component for conversion and replay regressions.
