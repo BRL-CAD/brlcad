@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER BOUNDED EVENT RECOVERY
+
+* Keep candidate-local and candidate-whole experimental. Both
+  preserved the source partitions and thin chords in the Windows
+  qualification set. The bearing cage remains the only solid with
+  confirmed event-triggered recoveries. The crossover near eleven
+  retries per shared cage is not a universal promotion threshold.
+* Next measure discrepancy frequency and missed intervals on
+  other independently checked curved solids and oblique views.
+  Check both directions against source solids even when no retry
+  fires. Sample ordinary results, silent omissions, contacts and
+  seam duplicates. Preserve the original reason for uncertainty.
+* Before adding automatic tree promotion, measure retained bytes,
+  concurrent first-use stalls and repeated triggers per shared
+  geometry. Compare against refining just the cells implicated by
+  event distances. Keep whole-ray publication and do not promote
+  heuristic consistency to certified completeness.
+
 2026-12-29 AFTER WINDOWS CANDIDATE PARTITION CHECKS
 
 * Keep the candidate policy opt-in. The initial depth of 2 is a

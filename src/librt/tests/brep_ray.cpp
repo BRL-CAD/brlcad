@@ -1387,9 +1387,43 @@ report_pole_trace(const char *label, const struct rt_brep_shot_trace &trace)
 }
 
 
+static bool
+check_brep_recovery()
+{
+    struct endpoint { double dist; };
+    using partition = std::vector<endpoint>;
+    constexpr double tolerance = 0.0005;
+    constexpr double thin = tolerance / 8;
+    const partition prior = {{3}, {3 + thin}};
+    const partition complete = {{1}, {2}, {3}, {3 + thin}};
+    const double events[] = {1, 2, 3, 3 + thin};
+    const double seam[] = {1, 1, 3, 3 + thin};
+    const double contact[] = {1.5, 3, 3 + thin};
+    const partition displaced = {{1}, {2}, {3 + thin}, {3 + 2 * thin}};
+    const partition split = {{1}, {3}, {3 + thin}, {4}};
+    const double cuts[] = {1, 3, 3 + thin, 4};
+
+    // One missing mate is recoverable. Silent paired omissions and
+    // repeated observations are not evidence for an extra interval.
+    return brep_recovery_matches(prior, complete, events, 4, tolerance) &&
+	brep_recovery_matches(prior, complete, events + 1, 3, tolerance) &&
+	!brep_recovery_matches(prior, complete, events + 2, 2, tolerance) &&
+	!brep_recovery_matches(prior, complete, seam, 4, tolerance) &&
+	!brep_recovery_matches(prior, complete, contact, 3, tolerance) &&
+	!brep_recovery_matches(prior, displaced, events, 4, tolerance) &&
+	!brep_recovery_matches(prior, split, cuts, 4, tolerance) &&
+	!brep_recovery_matches(prior, prior, events, 4, tolerance);
+}
+
+
 static int
 check_brep_direction_cleanup()
 {
+    if (!check_brep_recovery()) {
+	std::printf("FAIL: BREP event recovery partition checks\n");
+	return 1;
+    }
+
     const fastf_t forward_distances[] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
     const int forward_signs[] = {-1, -1, -1, 1, 1, 1};
     fastf_t forward_retained[6] = {};

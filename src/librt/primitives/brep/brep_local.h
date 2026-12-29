@@ -66,6 +66,44 @@ brep_interval_step(double value, bool upward)
 }
 
 
+// The prepared pass stopped short of proof. Match its sorted observations
+// to distinct boundaries. At most one endpoint (the mate of an odd last
+// observation) may lack evidence. No extra unobserved pair is justified.
+template <typename Hits>
+inline bool
+brep_recovery_matches(const Hits &prior, const Hits &retry,
+    const double *events, size_t count, double tolerance)
+{
+    if (count <= prior.size() || prior.size() % 2 ||
+	    retry.size() != count + count % 2 || !std::isfinite(tolerance) ||
+	    tolerance < 0.0)
+	return false;
+    size_t old = 0;
+    size_t observed = 0;
+    for (size_t i = 0; i < retry.size(); ++i) {
+	const double t = retry[i].dist;
+	if (!std::isfinite(t) || (i && !(retry[i - 1].dist < t)))
+	    return false;
+	if (observed < count && std::fabs(events[observed] - t) <= tolerance)
+	    ++observed;
+
+	// Preserve whole material intervals. Even for sub-tolerance
+	// chords, both original ends must remain on their own side
+	// of the midpoint.
+	if (i % 2 && old < prior.size()) {
+	    const double in = prior[old].dist;
+	    const double out = prior[old + 1].dist;
+	    const double middle = in + (out - in) * 0.5;
+	    if (retry[i - 1].dist < middle && middle < t &&
+		    std::fabs(in - retry[i - 1].dist) <= tolerance &&
+		    std::fabs(out - t) <= tolerance)
+		old += 2;
+	}
+    }
+    return old == prior.size() && observed == count;
+}
+
+
 struct brep_directional_object_shared_cache;
 
 
@@ -577,6 +615,9 @@ struct brep_specific : brep_certification_data {
     std::vector<ON_BoundingBox> boundary_boxes;
     size_t legacy_face_root = (size_t)-1;
     std::vector<const brlcad::CurveTree *> ctrees;
+    // Independent of evictable certification data. Published once per shared solid.
+    std::once_flag recovery_once;
+    brep_specific *recovery_tree = nullptr;
     int surface_tree_depth_limit = 0;
     int surface_tree_maximum_depth = 0;
     size_t surface_tree_nodes = 0;

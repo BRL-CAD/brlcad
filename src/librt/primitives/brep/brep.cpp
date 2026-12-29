@@ -515,6 +515,7 @@ brep_specific_delete(struct brep_specific* bs)
 		bs->cache->unlink_entry(bs);
 	}
 	brep_directional_object_cache_release(bs);
+	brep_specific_delete(bs->recovery_tree);
 	delete bs->bvh;
 	for (std::vector<const CurveTree *>::const_iterator i = bs->ctrees.begin(); i != bs->ctrees.end(); ++i)
 	    delete *i;
@@ -5045,17 +5046,19 @@ brep_prepare_routing(struct brep_specific *bs)
 
 
 static int
-brep_build_bvh(struct brep_specific* bs, int depth_limit)
+brep_build_legacy_tree(struct brep_specific *bs, int depth_limit, bool parallel)
 {
     ON_Brep *brep = bs->brep;
     if (!brep || !brep->m_F.Count() || depth_limit < 0 || depth_limit > BREP_MAX_FT_DEPTH)
 	return -1;
-    const int64_t build_start = bu_gettime();
     bs->surface_tree_depth_limit = depth_limit;
     const size_t face_count = brep->m_F.Count();
     brep_build_bvh_parallel work{brep->m_F,
 	std::vector<std::unique_ptr<SurfaceTree>>(face_count), depth_limit};
-    bu_parallel(brep_build_bvh_surface_tree, 0, &work);
+    if (parallel)
+	bu_parallel(brep_build_bvh_surface_tree, 0, &work);
+    else
+	brep_build_bvh_surface_tree(0, &work);
 
     // A tree for plotting can be valid without trims. Ray traversal needs
     // the shared curve tree to identify the face of every leaf.
@@ -5077,6 +5080,17 @@ brep_build_bvh(struct brep_specific* bs, int depth_limit)
     bs->bvh->BuildBBox();
     brep_build_legacy_face_hierarchy(bs);
     brep_collect_bvh_stats(bs);
+    return 0;
+}
+
+
+static int
+brep_build_bvh(struct brep_specific *bs, int depth_limit)
+{
+    const int64_t build_start = bu_gettime();
+    if (brep_build_legacy_tree(bs, depth_limit, true) < 0)
+	return -1;
+    const size_t face_count = bs->brep->m_F.Count();
     const int64_t surface_tree_elapsed = bu_gettime() - build_start;
     /* Routing metadata is an optional, fail-closed acceleration layer.  A
      * valid SurfaceTree must remain usable by the fast ray path when an
@@ -5443,6 +5457,7 @@ enum stage {
     edges, surfaces, correspondence, discrepancy, vertices, metadata, routing,
     topology_build, topology_wait, singleton, repair_scan, edge_scan,
     edge_overflow, vertex_scan, requested, published,
+    recovery_build, recovery_attempt, recovery_success,
     cache_shortcut, probe, walk, cell, face_bound, face_clear, binding,
     repeat_binding, binding_clear, grid_clear, patch_bound, patch_clear,
     box_bound, box_clear, refine, project, reproject, project_clear,
@@ -24095,11 +24110,67 @@ repair_fixed_brep_crack(brep_hit_workspace &hits,
 }
 
 
+static constexpr int BREP_RECOVERY_DEPTH = 5;
+
+
+// Reverse the entire line before publication. This checks consistency,
+// not completeness: the same pair can be absent in both directions.
+template <typename Collector>
+static bool
+brep_confirm_replay(brep_hit_workspace &forward, const ON_Ray &ray,
+    const struct xray &xray, const struct bn_tol *tol,
+    size_t &reversal_mismatches, const Collector &collect)
+{
+    const auto complete_partition = [&](brep_hit_workspace &hits,
+	    const struct xray &local_xray) {
+	hits.sort();
+	(void)cleanup_fixed_brep_hits(hits, local_xray, tol, NULL, true, NULL);
+	if (hits.empty() || (hits.size() % 2) != 0)
+	    return false;
+	for (size_t index = 0; index < hits.size(); index += 2) {
+	    if (hits[index].direction != brep_hit::ENTERING ||
+		    hits[index + 1].direction != brep_hit::LEAVING ||
+		    !(hits[index].dist < hits[index + 1].dist))
+		return false;
+	}
+	return true;
+    };
+
+    if (!complete_partition(forward, xray))
+	return false;
+    ON_3dPoint reverse_origin(ray.m_origin);
+    ON_3dVector reverse_direction(-ray.m_dir);
+    ON_Ray reverse_ray(reverse_origin, reverse_direction);
+    struct xray reverse_xray = xray;
+    VREVERSE(reverse_xray.r_dir, xray.r_dir);
+    brep_hit_workspace reverse;
+    if (!collect(reverse_ray, reverse) ||
+	    reverse.overflow() || !complete_partition(reverse, reverse_xray))
+	return false;
+    if (forward.size() != reverse.size()) {
+	reversal_mismatches++;
+	return false;
+    }
+
+    const double parameter_tolerance =
+	brep_solid_event_parameter_tolerance(xray, tol);
+    for (size_t index = 0; index < forward.size(); ++index) {
+	const brep_hit &forward_hit = forward[index];
+	const brep_hit &reverse_hit = reverse[reverse.size() - 1 - index];
+	if (fabs(forward_hit.dist + reverse_hit.dist) >
+		parameter_tolerance ||
+		forward_hit.direction == reverse_hit.direction) {
+	    reversal_mismatches++;
+	    return false;
+	}
+    }
+    return true;
+}
+
+
 /* Re-run the complete set of ray-visible fast leaves with a finer UV seed
  * grid.  The temporary BBNodes are automatic objects with no children, so
- * this path neither allocates nor constructs a second persistent
- * SurfaceTree.  It is deliberately reserved for a certified incomplete
- * fast transaction: ordinary rays retain the shallow-tree cost.
+ * the local replay never changes the shared SurfaceTree.
  *
  * A result is accepted only when the independently repeated reverse-line
  * transaction produces the same ordered boundary distances.  This is still
@@ -24111,11 +24182,12 @@ brep_selective_refined_legacy_partition(
     const struct brep_specific *bs, const ON_Ray &ray,
     const struct xray &xray, const struct bn_tol *tol,
     brep_hit_workspace &result, size_t &selected_level,
-    size_t &reversal_mismatches, size_t maximum_level)
+    size_t &reversal_mismatches, size_t maximum_level,
+    size_t first_level = 1)
 {
     if (!leaves || !leaf_count || !bs || !bs->is_solid || bs->plate_mode)
 	return false;
-    if (!maximum_level || maximum_level > BREP_SELECTIVE_REFINEMENT_MAX_LEVEL)
+    if (!first_level || first_level > maximum_level || maximum_level > BREP_RECOVERY_DEPTH)
 	return false;
 
     const auto collect_level = [&](const ON_Ray &local_ray,
@@ -24161,66 +24233,115 @@ brep_selective_refined_legacy_partition(
 	return true;
     };
 
-    const auto complete_partition = [&](brep_hit_workspace &hits,
-	    const struct xray &local_xray) {
-	hits.sort();
-	(void)cleanup_fixed_brep_hits(hits, local_xray, tol, NULL, true, NULL);
-	if (hits.empty() || (hits.size() % 2) != 0)
-	    return false;
-	for (size_t index = 0; index < hits.size(); index += 2) {
-	    if (hits[index].direction != brep_hit::ENTERING ||
-		    hits[index + 1].direction != brep_hit::LEAVING ||
-		    !(hits[index].dist < hits[index + 1].dist))
-		return false;
-	}
-	return true;
-    };
-
-    for (size_t level = 1; level <= maximum_level; ++level) {
+    for (size_t level = first_level; level <= maximum_level; ++level) {
 	const size_t divisions = (size_t)1 << level;
+	const auto collect = [&](const ON_Ray &line, brep_hit_workspace &hits) {
+	    return collect_level(line, divisions, hits);
+	};
 	brep_hit_workspace forward;
-	if (!collect_level(ray, divisions, forward) || forward.overflow())
+	if (!collect(ray, forward) || forward.overflow())
 	    return false;
-	if (!complete_partition(forward, xray))
+	if (!brep_confirm_replay(forward, ray, xray, tol, reversal_mismatches, collect))
 	    continue;
-
-	ON_3dPoint reverse_origin(ray.m_origin);
-	ON_3dVector reverse_direction(-ray.m_dir);
-	ON_Ray reverse_ray(reverse_origin, reverse_direction);
-	struct xray reverse_xray = xray;
-	VREVERSE(reverse_xray.r_dir, xray.r_dir);
-	brep_hit_workspace reverse;
-	if (!collect_level(reverse_ray, divisions, reverse) ||
-		reverse.overflow() || !complete_partition(reverse, reverse_xray))
-	    continue;
-	if (forward.size() != reverse.size()) {
-	    reversal_mismatches++;
-	    continue;
-	}
-
-	const double parameter_tolerance =
-	    brep_solid_event_parameter_tolerance(xray, tol);
-	bool equivalent = true;
-	for (size_t index = 0; index < forward.size(); ++index) {
-	    const brep_hit &forward_hit = forward[index];
-	    const brep_hit &reverse_hit = reverse[reverse.size() - 1 - index];
-	    if (fabs(forward_hit.dist + reverse_hit.dist) >
-		    parameter_tolerance ||
-		    forward_hit.direction == reverse_hit.direction) {
-		equivalent = false;
-		break;
-	    }
-	}
-	if (!equivalent) {
-	    reversal_mismatches++;
-	    continue;
-	}
-
 	result = forward;
 	selected_level = level;
 	return true;
     }
     return false;
+}
+
+
+static bool
+brep_whole_replay(struct brep_specific *bs, const ON_Ray &ray,
+    const struct xray &xray, const struct bn_tol *tol, brep_hit_workspace &result)
+{
+    // Already on a shooting worker. Avoid nested parallelism and isolate
+    // the deeper tree's geometry, including any lazy surface caches.
+    std::call_once(bs->recovery_once, [bs]() {
+	namespace sp = brep_selective_profile;
+	const uint64_t start = sp::begin();
+	std::unique_ptr<brep_specific, decltype(&brep_specific_delete)> deep(
+	    brep_specific_new(), brep_specific_delete);
+	deep->brep = new ON_Brep(*bs->brep);
+	deep->is_solid = bs->is_solid;
+	if (brep_build_legacy_tree(deep.get(), BREP_RECOVERY_DEPTH, false) < 0)
+	    return;
+	sp::end(sp::recovery_build, start);
+	if (getenv("LIBRT_BREP_PREP_PROFILE"))
+	    bu_log("BREP recovery tree: nodes=%zu leaves=%zu\n",
+		deep->surface_tree_nodes, deep->surface_tree_leaves);
+	bs->recovery_tree = deep.release();
+    });
+    const auto *deep = bs->recovery_tree;
+    if (!deep)
+	return false;
+    const auto collect = [&](const ON_Ray &line, brep_hit_workspace &hits) {
+	const BBNode *leaves[RT_BREP_MAX_LEAVES];
+	size_t count = 0;
+	bool overflow = false;
+	if (!brep_collect_legacy_face_leaves(deep, line, leaves,
+		RT_BREP_MAX_LEAVES, count, overflow))
+	    deep->bvh->intersectsHierarchy(line, leaves, RT_BREP_MAX_LEAVES, count, overflow);
+	if (overflow)
+	    return false;
+	collect_brep_hits(deep, leaves, count, {}, false, line, tol,
+	    nullptr, &hits, nullptr, nullptr);
+	return !hits.overflow();
+    };
+    size_t mismatches = 0;
+    return collect(ray, result) &&
+	brep_confirm_replay(result, ray, xray, tol, mismatches, collect);
+}
+
+
+struct brep_recovery_events {
+    size_t count = 0;
+    double distances[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS];
+};
+
+
+static bool
+brep_recover_events(struct brep_specific *bs, const BBNode *const *leaves,
+    size_t count, const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
+    const brep_hit_workspace &prior, const brep_recovery_events &events,
+    brep_hit_workspace &result, brep_capture_decision *capture)
+{
+    enum class method { disabled, local, whole };
+    static const method mode = []() {
+	const char *setting = getenv("LIBRT_BREP_EVENT_RECOVERY");
+	if (setting && BU_STR_EQUAL(setting, "local"))
+	    return method::local;
+	if (setting && BU_STR_EQUAL(setting, "whole"))
+	    return method::whole;
+	return method::disabled;
+    }();
+    if (mode == method::disabled || prior.size() % 2)
+	return false;
+    if (capture)
+	capture->refined = 1;
+    namespace sp = brep_selective_profile;
+    const uint64_t start = sp::begin();
+    bool complete;
+    if (mode == method::local) {
+	// Spend just the remaining adaptive depth in each visible UV cell.
+	// The grid does not reproduce adaptive split directions or culling.
+	const size_t levels = BREP_RECOVERY_DEPTH - bs->surface_tree_depth_limit;
+	size_t selected = 0;
+	size_t mismatches = 0;
+	complete = brep_selective_refined_legacy_partition(leaves, count, bs, ray,
+	    xray, tol, result, selected, mismatches, levels, levels);
+    } else {
+	complete = brep_whole_replay(bs, ray, xray, tol, result);
+    }
+    const bool accepted = complete && brep_recovery_matches(prior, result,
+	events.distances, events.count, brep_solid_event_parameter_tolerance(xray, tol));
+    sp::end(sp::recovery_attempt, start);
+    if (!accepted)
+	return false;
+    sp::record(sp::recovery_success);
+    if (capture)
+	capture->published = "recovered";
+    return true;
 }
 
 
@@ -45168,11 +45289,28 @@ static int
 brep_try_prepared_partition(const struct brep_specific *bs,
     const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
     brep_hit_workspace &hits, int *uncertified_reason,
-    brep_capture_decision *capture, bool require_empty_partition = false)
+    brep_capture_decision *capture, bool require_empty_partition = false,
+    brep_recovery_events *recovery = nullptr)
 {
     struct rt_brep_shot_trace trace;
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
 	tol, hits, require_empty_partition, true, brep_production_guide());
+    if (recovery && fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+	    !trace.physical_event_overflow && !trace.surface_box_overflow &&
+	    !trace.surface_workspace_exhausted && !trace.local_root_overflow &&
+	    (trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR ||
+	     trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS)) {
+	for (size_t i = 0; i < trace.stored_physical_events; ++i) {
+	    const double t = trace.physical_events[i].dist;
+	    if (!std::isfinite(t))
+		break;
+	    recovery->distances[i] = t;
+	    ++recovery->count;
+	}
+	if (recovery->count != trace.stored_physical_events)
+	    recovery->count = 0;
+	std::sort(recovery->distances, recovery->distances + recovery->count);
+    }
     if (capture) {
 	if (fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS)
 	    capture->stop.read(trace, *bs);
@@ -49261,7 +49399,7 @@ report()
 	"discrepancy", "vertices", "metadata", "routing",
 	"topology-build", "topology-wait", "singleton",
 	"repair-scan", "edge-scan", "edge-overflow", "vertex-scan",
-	"requested", "published",
+	"requested", "published", "recovery-build", "recovery-attempt", "recovery-success",
 	"cache-shortcut", "probe", "walk", "cell", "face-bound", "face-clear",
 	"binding", "repeat-binding", "binding-clear", "grid-clear", "patch-bound",
 	"patch-clear", "box-bound", "box-clear", "refine", "project", "reproject",
@@ -50756,6 +50894,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
     struct rt_brep_route_decision direct_decision;
     brep_route_phase_profile *direct_route_profile = NULL;
     bool direct_optional_published = false;
+    brep_recovery_events recovery;
     const uint64_t face_start = profile.begin();
     if (!brep_collect_legacy_face_leaves(bs, r, fixed_leaves,
 	    RT_BREP_MAX_LEAVES, fixed_leaf_count, fixed_leaf_overflow))
@@ -50891,6 +51030,9 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	if (direct_decision.optional_work ==
 		RT_BREP_ROUTE_WORK_COMPLEX_PREPARED) {
 	    optional_attempted = true;
+	    const bool can_publish = selective_publish &&
+		!(direct_decision.qualification_flags & RT_BREP_ROUTE_QUAL_UNSUPPORTED) &&
+		(direct_decision.qualification_flags & RT_BREP_ROUTE_QUAL_CORRECTION_RISK);
 	    const uint64_t route_start = profile_route || sp::active ?
 		brep_shot_profile_now() : 0;
 	    /* A certified incomplete fast transaction has a narrower and much
@@ -50926,9 +51068,11 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		else {
 		    if (bs->lazy_topology && !bs->lazy_topology->edge_overflow)
 			brep_require_topology(bs, tol);
+		    const bool allow_recovery = can_publish && !fixed_leaf_overflow &&
+			bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH;
 		    prepared_fallback = brep_try_prepared_partition(bs, r, *rp,
 			tol, prepared_hits, &prepared_uncertified_reason, capture,
-			require_empty_partition);
+			require_empty_partition, allow_recovery ? &recovery : nullptr);
 		}
 		profile.end_prepared(prepared_profile_start, prepared_fallback,
 		    prepared_uncertified_reason);
@@ -50936,11 +51080,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		    prepared_fallback == RT_BREP_PREPARED_FALLBACK_NONE;
 		prepared_selected = optional_complete;
 	    }
-	    direct_optional_published = selective_publish && optional_complete &&
-		!(direct_decision.qualification_flags &
-		    RT_BREP_ROUTE_QUAL_UNSUPPORTED) &&
-		(direct_decision.qualification_flags &
-		    RT_BREP_ROUTE_QUAL_CORRECTION_RISK);
+	    direct_optional_published = can_publish && optional_complete;
 	    if (direct_optional_published)
 		direct_decision.publication_authority =
 		    RT_BREP_ROUTE_AUTHORITY_PREPARED;
@@ -51207,12 +51347,13 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	/* Account for routing and bounded replay separately from cleanup. */
 	profile.end_cleanup();
 	run_direct_routing(partition);
-	/* No segment has been emitted.  A complete supported optional
-	 * transaction can replace the cleaned fast result atomically. */
-	if (direct_optional_published)
+	// This is a fast fallback, never prepared authority. Retain the
+	// original stop reason and leave explicit proof requests unresolved.
+	if (direct_optional_published || (recovery.count > fixed_hits.size() &&
+		brep_recover_events(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,
+		    fixed_hits, recovery, prepared_hits, capture)))
 	    return profile.emit([&]() {
-		return emit_fixed_brep_hits(prepared_hits, stp, rp, ap,
-		    seghead, bs);
+		return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
 	    });
 	return profile.emit([&]() {
 	    return emit_fixed_brep_hits(fixed_hits, stp, rp, ap, seghead, bs);

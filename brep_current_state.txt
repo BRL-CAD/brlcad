@@ -11,6 +11,99 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS BOUNDED EVENT RECOVERY
+
+Start with candidate at SurfaceTree depth 2. The bench policies
+candidate-local and candidate-whole add LIBRT_BREP_EVENT_RECOVERY
+set to local or whole. Unset or unrecognized values disable this
+experiment. The default solver and the existing selective replay
+for certified incomplete transactions are unchanged.
+
+One retry is eligible only on a supported solid with direct selective
+publication enabled, positive correction risk, a complete fixed
+workspace and a starting depth below 5. A general prepared attempt
+must stop at the corrector or Krawczyk uniqueness check with more
+finite stored physical events than endpoints in the entire cleaned
+fast partition. Require even fast endpoint count. Do not use partial
+evidence after event, root, surface box or surface workspace overflow.
+
+* Whole builds a private depth-5 SurfaceTree hierarchy once on
+  demand per shared solid. The first worker builds serially. Others
+  wait for publication. It owns its geometry and survives eviction
+  of certification data. It adds no second certification cache.
+* Local visits all ray-visible shallow leaves. In each UV direction
+  it uses 2^(5 - starting depth) divisions, so 8 by 8 at depth 2.
+  It spends the remaining depth in one pass with temporary cells.
+  This grid differs from the adaptive tree and cannot revisit a
+  missed leaf. Both methods rerun the entire fast partition.
+* Require ordered positive entry/exit pairs agreeing under reversal.
+  Match every sorted observation to a distinct endpoint within
+  the solid event parameter tolerance. Allow one unmatched endpoint
+  only for an odd event count. Retain both ends of every old interval
+  within tolerance and keep its midpoint inside that same pair.
+  Reject a failed or over-capacity replay without changing any hit.
+  A successful replay is a heuristic fallback. Capture reports
+  recovered, retains the prepared stop and leaves optional_complete
+  false. No authority to certify or merge partial partitions follows.
+
+Windows Release, T = 0.0005 mm. Check both source directions at
+0.000005 mm. Extend the 6278 directed shots below with 128 new
+oblique lines each way on each of MI107D_BearingInnerRace.s,
+MI107D_BearingOuterRace.s and TSD02974.s. Use the same single-solid,
+self-intersection and interval checks. At depths 3 through 5 repeat
+the cage only. Both methods fired on exactly the missing shots.
+
+    depth  directed  candidate misses  corrector  uniqueness  remaining
+        2      7046               458        446          12          0
+        3      2416               728        716          12          0
+        4      2416               312        300          12          0
+        5      2416                 0          0           0          0
+
+At depth 2 all 1270 empty shots and 620 directed short chords
+(up to 0.032 mm) survived. Maximum endpoint error was below
+9.1e-8 mm across the sweep. Without capture, both methods also
+matched all eight directions in bench/brep_m1917_depth.csv using
+bench/brep_replay.py with --depth 2 --model-tolerance 0.0005.
+At depths 2 through 5 both methods preserved all 380 above-T
+analytic controls per depth. Half-T controls remain outside the
+guarantee. Cleanup tests cover unmatched contacts, duplicate seam
+evidence, a displaced or split thin interval and a silent omission.
+
+A four-worker 256 by 256 cage render at 35/25 degrees made 30213
+primitive calls. There were no retries and all three images matched
+byte for byte. Center a separate 16 by 16 orthographic view on
+near-54-near-15-80 with its saved direction and 0.0005 mm view
+size. All four workers recovered rays. Check actual production rays
+and both source directions independently. Each method fixed all 56
+missing intervals and left the other 200 partitions unchanged. Both
+corrected images matched each other. Whole built one hierarchy.
+
+For timings use LIBRT_BREP_PROFILE=selective. The recovery-attempt
+timer includes recovery-build and any waiting. Count accepted
+partitions with recovery-success. Use LIBRT_BREP_PREP_PROFILE=1 for
+the extra node and leaf counts. Copy the nine unchanged DB5 records
+with the database header and global attributes for replay. Exclude
+database startup, initial preparation, capture formatting and the
+unsuccessful prepared solve from the incremental times below.
+
+At starting depth 2, five paired single-worker runs each replayed
+48 failing cage lines both ways in fresh processes with alternating
+policy order. Median incremental times for all 96 retries were
+309 ms whole and 1777 ms local. Median one-time build was 179 ms
+for 7052 nodes and 3608 leaves plus private BREP and curve trees.
+Subtract each build before averaging that run's warm retry cost.
+Median was 1.26 ms whole versus 18.51 ms local. Peak process
+working sets overlapped (medians 69.8 MiB candidate, 70.0 whole,
+69.7 local). They do not resolve the retained heap difference.
+Local stores no second tree. The one-worker crossover estimate
+ranged from 9.4 to 11.0 retries per shared cage. It is sensitive
+to part size, starting depth, worker contention and ray mix.
+
+Prefer local for isolated discrepancies. Reuse a deeper tree for
+known concentrations of failures if the memory budget allows.
+Neither method detects a completely silent missing pair. Keep
+both opt-in pending evidence on other solids with actual triggers.
+
 2026-12-29 WINDOWS CANDIDATE AND INDEPENDENT PARTITION CHECKS
 
 The candidate policy is defined in bench/brep_capture.py. Start at

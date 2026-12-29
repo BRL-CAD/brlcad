@@ -252,6 +252,15 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(shot["ray"], control["ray"])
             self.assert_close_endpoints(shot["endpoints"], control["endpoints"])
 
+    def test_recovery_controls(self):
+        # Ordinary rays, misses and event-class stops must take the same
+        # paths with both retry methods, including the original diagnostics.
+        control, image, _ = self.render_shots(self.component, 16, "candidate")
+        for policy in ("candidate-local", "candidate-whole"):
+            actual, pixels, _ = self.render_shots(self.component, 16, policy)
+            self.assertEqual(image, pixels)
+            self.assert_same_shots(control, actual)
+
     def test_production_replay(self):
         data, path, command = self.capture("base", 4)
         self.assertTrue(any(g["omitted"] for g in data["groups"]))

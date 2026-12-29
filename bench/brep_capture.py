@@ -44,6 +44,7 @@ SELECTIVE_PROOF = dict(SELECTIVE_TOPOLOGY, DIRECTIONAL_PROOF_CACHE="1")
 SELECTIVE_INTERVALS = dict(SELECTIVE_PROOF, DIRECTIONAL_INTERVAL_REUSE="1")
 REFINE_CONTRACT = {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"}
 REFINE_CONTRACT_EARLY = dict(REFINE_CONTRACT, EARLY_CONTRACTION="1")
+CANDIDATE = dict(SELECTIVE_INTERVALS, **REFINE_CONTRACT_EARLY)
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -57,7 +58,9 @@ POLICIES = {
     "selective-topology": SELECTIVE_TOPOLOGY,
     "selective-proof": SELECTIVE_PROOF,
     "selective-intervals": SELECTIVE_INTERVALS,
-    "candidate": dict(SELECTIVE_INTERVALS, **REFINE_CONTRACT_EARLY),
+    "candidate": CANDIDATE,
+    "candidate-whole": dict(CANDIDATE, EVENT_RECOVERY="whole"),
+    "candidate-local": dict(CANDIDATE, EVENT_RECOVERY="local"),
 }
 DECISIONS = ("routed", "risks", "refined", "optional_complete", "boxes",
              "box_overflow", "workspace_exhausted", "roots", "events",
