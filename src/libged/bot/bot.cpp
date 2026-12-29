@@ -1420,8 +1420,10 @@ _bot_cmd_trim(void *bs, int argc, const char **argv)
 	if (!dp || rt_db_get_internal(&cutter, dp, gedp->dbip, NULL) != ID_BOT)
 	    throw std::runtime_error("cannot read cutter BoT");
 	const auto &plate = *static_cast<rt_bot_internal *>(gb->intern->idb_ptr);
-	size_t skipped = ged_bot_trim(output, plate,
-		*static_cast<rt_bot_internal *>(cutter.idb_ptr), inside);
+	const auto &solid = *static_cast<rt_bot_internal *>(cutter.idb_ptr);
+	if (solid.mode != RT_BOT_SOLID)
+	    throw std::runtime_error("second operand must be a solid BoT");
+	size_t skipped = ged_bot_trim(output, plate, solid, inside);
 	if (!output.idb_ptr)
 	    throw std::runtime_error("no plate area remains, no output created");
 	bu_avs_merge(&output.idb_avs, &gb->intern->idb_avs);

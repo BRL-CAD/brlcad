@@ -21,6 +21,7 @@ static_assert(__cplusplus == 201703L, "Kigumi must build as C++17");
 
 #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
 #include <kigumi/Corefine.h>
+#include <kigumi/Point_list.h>
 #include <kigumi/Side_of_triangle_soup.h>
 
 #include <cstddef>
@@ -44,6 +45,11 @@ main()
     std::vector<kigumi::Face> pieces;
     split.get_left_faces(face, std::back_inserter(pieces));
     auto points = split.take_points();
+    kigumi::Point_list<Kernel> vertices;
+    vertices.start_uniqueness_check();
+    auto id = vertices.insert(points.front());
+    std::vector<const Soup::Leaf *> hits;
+    sheet.aabb_tree().get_intersecting_leaves(std::back_inserter(hits), vertices.at(id).bbox());
     kigumi::Side_of_triangle_soup<Kernel, std::size_t> side;
     return side(sheet, points.front()) != CGAL::ON_ORIENTED_BOUNDARY;
 }

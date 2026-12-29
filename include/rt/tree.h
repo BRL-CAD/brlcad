@@ -126,6 +126,8 @@ struct db_tree_state {
 #define TS_SOFAR_INTER  2       /**< @brief  Intersection encountered above */
 #define TS_SOFAR_REGION 4       /**< @brief  Region encountered above */
 
+#define TS_PRESERVE_INNER_UNIONS 8 /**< @brief Keep unions beneath other operators in db_walk_tree */
+
 #define RT_CK_DBTS(_p) BU_CKMAG(_p, RT_DBTS_MAGIC, "db_tree_state")
 
 /**
@@ -506,6 +508,10 @@ RT_EXPORT extern int db_tally_subtree_regions(union tree        *tp,
  *      init_state      Input parameter: initial state of the tree.
  *                      For example:  rt_initial_tree_state,
  *                      and mged_initial_tree_state.
+ *                      Set TS_PRESERVE_INNER_UNIONS in ts_sofar if the
+ *                      evaluator cannot distribute Boolean operations
+ *                      over unions. Top-level unions still split into
+ *                      separate calls to reg_end_func.
  *
  * These parameters are pointers to callback routines.  If NULL, they
  * won't be called.

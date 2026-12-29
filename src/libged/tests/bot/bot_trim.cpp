@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <initializer_list>
 
 #include "bu.h"
 #include "ged.h"
@@ -82,6 +83,22 @@ write_cutter(rt_wdb *wdbp, const char *name, double x, bool reverse, bool open,
     if (mk_bot(wdbp, name, RT_BOT_SOLID, reverse ? RT_BOT_CW : RT_BOT_CCW,
 		0, 8, open ? 11 : 12, vertices, faces, NULL, NULL))
 	bu_exit(EXIT_FAILURE, "Cannot write %s\n", name);
+}
+
+
+// Use the opposite diagonal and winding from the source, with unrelated
+// thicknesses. Only the reference triangles may affect the mask.
+static void
+write_mask(rt_wdb *wdbp, const char *name, double xmin, double zmin, double zmax)
+{
+    fastf_t vertices[] = {xmin,0,zmin, 3,0,zmax, 3,2,zmax, xmin,2,zmin};
+    int faces[] = {0,3,1, 1,3,2};
+    fastf_t thickness[] = {4, 5};
+    auto *bits = bu_bitv_new(2);
+    int ret = mk_bot(wdbp, name, RT_BOT_PLATE, RT_BOT_CW, 0, 4, 2, vertices, faces, thickness, bits);
+    bu_bitv_free(bits);
+    if (ret)
+	bu_exit(EXIT_FAILURE, "Cannot write mask %s\n", name);
 }
 
 
@@ -245,6 +262,21 @@ main(int argc, char **argv)
     combination(wdbp, "tree_cut", "plate", WMOP_SUBTRACT, "solid_tree");
     combination(wdbp, "mixed", "plate", WMOP_UNION, "box");
     combination(wdbp, "wrong", "box", WMOP_SUBTRACT, "plate");
+    write_mask(wdbp, "mask", 1, 0, 0);
+    write_mask(wdbp, "crossing", 0, -1, 2);
+    write_mask(wdbp, "touching", 2, 0, 0);
+    write_mask(wdbp, "second_mask", 1.5, 0, 0);
+    combination(wdbp, "mask_union", "mask", WMOP_UNION, "second_mask");
+    combination(wdbp, "layers", "plate", WMOP_UNION, "contact");
+    combination(wdbp, "invalid_modes", "plate", WMOP_UNION, "nocos");
+    combination(wdbp, "shared", "plate", WMOP_INTERSECT, "mask_union");
+    combination(wdbp, "unshared", "nocos", WMOP_SUBTRACT, "mask");
+    combination(wdbp, "transverse", "plate", WMOP_INTERSECT, "crossing");
+    combination(wdbp, "cross_sub", "plate", WMOP_SUBTRACT, "crossing");
+    combination(wdbp, "edge_contact", "plate", WMOP_INTERSECT, "touching");
+    combination(wdbp, "parallel", "plate", WMOP_INTERSECT, "contact");
+    combination(wdbp, "empty_plate", "plate", WMOP_SUBTRACT, "nocos");
+    combination(wdbp, "restored", "empty_plate", WMOP_UNION, "plate");
     combination(wdbp, "sheets", "plate", WMOP_INTERSECT, "nocos");
     combination(wdbp, "bad_tree", "mixed", WMOP_SUBTRACT, "box");
     combination(wdbp, "removed", "plate", WMOP_SUBTRACT, "all");
@@ -286,7 +318,15 @@ main(int argc, char **argv)
     facetize(gedp, "removed", "no_result", BRLCAD_OK, "--no-empty");
     facetize(gedp, "mixed", "invalid_union", BRLCAD_ERROR);
     facetize(gedp, "wrong", "invalid_difference", BRLCAD_ERROR);
-    facetize(gedp, "sheets", "invalid_intersection", BRLCAD_ERROR);
+    facetize(gedp, "invalid_modes", "bad_modes", BRLCAD_ERROR);
+    facetize(gedp, "layers", "merged_layers", BRLCAD_OK);
+    facetize(gedp, "shared", "shared_result", BRLCAD_OK);
+    facetize(gedp, "unshared", "unshared_result", BRLCAD_OK);
+    facetize(gedp, "sheets", "coincident_result", BRLCAD_OK);
+    facetize(gedp, "restored", "restored_result", BRLCAD_OK);
+    facetize(gedp, "cross_sub", "cross_result", BRLCAD_OK);
+    for (auto input : {"transverse", "edge_contact", "parallel", "empty_plate"})
+	facetize(gedp, input, "no_patch", BRLCAD_OK, "--no-empty");
     facetize(gedp, "bad_tree", "invalid_tree", BRLCAD_ERROR, "--tolerate-failures");
     facetize(gedp, "regions", "region_result", BRLCAD_OK, "--regions");
     ged_close(gedp);
@@ -309,6 +349,22 @@ main(int argc, char **argv)
     check_plate(gedp, "cut_result", RT_BOT_PLATE, 0, 1);
     check_plate(gedp, "patch_result", RT_BOT_PLATE_NOCOS, 0, 2, 0, 1);
     check_plate(gedp, "tree_result", RT_BOT_PLATE, 0, 1);
+    check_plate(gedp, "shared_result", RT_BOT_PLATE, 0, 2, 0, 1);
+    check_plate(gedp, "unshared_result", RT_BOT_PLATE_NOCOS, 0, 1);
+    check_plate(gedp, "coincident_result", RT_BOT_PLATE, 0, 2);
+    check_plate(gedp, "restored_result", RT_BOT_PLATE, 0, 2);
+    check_plate(gedp, "cross_result", RT_BOT_PLATE, 0, 2);
+    rt_db_internal merged = RT_DB_INTERNAL_INIT_ZERO;
+    auto *layers = db_lookup(gedp->dbip, "merged_layers", LOOKUP_QUIET);
+    if (!layers || rt_db_get_internal(&merged, layers, gedp->dbip, NULL) != ID_BOT)
+	bu_exit(EXIT_FAILURE, "Cannot read merged plates\n");
+    auto *bot = static_cast<rt_bot_internal *>(merged.idb_ptr);
+    if (bot->mode != RT_BOT_PLATE || bot->orientation != RT_BOT_CCW ||
+	    bot->num_faces != 4 || bot->num_vertices != 8 ||
+	    bot->num_face_uvs != 4 || bot->num_face_normals != 4 ||
+	    !EQUAL(bot->thickness[2], 0.25) || !BU_BITTEST(bot->face_mode, 3))
+	bu_exit(EXIT_FAILURE, "Plate union lost geometry or face data\n");
+    rt_db_free_internal(&merged);
     auto *group = db_lookup(gedp->dbip, "region_result", LOOKUP_QUIET);
     if (!group || db_search(NULL, DB_SEARCH_QUIET, "-type bot -type plate",
 		1, &group, gedp->dbip, NULL, NULL, NULL) != 2)

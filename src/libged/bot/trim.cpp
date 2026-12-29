@@ -28,12 +28,14 @@
 #include <climits>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
 #include <kigumi/Corefine.h>
+#include <kigumi/Point_list.h>
 #include <kigumi/Side_of_triangle_soup.h>
 
 #include "bg/trimesh.h"
@@ -230,31 +232,118 @@ round_piece(Trim &trim, size_t parent, const Kernel::Vector_3 &normal,
 }
 
 
+using Polygon = std::vector<Point>;
+using Patches = std::vector<Polygon>;
+
+
+// Split a convex patch at one edge of a coplanar triangle. The triangle's
+// own normal makes the inside test independent of its winding.
+Polygon
+split_patch(const Polygon &patch, const Point &a, const Point &b,
+	const Kernel::Vector_3 &normal, Polygon &outside)
+{
+    Polygon inside;
+    auto offset = [&](const Point &p) { return CGAL::cross_product(b-a, p-a) * normal; };
+    auto prev = &patch.back();
+    auto d = offset(*prev);
+    for (const auto &p : patch) {
+	auto next = offset(p);
+	if (CGAL::sign(d) * CGAL::sign(next) < 0) {
+	    auto cut = *prev + (p-*prev) * (d / (d-next));
+	    inside.push_back(cut);
+	    outside.push_back(cut);
+	}
+	if (CGAL::sign(next) != CGAL::NEGATIVE)
+	    inside.push_back(p);
+	if (CGAL::sign(next) != CGAL::POSITIVE)
+	    outside.push_back(p);
+	prev = &p;
+	d = next;
+    }
+    return inside;
+}
+
+
+// Partition the unclaimed area only. Duplicated or overlapping mask
+// triangles must never contribute the same area twice.
+Patches
+surface_patches(const Kernel::Triangle_3 &source, const Soup &mask, bool inside)
+{
+    Polygon original{source[0], source[1], source[2]};
+    Patches remaining{original}, covered;
+    std::vector<const Soup::Leaf *> hits;
+    mask.aabb_tree().get_intersecting_leaves(std::back_inserter(hits), source.bbox());
+    for (const auto *leaf : hits) {
+	auto tri = mask.triangle(leaf->face_index());
+	auto on_plane = [&](const Point &p) { return CGAL::coplanar(source[0], source[1], source[2], p); };
+	if (!on_plane(tri[0]) || !on_plane(tri[1]) || !on_plane(tri[2]))
+	    continue;
+
+	auto n = CGAL::cross_product(tri[1]-tri[0], tri[2]-tri[0]);
+	Patches next;
+	for (auto &patch : remaining) {
+	    const size_t start = next.size();
+	    Polygon overlap = patch;
+	    for (int j = 0; j < 3 && overlap.size() >= 3; ++j) {
+		Polygon outside;
+		overlap = split_patch(overlap, tri[j], tri[(j+1)%3], n, outside);
+		if (outside.size() >= 3)
+		    next.push_back(std::move(outside));
+	    }
+	    if (overlap.size() < 3) {
+		// A bounding-box candidate can miss or only touch. Discard
+		// artificial cuts from extending its edges across the patch.
+		next.resize(start);
+		next.push_back(std::move(patch));
+	    } else if (inside) {
+		covered.push_back(std::move(overlap));
+	    }
+	}
+	remaining.swap(next);
+	if (remaining.empty()) {
+	    // A fully covered source face needs no new edges.
+	    if (inside)
+		remaining.push_back(std::move(original));
+	    return remaining;
+	}
+    }
+    if (inside)
+	return covered;
+    return remaining;
+}
+
+
 Trim
-trim_plate(const rt_bot_internal &plate, const rt_bot_internal &solid, bool inside)
+trim_plate(const rt_bot_internal &plate, const rt_bot_internal &operand, bool inside)
 {
     if (!ged_bot_is_plate(plate))
 	throw std::runtime_error("first operand must be a plate BoT");
     if (!plate.thickness || !plate.face_mode || plate.face_mode->nbits < plate.num_faces)
 	throw std::runtime_error("missing plate thickness or face modes");
-    if (solid.mode != RT_BOT_SOLID)
-	throw std::runtime_error("second operand must be a solid BoT");
+    const bool surface = ged_bot_is_plate(operand);
+    if (!surface && operand.mode != RT_BOT_SOLID)
+	throw std::runtime_error("expected a solid or plate cutter");
 
     auto sheet = to_soup(plate);
     if (!sheet.num_faces())
 	throw std::runtime_error("plate has no nonzero-area faces");
-    auto cutter = to_soup(solid);
-    check_cutter(solid);
-
-    // Calibrate with a point strictly beyond the cutter. Either global
-    // winding works, including a consistently wound unoriented BoT.
-    kigumi::Side_of_triangle_soup<Kernel, size_t> side;
+    auto cutter = to_soup(operand);
     auto box = cutter.bbox();
-    Point outside{Kernel::FT(box.xmax()) + 1, 0, 0};
-    auto exterior = side(cutter, outside);
-
-    kigumi::Corefine refine{sheet, cutter, kigumi::Corefine_mode::LEFT_ONLY};
-    auto points = refine.take_points();
+    kigumi::Side_of_triangle_soup<Kernel, size_t> side;
+    auto exterior = CGAL::ON_ORIENTED_BOUNDARY;
+    std::optional<kigumi::Corefine<Kernel, size_t>> refine;
+    std::vector<Point> points;
+    kigumi::Point_list<Kernel> surface_points;
+    if (surface) {
+	surface_points.start_uniqueness_check();
+    } else {
+	check_cutter(operand);
+	// Calibrate the exterior independently of global cutter winding.
+	Point outside{Kernel::FT(box.xmax()) + 1, 0, 0};
+	exterior = side(cutter, outside);
+	refine.emplace(sheet, cutter, kigumi::Corefine_mode::LEFT_ONLY);
+	points = refine->take_points();
+    }
     std::vector<int> indices(points.size(), -1);
     std::vector<kigumi::Face> pieces;
     Trim result;
@@ -263,27 +352,47 @@ trim_plate(const rt_bot_internal &plate, const rt_bot_internal &solid, bool insi
     bool attributes = plate.bot_flags & (RT_BOT_HAS_SURFACE_NORMALS | RT_BOT_HAS_TEXTURE_UVS);
     for (auto fi : sheet.faces()) {
 	pieces.clear();
-	refine.get_left_faces(fi, std::back_inserter(pieces));
 	auto source = sheet.triangle(fi);
 	auto normal = CGAL::cross_product(source[1]-source[0], source[2]-source[0]);
+	if (surface) {
+	    for (const auto &patch : surface_patches(source, cutter, inside)) {
+		// The patch is convex and follows the source winding.
+		auto id = [&](const Point &p) { return kigumi::Vertex_index{surface_points.insert(p)}; };
+		auto first = id(patch.front());
+		auto last = id(patch[1]);
+		for (size_t j = 2; j < patch.size(); ++j) {
+		    auto next = id(patch[j]);
+		    pieces.push_back({first, last, next});
+		    last = next;
+		}
+	    }
+	    indices.resize(surface_points.size(), -1);
+	} else {
+	    refine->get_left_faces(fi, std::back_inserter(pieces));
+	}
+	auto point = [&](size_t i) -> const Point & {
+	    return surface ? surface_points.at(i) : points.at(i);
+	};
 	for (const auto &f : pieces) {
-	    const auto &p = points.at(f[0].idx());
-	    const auto &q = points.at(f[1].idx());
-	    const auto &r = points.at(f[2].idx());
-	    // A coincident patch belongs to both closed selections.
-	    auto location = exterior;
-	    if (CGAL::do_overlap(box, p.bbox()+q.bbox()+r.bbox()))
-		location = side(cutter, CGAL::centroid(p, q, r));
-	    bool keep = inside ? location != exterior : location == exterior;
-	    if (!keep && location != CGAL::ON_ORIENTED_BOUNDARY)
-		continue;
+	    const auto &p = point(f[0].idx());
+	    const auto &q = point(f[1].idx());
+	    const auto &r = point(f[2].idx());
+	    if (!surface) {
+		// A coincident patch belongs to both closed solid selections.
+		auto location = exterior;
+		if (CGAL::do_overlap(box, p.bbox()+q.bbox()+r.bbox()))
+		    location = side(cutter, CGAL::centroid(p, q, r));
+		bool keep = inside ? location != exterior : location == exterior;
+		if (!keep && location != CGAL::ON_ORIENTED_BOUNDARY)
+		    continue;
+	    }
 	    if (result.parents.size() >= INT_MAX / 3)
 		throw std::runtime_error("trim exceeds BoT index range");
 
 	    size_t first = result.faces.size();
 	    for (size_t j = 0; j < 3; ++j) {
 		size_t id = f[j].idx();
-		const auto &pt = points.at(id);
+		const auto &pt = point(id);
 		int &index = indices.at(id);
 		if (index < 0) {
 		    index = static_cast<int>(result.vertices.size()/3);
@@ -402,9 +511,9 @@ make_output(rt_db_internal &output, const rt_bot_internal &plate, const Trim &tr
 
 size_t
 ged_bot_trim(rt_db_internal &output, const rt_bot_internal &plate,
-	const rt_bot_internal &solid, bool inside)
+	const rt_bot_internal &operand, bool inside)
 {
-    auto trim = trim_plate(plate, solid, inside);
+    auto trim = trim_plate(plate, operand, inside);
     if (!trim.parents.empty())
 	make_output(output, plate, trim);
     return trim.skipped;

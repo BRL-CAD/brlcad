@@ -2092,6 +2092,7 @@ db_walk_tree(struct db_i *dbip,
 	struct combined_tree_state *region_start_statep;
 
 	ts = *init_state;	/* struct copy */
+	ts.ts_sofar &= ~TS_PRESERVE_INNER_UNIONS;
 	ts.ts_dbip = dbip;
 	db_full_path_init(&path);
 
@@ -2158,7 +2159,8 @@ db_walk_tree(struct db_i *dbip,
     /*
      * Third, push all non-union booleans down.
      */
-    db_non_union_push(whole_tree);
+    if (!(init_state->ts_sofar & TS_PRESERVE_INNER_UNIONS))
+	db_non_union_push(whole_tree);
     if (RT_G_DEBUG&RT_DEBUG_TREEWALK) {
 	char *str;
 

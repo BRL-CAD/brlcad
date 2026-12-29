@@ -521,68 +521,88 @@ release_operand(union tree *node)
     }
 }
 
+#ifdef HAVE_KIGUMI
+static void
+clip_by_solid(rt_db_internal &output, const rt_bot_internal &plate,
+	manifold::Manifold &volume, bool inside)
+{
+    auto mesh = volume.GetMeshGL64();
+    rt_bot_internal cutter = {};
+    cutter.magic = RT_BOT_INTERNAL_MAGIC;
+    cutter.mode = RT_BOT_SOLID;
+    cutter.orientation = RT_BOT_CCW;
+    if (mesh.numProp != 3 || mesh.vertProperties.size()/3 > INT_MAX || mesh.triVerts.size() > INT_MAX)
+	throw std::runtime_error("unsupported cutter mesh layout or size");
+    cutter.num_vertices = mesh.vertProperties.size()/3;
+    cutter.num_faces = mesh.triVerts.size()/3;
+    cutter.vertices = mesh.vertProperties.data();
+    std::vector<int> faces;
+    faces.reserve(mesh.triVerts.size());
+    for (auto index : mesh.triVerts) {
+	if (index >= cutter.num_vertices)
+	    throw std::runtime_error("invalid cutter vertex index");
+	faces.push_back(static_cast<int>(index));
+    }
+    cutter.faces = faces.data();
+    ged_bot_trim(output, plate, cutter, inside);
+}
+#endif
+
 static void
 plate_boolean(struct _ged_facetize_state *s, union tree *result,
 	union tree *left, union tree *right, int op)
 {
     auto *sheet = is_plate_node(left) ? left : right;
     auto *other = sheet == left ? right : left;
-#ifndef HAVE_KIGUMI
-    (void)result;
-#endif
-    const char *reason = NULL;
-    if (is_plate_node(other))
-	reason = "two plates do not define a solid cutter";
-    else if (op == OP_UNION)
-	reason = "one BoT cannot mix solid and plate faces";
-    else if (op == OP_SUBTRACT && sheet == right)
-	reason = "a plate cannot remove volume from a solid";
-    else if (other->tr_d.td_i || !other->tr_d.td_d)
-	reason = "a plate cut requires a bounded solid";
-#ifndef HAVE_KIGUMI
-    else
-	reason = "this build lacks Kigumi one-sided corefinement";
-#endif
-    if (reason) {
-	facetize_failure(s, "unsupported plate Boolean '%s' %s '%s': %s. Use bot extrude explicitly for volume operations",
-		left->tr_d.td_name, bool_op_name(op), right->tr_d.td_name, reason);
-	s->error_flag = 1;
-	return;
-    }
-
-#ifdef HAVE_KIGUMI
     auto *ip = sheet->tr_d.td_i;
     auto *plate = static_cast<rt_bot_internal *>(ip->idb_ptr);
+    const bool two_plates = is_plate_node(other);
+    auto *mask = two_plates ? static_cast<rt_bot_internal *>(other->tr_d.td_i->idb_ptr) : NULL;
     auto *volume = static_cast<manifold::Manifold *>(other->tr_d.td_d);
+
     rt_db_internal output = RT_DB_INTERNAL_INIT_ZERO;
     try {
-	if (volume->Status() != manifold::Manifold::Error::NoError)
-	    throw std::runtime_error("invalid solid cutter");
-	if (plate && !volume->IsEmpty()) {
-	    auto mesh = volume->GetMeshGL64();
-	    rt_bot_internal cutter = {};
-	    cutter.magic = RT_BOT_INTERNAL_MAGIC;
-	    cutter.mode = RT_BOT_SOLID;
-	    cutter.orientation = RT_BOT_CCW;
-	    if (mesh.numProp != 3 || mesh.vertProperties.size()/3 > INT_MAX || mesh.triVerts.size() > INT_MAX)
-		throw std::runtime_error("unsupported cutter mesh layout or size");
-	    cutter.num_vertices = mesh.vertProperties.size()/3;
-	    cutter.num_faces = mesh.triVerts.size()/3;
-	    cutter.vertices = mesh.vertProperties.data();
-	    std::vector<int> faces;
-	    faces.reserve(mesh.triVerts.size());
-	    for (auto index : mesh.triVerts) {
-		if (index >= cutter.num_vertices)
-		    throw std::runtime_error("invalid cutter vertex index");
-		faces.push_back(static_cast<int>(index));
+	if (op == OP_UNION) {
+	    if (!two_plates)
+		throw std::runtime_error("one BoT cannot mix solid and plate faces. Use bot extrude for volume operations");
+	    // Preserve both sets of faces, including overlapping layers. A
+	    // shared footprint need not have a unique thickness or placement.
+	    if (!plate || !mask) {
+		auto *kept = plate ? sheet : other;
+		result->tr_d.td_i = kept->tr_d.td_i;
+		kept->tr_d.td_i = NULL;
+		return;
 	    }
-	    cutter.faces = faces.data();
-	    ged_bot_trim(output, *plate, cutter, op == OP_INTERSECT);
-	} else if (plate && op == OP_SUBTRACT) {
-	    // Subtracting the empty solid leaves the plate intact.
-	    result->tr_d.td_i = ip;
-	    sheet->tr_d.td_i = NULL;
-	    return;
+	    if (plate->mode != mask->mode)
+		throw std::runtime_error("one BoT cannot mix plate and plate_nocos faces");
+	    const rt_bot_internal *inputs[] = {plate, mask};
+	    auto *merged = rt_bot_merge(2, inputs);
+	    if (!merged)
+		throw std::runtime_error("cannot merge plate BoTs");
+	    output.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+	    output.idb_type = ID_BOT;
+	    output.idb_meth = &OBJ[ID_BOT];
+	    output.idb_ptr = merged;
+	} else {
+	    if (op == OP_SUBTRACT && sheet == right)
+		throw std::runtime_error("a plate cannot remove volume from a solid. Use bot extrude for volume operations");
+	    if (!two_plates && (!volume || volume->Status() != manifold::Manifold::Error::NoError))
+		throw std::runtime_error("a plate cut requires a bounded solid or a plate");
+	    const bool empty = two_plates ? !mask : volume->IsEmpty();
+	    if (plate && !empty) {
+#ifdef HAVE_KIGUMI
+		if (two_plates)
+		    ged_bot_trim(output, *plate, *mask, op == OP_INTERSECT);
+		else
+		    clip_by_solid(output, *plate, *volume, op == OP_INTERSECT);
+#else
+		throw std::runtime_error("this build lacks Kigumi support for plate cuts");
+#endif
+	    } else if (plate && op == OP_SUBTRACT) {
+		result->tr_d.td_i = ip;
+		sheet->tr_d.td_i = NULL;
+		return;
+	    }
 	}
     } catch (const std::exception &e) {
 	if (output.idb_ptr)
@@ -599,7 +619,6 @@ plate_boolean(struct _ged_facetize_state *s, union tree *result,
     ip->idb_type = ID_BOT;
     result->tr_d.td_i = ip;
     sheet->tr_d.td_i = NULL;
-#endif
 }
 
 static int
@@ -1922,11 +1941,17 @@ _ged_facetize_booleval_tri_to_db(struct _ged_facetize_state *s, struct db_i *dbi
     // there are NO valid walking candidates - is to indicate that there wasn't
     // a logic failure.  That means we need an empty bot to be generated - i.e.
     // we don't want to trigger the db_walk_tree error path.
+    bool preserve_unions = false;
     int ac = 0;
     const char **av = (const char **)bu_calloc(argc, sizeof(const char *), "av");
     for (int i = 0; i < argc; i++) {
 	struct directory *dp = db_lookup(dbip, argv[i], LOOKUP_QUIET);
 	if (dp->d_flags & RT_DIR_COMB || dp->d_flags & RT_DIR_SOLID) {
+	    // P + (A u B) must mask P once. Distributing the intersection
+	    // would merge two copies of P wherever the masks overlap.
+	    // The walker already retains the tree within a region.
+	    if (!preserve_unions && (dp->d_flags & RT_DIR_COMB) && !(dp->d_flags & RT_DIR_REGION))
+		preserve_unions = db_search(NULL, DB_SEARCH_QUIET, "-type plate", 1, &dp, dbip, NULL, NULL, NULL) > 0;
 	    av[ac] = argv[i];
 	    ac++;
 	}
@@ -1944,7 +1969,9 @@ _ged_facetize_booleval_tri_to_db(struct _ged_facetize_state *s, struct db_i *dbi
 	int i = 0;
 	if (!BU_SETJUMP) {
 	    /* try */
-	    i = db_walk_tree(dbip, argc, argv,
+	    if (preserve_unions)
+		init_state.ts_sofar |= TS_PRESERVE_INNER_UNIONS;
+	    i = db_walk_tree(dbip, ac, av,
 		    1,
 		    &init_state,
 		    0,			/* take all regions */

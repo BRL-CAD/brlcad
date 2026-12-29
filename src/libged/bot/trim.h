@@ -34,6 +34,6 @@ ged_bot_is_plate(const rt_bot_internal &bot)
 // Return the number of skipped degenerate faces. An empty selection leaves
 // output unpopulated. The caller owns output, including on exceptions.
 size_t ged_bot_trim(rt_db_internal &output, const rt_bot_internal &plate,
-	const rt_bot_internal &solid, bool inside);
+	const rt_bot_internal &operand, bool inside);
 
 #endif

@@ -33,34 +33,55 @@ There are a number of different verbosity levels available for the facetize comm
 
 == Plate BoTs
 
-A BoT stores one mode for the whole mesh. A solid boundary and an open
-plate extending beyond it cannot in general share that mode. A plate's
-ray-dependent thickness and face placement also need not correspond to
-a fixed volume. For these reasons *facetize* preserves plate BoTs and
-requires an explicit *bot extrude* when a volume is intended.
-
-With Kigumi enabled, the default BoT evaluator cuts the plate's reference
-triangles using the same rules as *bot trim*. An implicit solid or solid
-subtree is evaluated first. Its mesh must be a closed, consistently wound,
-non-self-intersecting solid with a single connected shell.
+*facetize* treats a plate or plate_nocos BoT as a reference surface.
+It uses the triangles to determine coverage and carries thickness and
+append or center placement as face data. A plate's extent along a ray
+can depend on the viewing direction. For thickness-aware Booleans,
+first use *bot extrude* to create an explicit volume for each plate.
 
 [cols="1,2",options="header"]
 |===
 |Expression |Result
+|A u B (two plates) |Merge both face sets when the plate modes match.
+|A + B (two plates) |Keep the area of A covered by B on the same surface.
+|A - B (two plates) |Remove the area of A covered by B on the same surface.
 |plate - solid |Keep the plate outside or on the solid.
 |plate + solid or solid + plate |Keep the plate inside or on the solid.
-|plate u solid or solid u plate |Rejected because one BoT cannot preserve both modes.
+|plate u solid or solid u plate |Rejected because one BoT cannot mix solid and plate faces.
 |solid - plate |Rejected because a reference surface removes no volume.
-|Two plate operands |Rejected because neither supplies a solid cutter.
 |===
 
-Cuts can be nested. Both selections keep coincident patches, and contact
-along an edge or at a point supplies no plate area. The result preserves
-plate or plate_nocos mode, face thickness, placement, normals and UVs.
-An empty selection follows the usual *--no-empty* policy.
-Clipping does not simulate ray-by-ray volume overlap.
+A plate union uses *bot merge* semantics. Coincident faces remain separate
+because they may carry different thicknesses or placement settings.
+Normals and texture coordinates are retained when all inputs supply them.
+One BoT has a single mode, so a union of plate and plate_nocos is rejected.
+When a ray hits a shared edge or a triangulation diagonal exactly, the
+merged BoT can report different hit intervals or select a different face
+than the original union. Keep the original combination if those boundary
+hits matter.
 
-Without Kigumi, a plate can pass through unchanged but cuts are unavailable.
+For intersection and subtraction, the right plate acts as a mask.
+Only positive-area overlap between exactly coplanar triangles counts.
+Winding and triangulation may differ. Repeated coverage by the mask counts
+once, even in _A + (B u C)_ where B and C overlap. A crossing line,
+shared edge, point contact or offset surface leaves
+the left plate unchanged under subtraction and contributes nothing to
+intersection. Even if thickness would make the two plates overlap along
+a ray, the reference surfaces must coincide over an area.
+
+Cuts preserve the left plate's mode, thickness and placement, interpolating
+its normals and texture coordinates at new vertices. Either plate mode may
+serve as the mask. Swapping the operands of an intersection can therefore
+change the result's face data. Cuts can be nested, and empty selections
+follow the usual *--no-empty* policy.
+
+For a solid cutter, *facetize* first evaluates the solid subtree. The
+result must be closed, consistently wound and free of self-intersections,
+with one connected shell. As in *bot trim*, both solid cuts keep patches
+on the cutter boundary.
+
+Plate cuts require Kigumi. A plate can pass through unchanged and same-mode
+plates can be merged without Kigumi.
 The NMG Boolean evaluator rejects plate BoTs. Use *--leaves* to retain
 the original operators without evaluating them, or *--regions* to keep
 separate regions as separate meshes.
@@ -347,6 +368,22 @@ For a volume operation such as a union, first create a separate solid
 with *bot extrude panel.bot panel_volume.bot* and use it in the tree.
 For plate_nocos or append-mode faces, *bot extrude* requires *-F* to
 accept the change in ray behavior.
+====
+
+
+.Select a shared plate patch
+====
+Suppose _panel.bot_ and _mask.bot_ lie in the same plane. These commands
+create a plate containing the part of the panel covered by the mask and
+another containing the rest. Both inherit the panel's face settings.
+
+[source,console]
+----
+mged> comb shared.c u panel.bot + mask.bot
+mged> comb rest.c u panel.bot - mask.bot
+mged> facetize shared.c patch.bot
+mged> facetize rest.c remainder.bot
+----
 ====
 
 
