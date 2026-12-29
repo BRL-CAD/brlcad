@@ -246,7 +246,9 @@ EDGE_FIELDS = (
     "source_first_width_mm", "source_last_width_mm", "tight_first_min", "tight_first_max",
     "tight_last_min", "tight_last_max", "material_status", "material_cells",
     "material_turn", "material_state", "material_proposal", "midpoint_margin_mm",
-    "lift_margin_mm", "interior_margin_mm")
+    "lift_margin_mm", "interior_margin_mm", "brep_valid", "manifold", "oriented", "boundary",
+    "solid", "closure_status", "section_width", "seam_x_min", "seam_x_max", "bevel_t_min",
+    "bevel_t_max", "closure_radius_mm")
 
 
 def sector_reversal(forward, reverse, starts):
@@ -275,6 +277,9 @@ def sector_reversal(forward, reverse, starts):
         return "disagree"
     if int(forward["order_proposal"]) >= 0 or int(forward["material_proposal"]) >= 0:
         if not (overlaps("tight_first", "tight_last") and overlaps("tight_last", "tight_first")):
+            return "disagree"
+    if "distinct" in (forward["closure_status"], reverse["closure_status"]):
+        if forward["closure_status"] != reverse["closure_status"] or not overlaps("bevel_t", "bevel_t"):
             return "disagree"
     return "agree"
 
@@ -307,6 +312,7 @@ def replay(args, region, rows, details=None):
                     observation["refined_pair_status"] = "reversal"
                     observation["material_proposal"] = "-1"
                     observation["material_status"] = "reversal"
+                    observation["closure_status"] = "reversal"
     elif args.experiment:
         trials, metrics = zip(*hybrid_shots(args, region, data, starts))
         actuals = [trial[args.primary] for trial in trials]

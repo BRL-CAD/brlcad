@@ -11,6 +11,59 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-28 TRANSVERSE SELF-INTERSECTION AT EDGE 879
+
+The microphone component passes the OpenNURBS validity, manifold,
+orientation and solid checks and reports no boundary. Nevertheless
+the prepared faces cross inside both trimmed regions. This violates
+the embedded boundary assumption needed for a unique solid exit.
+A regular ray/face root can still be isolated independently. Treat
+the recorded microphone intervals as regression data, not an oracle
+for intended material on these lines.
+
+The optional --edge-study now checks a common plane through the ray.
+Write each surface section as O + t(x) D + x B. Choose the trial
+transverse direction B from the two root normals and a half-width
+a quarter beyond their linearized intersection. Enclose derivatives
+of both UV coordinates and t by interval inversion on one span.
+A nonsingular interval Jacobian precludes a second solution in the
+rectangle. The UV rate bounds keep the implicit solution inside it
+for the full section. Exclude the target trim and competing trim
+hulls. Strictly separated slope bounds and a crossing interval
+inside the width imply one transverse intersection of the graphs.
+
+Simply joining the original lifted ends would leave this crossing
+in place. Compare trimming back to the crossing with cutting back
+farther and joining opposite arms by a segment. Both sections are
+continuous, consistently oriented graphs and meet the same arms.
+Bound their distance to a closest source edge point by the line
+offset plus the longitudinal and transverse reaches. Require the
+entire section inside the declared edge tolerance. This is a local
+counterexample to choosing an exit by tolerance. It does not make
+the tolerance a repair specification, certify a global solid or
+check every other face against a proposed repair. No model or
+production raytracing behavior changed.
+
+At depths 2 and 3 all 98 prior directed intervals and diagnostic
+fields matched. On 16 of the 31 eligible edge 879 lines both
+directions proved distinct exits. The other 15 were inconclusive
+at span or trim bounds. Four further lines still lack the earlier
+root evidence. The unsheared and 80 displaced shots check the
+analytic crossing and bevel exit. Exhausting the section budget
+preserves the material study without inferring a repair.
+
+Forward microphone-40 in mm, rounded outwards
+
+    Transverse crossing x       0.00304237 .. 0.00306031
+    Sharp exit t, face 172     24.18694587 .. 24.18694589
+    Bevel exit t               24.18723540 .. 24.18724403
+    Section radius upper        0.012750
+    Declared edge tolerance     1.2630123 (approximately)
+
+The two exit enclosures are separated by over 0.0002895 mm.
+Fast cleanup instead uses face 160 at about 24.18459519 mm.
+None of these choices establishes the author's intended closure.
+
 2026-12-28 MATERIAL BETWEEN CERTIFIED SUPPORT ROOTS
 
 Use the same --edge-study replays as below. Retain the certified

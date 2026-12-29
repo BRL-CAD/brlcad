@@ -9,6 +9,25 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-28 RETURN TO VALID-SOLID QUALIFICATION
+
+Stop the edge 879 repair investigation here. The local crossing
+and alternative exits are sufficient to separate this geometry
+defect from root isolation. Keep the microphone as a stress test
+for diagnostics, bounded work and fallback stability. Refer the
+intersecting faces to geometry validation and repair. A repaired
+or independently specified reference is needed to score intended
+partitions there. Do not teach the shot path a repair preference.
+
+Next prioritize the remaining failures on independently checked
+closed, oriented, non-self-intersecting solids. Separate missing
+roots, trim decisions and event assembly in that inventory. Keep
+the short tank chords, exact analytic intervals, reversal and
+depth controls. Use the bounded root refinement where it resolves
+ordering without discarding a real thin interval. Track invalid
+and unverified inputs separately and require safe behavior on
+them even when a unique solid partition cannot be guaranteed.
+
 2026-12-28 TEST THE CLOSURE ASSUMPTION
 
 The two-support intersection/union hypothesis is invariant to

@@ -20132,7 +20132,7 @@ study_material(const soltab *stp, const sampled_ray &ray, const rt_brep_shot_tra
 	    return "competing-support";
     }
     const char *status = _rt_brep_material_test(stp, ray.direction, pair.edge->edge_index,
-	sector.crossing, order.boxes, SIZE_MAX, &order.material);
+	sector.crossing, order.boxes, SIZE_MAX, &order.material, &sector);
     if (order.material.turn && order.material.turn != sector.turn) {
 	order.material = {};
 	return "conflict";
@@ -20507,6 +20507,21 @@ encloses_crossings(const edge_root_order &order, double start, double other)
 }
 
 
+// On these planes the transverse coordinate of the crossing is the
+// distance to the original corner. The support gap varies linearly,
+// so half its growth past the corner shifts the bevel midpoint.
+static bool
+check_corner_closure(const edge_root_order &order, bool concave, int sign,
+    double distance, double exit_t, double gap)
+{
+    const auto &c = order.material.closure;
+    const double shift = 0.5 * gap * (c.width - distance) / distance;
+    const double bevel = exit_t + sign * (concave ? shift : -shift);
+    return BU_STR_EQUAL(c.status, "distinct") && c.seam_min <= distance && distance <= c.seam_max &&
+	c.bevel_min <= bevel && bevel <= c.bevel_max;
+}
+
+
 static bool
 check_material_controls(const soltab *stp, const sampled_ray &ray, int edge,
     const edge_root_order &order, int sign, double dx, double slope, double tol)
@@ -20571,7 +20586,15 @@ check_corner_sector(const soltab *stp, const brep_frame_study &frames, const sam
     if (candidate != (BU_STR_EQUAL(pair, "root-bounds") ? -1 : study.owner->face_index) ||
 	    !BU_STR_EQUAL(refined, "ambiguous") || order.proposal != study.owner->face_index ||
 	    order.material.proposal != study.owner->face_index || !encloses_crossings(order, start, other) ||
+	    !check_corner_closure(order, concave, sign, distance, study.owner->dist, fabs(start - other)) ||
 	    !check_material_controls(stp, ray, study.edge->edge_index, order, sign, dx, slope, tol))
+	return false;
+    // Exhausting only the section budget must preserve the earlier
+    // material result and withhold any conclusion about a repair.
+    brep_material_study limited;
+    _rt_brep_material_test(stp, ray.direction, study.edge->edge_index, sign,
+	order.boxes, order.material.cells, &limited, &sector);
+    if (limited.proposal != order.material.proposal || !BU_STR_EQUAL(limited.closure.status, "capacity"))
 	return false;
     auto other_box = *study.last_box;
     auto box = *study.first_box;
@@ -20672,7 +20695,8 @@ check_displaced_corner(struct rt_i *rtip, struct resource *resource,
 		    NEAR_EQUAL(boundary.dist, start + sign * exit_t, tol);
 		if (matches)
 		    ++results.material_matches;
-		valid = valid && matches;
+		valid = valid && matches && check_corner_closure(order, concave, sign,
+		    distance, start + sign * exit_t, high - low);
 		if (between) {
 		    // Compare against the intersection/union of half spaces.
 		    // Both a wrong and a right proposal must survive reversal.
@@ -20694,9 +20718,9 @@ check_displaced_corner(struct rt_i *rtip, struct resource *resource,
 		}
 		if (!valid) {
 		    std::printf("FAIL: displaced concave=%d dx=%g fraction=%g state=%d sign=%d "
-			"ownership=%s sector=%s/%d order=%s face=%d hits=%d material=%s/%d\n",
+			"ownership=%s sector=%s/%d order=%s face=%d hits=%d material=%s/%d closure=%s\n",
 			concave, dx, fraction, state, sign, ownership, status, sector.state,
-			refined, order.proposal, hits, order.material_status, material.proposal);
+			refined, order.proposal, hits, order.material_status, material.proposal, material.closure.status);
 		    ++failures;
 		}
 	    }
@@ -25233,6 +25257,11 @@ struct edge_replay_cache {
     std::map<int, entry> edges;
     size_t prep_projection = 0;
     size_t prep_gap = 0;
+    bool valid = false;
+    bool manifold = false;
+    bool oriented = false;
+    bool boundary = false;
+    bool solid = false;
 };
 
 
@@ -25251,6 +25280,9 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
     const char *status = study_edge_ownership(*bs, trace, model.rtip->rti_tol.dist, study);
     const auto *edge = study.edge;
     if (cache.edges.empty()) {
+	cache.valid = bs->brep->IsValid();
+	cache.manifold = bs->brep->IsManifold(&cache.oriented, &cache.boundary);
+	cache.solid = bs->brep->IsSolid();
 	// For an unvisited target these are also the exact prior costs
 	// if it moves to the end of the existing traversal.
 	for (const auto &record : bs->edge_records) {
@@ -25287,6 +25319,7 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	    study.last->dist - sector.ray_min), true);
     }
     const auto &projection = entry.projection;
+    const auto &closure = order.material.closure;
     std::cout << status << ' ' << (edge ? edge->edge_index : -1)
 	<< ' ' << (study.owner ? study.owner->face_index : -1)
 	<< ' ' << trace.prepared_production_fallback
@@ -25335,7 +25368,11 @@ replay_edge_study(struct soltab *solid, prepared_model &model,
 	<< ' ' << order.material_status << ' ' << order.material.cells
 	<< ' ' << order.material.turn << ' ' << order.material.state << ' ' << order.material.proposal
 	<< ' ' << order.material.midpoint_margin << ' ' << order.material.lift_margin
-	<< ' ' << order.material.interior_margin;
+	<< ' ' << order.material.interior_margin
+	<< ' ' << cache.valid << ' ' << cache.manifold << ' ' << cache.oriented
+	<< ' ' << cache.boundary << ' ' << cache.solid << ' ' << closure.status
+	<< ' ' << closure.width << ' ' << closure.seam_min << ' ' << closure.seam_max
+	<< ' ' << closure.bevel_min << ' ' << closure.bevel_max << ' ' << closure.radius;
     report_shot_intervals(intervals);
     return std::cout.good();
 }

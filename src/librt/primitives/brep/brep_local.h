@@ -135,7 +135,19 @@ extern "C" RT_EXPORT bool _rt_brep_edge_root_bounds_test(const struct soltab *st
     struct rt_brep_trace_surface_box *box, struct rt_brep_trace_local_root *root);
 
 
+struct brep_closure_study {
+    const char *status = "unavailable";
+    double width = 0.0;
+    double seam_min = 0.0;
+    double seam_max = 0.0;
+    double bevel_min = 0.0;
+    double bevel_max = 0.0;
+    double radius = 0.0;
+};
+
+
 struct brep_material_study {
+    brep_closure_study closure;
     size_t cells = 0;
     int turn = 0;
     int state = 0;
@@ -148,7 +160,8 @@ struct brep_material_study {
 
 extern "C" RT_EXPORT const char *_rt_brep_material_test(const struct soltab *stp,
     const fastf_t direction[3], int edge_index, int crossing,
-    const struct rt_brep_trace_surface_box *boxes, size_t limit, brep_material_study *result);
+    const struct rt_brep_trace_surface_box *boxes, size_t limit, brep_material_study *result,
+    const brep_sector_study *sector = nullptr);
 
 
 struct brep_edge_record {
