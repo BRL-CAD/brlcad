@@ -21,7 +21,7 @@ import sys
 import brep_capture
 
 
-def lines(row, offset):
+def ray_axes(row, offset):
     """Return each oriented ray and its start on the survey's distance axis."""
     point = list(map(float, row["origin_mm"].split()))
     direction = list(map(float, row["direction"].split()))
@@ -48,8 +48,13 @@ def lines(row, offset):
     else:
         starts = [([x + t * u for x, u in zip(point, unit)], t)
                   for t in (-offset, offset)]
-    for sign, (origin, start) in zip((1, -1), starts):
-        yield " ".join(map(str, origin + [sign * x for x in unit])), start
+    return [(origin, [sign * x for x in unit], start)
+            for sign, (origin, start) in zip((1, -1), starts)]
+
+
+def lines(row, offset):
+    for origin, vector, start in ray_axes(row, offset):
+        yield " ".join(map(str, origin + vector)), start
 
 
 def compare(expected, actual, tolerance):

@@ -21,15 +21,20 @@ import zipfile
 
 from OCP.BOPAlgo import BOPAlgo_ArgumentAnalyzer
 from OCP.BRep import BRep_Builder
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepClass import BRepClass_FaceClassifier
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.BRepTools import BRepTools
 from OCP.Bnd import Bnd_Box
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
-from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_IN, TopAbs_OUT, TopAbs_SOLID
-from OCP.TopoDS import TopoDS_Iterator, TopoDS_Shape
-from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
+from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_IN, TopAbs_OUT, TopAbs_SOLID
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS, TopoDS_Iterator, TopoDS_Shape
+from OCP.gp import gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Vec
+
+import brep_replay
 
 
 # Keep the kernel's geometric precision separate from the endpoint
@@ -64,7 +69,49 @@ def read_solid(archive, component):
     return shape
 
 
-def partition(solid, point, direction):
+def surface_cuts(solid, witness, point, direction):
+    """Check two source UV witnesses for a close pair the line query may skip."""
+    index, *uv = witness.split()
+    face_index = int(index)
+    if face_index < 0 or len(uv) != 4:
+        raise ValueError("expected a face index and two UV pairs")
+    faces = TopExp_Explorer(solid, TopAbs_FACE)
+    while face_index and faces.More():
+        faces.Next()
+        face_index -= 1
+    if not faces.More():
+        raise ValueError("missing witness face")
+    # The downcast lost its suffix in OCP 8.
+    cast_face = TopoDS.Face_s if hasattr(TopoDS, "Face_s") else TopoDS.Face
+    face = cast_face(faces.Current())
+    surface = BRepAdaptor_Surface(face)
+    ray = gp_Vec(*direction)
+    cuts = []
+    for u, v in zip(uv[::2], uv[1::2]):
+        u, v = float(u), float(v)
+        if not math.isfinite(u) or not math.isfinite(v):
+            raise ValueError("invalid witness parameters")
+        if BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), PRECISION).State() != TopAbs_IN:
+            raise ValueError("witness outside face interior")
+        hit, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+        surface.D1(u, v, hit, du, dv)
+        offset = gp_Vec(gp_Pnt(*point), hit)
+        t = offset.Dot(ray)
+        residual = offset.Subtracted(ray.Multiplied(t))
+        normal = du.Crossed(dv)
+        # Near tangency even a small perpendicular residual can move the
+        # crossing appreciably along the ray. Bound the linear correction.
+        slope = abs(normal.Dot(ray))
+        if not (math.isfinite(t) and residual.Magnitude() <= PRECISION and
+                slope > 0 and abs(residual.Dot(normal)) <= PRECISION * slope):
+            raise ValueError("source witness does not resolve a transverse ray crossing")
+        cuts.append(t)
+    if abs(cuts[0] - cuts[1]) <= PRECISION:
+        raise ValueError("indistinguishable source witnesses")
+    return cuts
+
+
+def partition(solid, point, direction, witness=None):
     bounds = Bnd_Box()
     BRepBndLib.AddOptimal_s(solid, bounds)
     # At both ends the line must be clear of the complete solid.
@@ -76,7 +123,10 @@ def partition(solid, point, direction):
     if not hits.IsDone():
         raise ValueError("incomplete source intersections")
     cuts = [-extent]
-    for t in sorted(hits.WParameter(i + 1) for i in range(hits.NbPnt())):
+    candidates = [hits.WParameter(i + 1) for i in range(hits.NbPnt())]
+    if witness:
+        candidates.extend(surface_cuts(solid, witness, point, direction))
+    for t in sorted(candidates):
         if not math.isfinite(t):
             raise ValueError("nonfinite intersection")
         if t - cuts[-1] > PRECISION:
@@ -106,15 +156,13 @@ def partition(solid, point, direction):
 
 
 def source_partitions(solid, row):
-    point = list(map(float, row["origin_mm"].split()))
-    vector = list(map(float, row["direction"].split()))
-    length = math.hypot(*vector)
-    if (len(point) != 3 or len(vector) != 3 or not length or
-            not all(map(math.isfinite, point + vector + [length]))):
-        raise ValueError("invalid ray or reference")
-    unit = [d / length for d in vector]
-    forward = partition(solid, point, unit)
-    reverse = [-v for v in reversed(partition(solid, point, [-d for d in unit]))]
+    # Use the same opposing origins as production replay. Reversing at
+    # a common origin can conceal origin-sensitive intersection failures.
+    (point, direction, _), (end, opposite, length) = brep_replay.ray_axes(row, 0.0)
+    witness = row.get("surface_uv")
+    forward = partition(solid, point, direction, witness)
+    backward = partition(solid, end, opposite, witness)
+    reverse = [length - t for t in reversed(backward)]
     return forward, reverse
 
 

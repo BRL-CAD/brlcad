@@ -11,6 +11,114 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OBLIQUE SURVEY AND LOST GEAR CHORD
+
+Candidate-local at depth 2 on eleven additional M1917 parts. Use
+T = 0.0005 mm and compare all ordered endpoints within 0.000005 mm.
+Check both saved origins against the original FreeCAD single solids.
+Retain the validity, self-intersection and exterior tests below. The
+survey measures disagreement with source material. It does not by
+itself distinguish conversion errors from intersection errors.
+
+    sample                directed   lost material   added material
+    oblique grids             9504               0                2
+    near tangencies           2808              94               32
+
+Use three 12 by 12 grids per part at azimuth/elevation 17/31,
+129/-19 and 262/57 degrees with rays along the indicated direction.
+Center on the source bounding box and span its projection onto each
+view axis. Shoot from both sides. Separately sample 32 interior UV
+points per part on curved faces, a random tangent direction and
+normal offsets of +/- T and +/- T/50. Keep the two samples separate.
+Exclude four ambiguous cotter lines (eight directions). Both grid
+differences were one CANFiller line with a spurious 0.001796 mm
+interval. The deliberately grazing sample is not a frequency estimate.
+
+    part                         local discrepancies (both directions)
+    NO1ADef_Spring, MB111D_KillSpring, MI107D_BreakerCarrier,
+      FR_DefGravityTube170C                                          0
+    CANFiller                                                       20
+    IZ144Def_UnitCam                                                24
+    HH117D_FaceCog                                                   8
+    FC174_Def_FanAdjustCotter                                       34
+    ETMattockHead                                                   24
+    ICC_DefDriverCap                                                10
+    OJ2_LeftGear                                                     8
+
+The source line intersector also misses close pairs in both
+directions. Start two local Newton solves on the sampled source
+surface using the normal curvature and signed offset to estimate
+travel along the line. Keep converged interior witnesses only.
+Reclassify the open intervals between all source cuts. This
+changed 71 line references. Check the material at the tangent
+offset and at quarter, half and three-quarter positions inside
+each disputed interval. Do not take agreement on reversal alone
+as a guarantee. The optional surface_uv field in the new fixture
+gives a zero-based source face traversal index followed by two
+UV pairs. brep_fcstd_check.py verifies trim membership, ray
+residual and linearized axial correction before adding these
+candidate cuts. Neither reference generation nor the source
+checker uses the BRL-CAD result as a root seed.
+
+Of 128 remaining directed disagreements, 102 had no general
+prepared attempt, including 88 that lost material. Eight shots
+lost an entire separate chord, all on the gear. The four chord
+lengths were 0.005943, 0.012769, 0.079001 and 0.089734 mm.
+Three lines had no prepared attempt. The fourth stopped at
+uniqueness with four stored events and four retained endpoints.
+None met the event discrepancy trigger. Of the 130 disagreements
+before recovery, only two triggered. Both were on the driver cap.
+Local fixed both. Whole fixed neither. Starting at depth 5 still
+failed on 124 of the same 130 shots. This last comparison includes
+only prior disagreements, so it cannot count new regressions.
+
+Additional probes, separate from those totals
+
+* Vary the driver cap face 26 offset and angle on 12 nearby lines.
+  Each method triggered on 12 of 24 shots. Local restored all 12.
+  Whole accepted zero. A separate adaptive depth-5 tree and the
+  local UV grid are not interchangeable. Even if the shared tree
+  is cheaper after repeated requests, replacing local with whole
+  would lose valid material on this part.
+* Sweep inward offsets from 0.0001 through 0.04 mm on three gear
+  tangents. Candidate lost 10, 12, 2 and 2 of the 60 directed
+  partitions at depths 2, 3, 4 and 5. Five face 40 lines first
+  succeed at depth 4. At 0.001 mm inward (twice T) the lost chord
+  is 0.125956 mm. The extra failure at depth 3 is face 48 below.
+* Four-worker 64 by 64 renders at the three angles on the driver
+  cap, gear, filler, mattock and cam made 20394 primitive calls
+  without a recovery request. These measure incidence only.
+
+Why increasing gear depth can suppress a correction
+
+On OJ2_LeftGear.s f48-14-offset-0.0001 the expected middle interval
+is [86.9364240433, 87.1862467739] mm. Fast alone retained the same
+other two intervals at depths 2 and 5. At each depth the fast solve
+found the face 48 entry (normal dot about -0.00160) without its exit.
+Cleanup dropped the unmatched entry. A near-trim observation on
+face 46 made the hazard count one, so brep_route_clean_incomplete
+did not request a solve for this partial partition.
+
+At depth 2 the directional test reached its subdivision depth
+limit with one ambiguous span after 141 boxes. Stopping at 140
+locates the pending terminal box on face 48, span 95. The grazing
+flag requested a prepared solve which restored all six endpoints.
+At depths 3 through 5 the narrower cells let the test clear after
+234 boxes without ambiguity or overflow. The grazing flag alone
+disappeared (risk mask 1633 to 609). No prepared attempt remained.
+Clearing the transversality check does not establish that the fast
+solver found every crossing. At depth 5 forcing ambiguity with
+a one-box budget or using prepared-first refine-contract-early
+restored all six endpoints. The budget override is diagnostic.
+The reason the fast iteration misses the exit is still open.
+
+Replay bench/brep_m1917_oblique.csv with bench/brep_replay.py and
+--policy candidate-local --depth 2 --model-tolerance 0.0005.
+These are known failures and controls. Expect 4 matches out of
+22 shots, 2 with candidate-whole and 8 with candidate at depth 5.
+Use bench/brep_fcstd_check.py against M1917.FCStd to verify the
+eleven independent references. No production policy change.
+
 2026-12-29 WINDOWS BOUNDED EVENT RECOVERY
 
 Start with candidate at SurfaceTree depth 2. The bench policies
