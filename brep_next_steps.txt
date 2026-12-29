@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE PAIRED DISCARD AUDIT
+
+* Freeze the gear sweeps as regression cases. Keep near-hit-unique
+  opt-in at depth 2. The paired diagnostic supports 18 of 22 missing
+  shots. Preserve the four refusals and the cotter controls. Do not
+  extend the box budget or add geometry-specific recovery rules.
+* Prioritize material errors across parts. Compare original and
+  converted trims, surface intersections and cleanup on the largest
+  mattock loss and bridged void, then test for the same causes on
+  the cotter and filler. Distinguish source conversion from tracing
+  before adding solver work. Keep ordinary views and stress probes
+  separate and continue to test thin chords below T.
+* Require any proposed recovery to improve independent material
+  comparisons without regressing correct partitions or prior rescues.
+  Measure cost on ordinary renders. Record unsupported cases explicitly
+  and keep the candidate opt-in until qualification gates pass.
+
 2026-12-29 AFTER EARLY UNIQUENESS RECOVERY
 
 * Keep near-hit-unique opt-in at depth 2. Use it as the comparison

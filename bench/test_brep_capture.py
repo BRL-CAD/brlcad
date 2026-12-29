@@ -257,19 +257,24 @@ class CaptureTest(unittest.TestCase):
         # paths with each retry method, including the original diagnostics.
         control, image, _ = self.render_shots(self.component, 16, "candidate")
         for policy in ("candidate-local", "candidate-whole", "grazing-local",
-                       "grazing-singleton", "near-hit-local", "near-hit-unique", "near-hit-audit"):
+                       "grazing-singleton", "near-hit-local", "near-hit-unique",
+                       "near-hit-audit", "paired-discard-audit"):
             actual, pixels, _ = self.render_shots(self.component, 16, policy)
             self.assertEqual(image, pixels)
             self.assert_same_shots(control, actual)
 
     def test_near_hit_audit(self):
-        archive, path, _ = self.capture("near-hit-audit", 4)
-        self.assertEqual(archive["policy"], "near-hit-audit")
-        report = path.with_name("near-hit-audit.log").read_text(encoding="utf-8")
-        for line in report.splitlines():
-            self.assertTrue(line.startswith("BREP near audit "))
-            self.assertIn(" lost=", line)
-            self.assertIn(" fallback=", line)
+        for policy in ("near-hit-audit", "paired-discard-audit"):
+            archive, path, _ = self.capture(policy, 4)
+            self.assertEqual(archive["policy"], policy)
+            report = path.with_name(f"{policy}.log").read_text(encoding="utf-8")
+            for line in report.splitlines():
+                self.assertTrue(line.startswith("BREP near audit "))
+                self.assertIn(" lost=", line)
+                self.assertIn(" fallback=", line)
+                if policy == "paired-discard-audit":
+                    self.assertEqual(line.count(" discard="), 2)
+                    self.assertIn(" prior=", line)
 
     def test_production_replay(self):
         data, path, command = self.capture("base", 4)

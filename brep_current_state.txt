@@ -11,6 +11,68 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS PAIRED DISCARD AUDIT
+
+Use paired-discard-audit in brep_capture.py at depth 2. This adds
+LIBRT_BREP_NEAR_HIT_AUDIT=pair to near-hit-unique. Only the private
+audit considers two unmatched removals. No new publication path.
+The previous single-removal audit still uses the value 1.
+
+On the gear, all 12 remaining missing-chord shots and ten independent
+offset omissions lose a real face 40 crossing (16 near, six clean)
+followed in removal order by a trimmed face 1 near miss of the same
+sense. These are two entries forward or two exits in reverse. They
+are 0.00801 to 0.11222 mm apart, well beyond T = 0.0005 mm. Neither
+coalescing them nor pairing them reconstructs the missing chord.
+The other end is a second interior face 40 root. The retained chord
+from face 36 or 38 to face 3 agrees with the original solid.
+
+Require one distinct interior and one exterior match by face, sense,
+trim classification and both distance bounds within T. Require
+gap-free trim parity over both matched root cells. Reuse the existing
+coverage, one-extra-chord, prior endpoint, material, void and reverse
+replay checks. No face or angle is part of the rule.
+
+    Directed shots       missing   depth 5 replay   pass all guards
+    Rotation                  12               12                10
+    Independent offsets       10               10                 8
+
+The missing chords measure 0.06731 to 0.26062 mm. Checked both
+source directions, both discarded UVs and the centers and corners
+of all 110 prepared root cells against the original faces. Worst
+local replay endpoint difference was 1.78e-8 mm (limit 5e-6 mm).
+The guarded candidates include 16 event-class stops and two with
+one unresolved uniqueness box. At 90 degrees (-1e-5), two uniqueness
+boxes and one corrector box remain. At 96 degrees (2.5e-5 offset),
+two uniqueness boxes remain. All are on face 40 span 78. Keep these
+four shots unresolved even though the numerical replay agrees.
+
+Replaying the full 350 and 140 shots also found the already recovered
+93 degree line (-1e-5). The candidate reproduced its exact endpoints.
+In the 12312-shot oblique survey, only four cotter shots triggered.
+One line matched both removals, the other had an unsupported trim
+chart. Neither passed coverage. Local replay alone retained incorrect
+endpoints on both. The oblique fixture includes positive and negative
+gear examples and the cotter line with matching removals.
+
+Across the 11 oblique parts the 120 directed discrepancies comprise
+86 with lost material and 34 with added material exceeding T. No
+entire source chord is absent there. The 76 shifted endpoint cases
+include a 125.307831 mm loss on ETMattockHead f10-13--1e-05. The
+four cases with fewer intervals bridge voids up to 6.195392 mm.
+The other 40 have extra intervals. Rechecked the 60 source lines
+in both directions and sampled the source solid at the quarter,
+half and three-quarter positions of all 65 disputed spans above T.
+Both grid errors add material on the same filler line. The other
+118 are deliberate near tangencies. These comparisons do not yet
+separate conversion differences from tracing errors.
+
+Compared with near-hit-unique, all 19848 directed results and
+routing fields matched, excluding timing and policy labels. This
+includes the earlier 7046 shots on nine parts. All 15 four-worker
+64 by 64 images were byte identical. No paired audit triggered in
+20394 render calls. This measures incidence, not worst-case cost.
+
 2026-12-29 WINDOWS EARLY UNIQUENESS RECOVERY
 
 Use near-hit-unique in brep_capture.py. It selects the same settings

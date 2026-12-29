@@ -46,6 +46,7 @@ REFINE_CONTRACT = {"REFINEMENT_MIDPOINT": "1", "EVENT_CONTRACTION": "1"}
 REFINE_CONTRACT_EARLY = dict(REFINE_CONTRACT, EARLY_CONTRACTION="1")
 CANDIDATE = dict(SELECTIVE_INTERVALS, **REFINE_CONTRACT_EARLY)
 GRAZING_SINGLETON = dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="singleton")
+NEAR_HIT_UNIQUE = dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="unique")
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -64,7 +65,8 @@ POLICIES = {
     "candidate-local": dict(CANDIDATE, EVENT_RECOVERY="local"),
     "grazing-local": dict(CANDIDATE, EVENT_RECOVERY="local", UNMATCHED_GRAZING="local"),
     "grazing-singleton": GRAZING_SINGLETON,
-    "near-hit-unique": dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="unique"),
+    "near-hit-unique": NEAR_HIT_UNIQUE,
+    "paired-discard-audit": dict(NEAR_HIT_UNIQUE, NEAR_HIT_AUDIT="pair"),
     "near-hit-local": dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="local"),
     "near-hit-audit": dict(GRAZING_SINGLETON, NEAR_HIT_AUDIT="1"),
 }
@@ -211,8 +213,8 @@ def render(args):
         raise ValueError("unexpected production tree depth")
     # The executable alone does not identify the solver in a shared build.
     build_lines = log.splitlines()
-    if args.policy == "near-hit-audit":
-        with (args.output / "near-hit-audit.log").open("w", encoding="utf-8") as stream:
+    if "NEAR_HIT_AUDIT" in POLICIES[args.policy]:
+        with (args.output / f"{args.policy}.log").open("w", encoding="utf-8") as stream:
             for line in build_lines:
                 if line.startswith("BREP near audit "):
                     print(line, file=stream)
