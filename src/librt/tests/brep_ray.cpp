@@ -20266,6 +20266,57 @@ prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
 }
 
 
+static bool
+check_trim_hull_exclusion()
+{
+    std::unique_ptr<ON_Brep> box(brep_test_unit_box());
+    if (!box || !box->m_F.Count())
+	return false;
+    const auto &face = box->m_F[0];
+    const auto *loop = face.OuterLoop();
+    if (!loop || loop->TrimCount() < 1)
+	return false;
+    const double uncertainty = 0.01;
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	auto *trim = loop->Trim(i);
+	trim->m_tolerance[0] = uncertainty;
+	trim->m_tolerance[1] = uncertainty;
+    }
+
+    const ON_Interval domain[] = {face.Domain(0), face.Domain(1)};
+    const size_t budget = 2 * loop->TrimCount(); // Two controls per straight side.
+    for (int d = 0; d < 2; ++d) {
+	ON_Interval cell[] = {domain[0], domain[1]};
+	const double edge = domain[d].Min();
+	cell[d].Set(edge - 3 * uncertainty, edge - 2 * uncertainty);
+	ON_BoundingBox hull;
+	size_t remaining = budget;
+	if (!brep_trim_hull_excludes(face, cell, remaining, hull) || remaining ||
+		!(hull.m_min[d] < edge - uncertainty))
+	    return false;
+	if (brep_trim_hull_excludes(face, cell, remaining, hull))
+	    return false;
+	// A cell outside the nominal loop can still touch the
+	// uncertainty region. Neither contact nor overlap is safe.
+	for (double end : {hull.m_min[d], edge - 0.5 * uncertainty}) {
+	    cell[d].Set(edge - 2 * uncertainty, end);
+	    remaining = budget;
+	    if (brep_trim_hull_excludes(face, cell, remaining, hull))
+		return false;
+	}
+    }
+    ON_Interval outside[] = {domain[0], domain[1]};
+    outside[0].Set(domain[0].Max() + uncertainty * 2, domain[0].Max() + uncertainty * 3);
+    size_t remaining = budget;
+    ON_BoundingBox hull;
+    if (!brep_trim_hull_excludes(face, outside, remaining, hull))
+	return false;
+    remaining = budget;
+    loop->Trim(0)->m_tolerance[1] = ON_UNSET_VALUE;
+    return !brep_trim_hull_excludes(face, outside, remaining, hull);
+}
+
+
 // Exercise the cell proof independently of cleanup and routing.
 static bool
 check_revolution_trim_cells(rt_i *rtip, bool transpose, bool closed)
@@ -26877,7 +26928,10 @@ main(int argc, char **argv)
     }
 
     if (status2_routing_only) {
-	const int status2_failures =
+	const bool hull = check_trim_hull_exclusion();
+	if (!hull)
+	    std::printf("FAIL: trim control hull exclusion\n");
+	const int status2_failures = !hull +
 	    !check_revolution_trim_cells(rtip, false, false) +
 	    !check_revolution_trim_cells(rtip, true, false) +
 	    !check_revolution_trim_cells(rtip, false, true) +

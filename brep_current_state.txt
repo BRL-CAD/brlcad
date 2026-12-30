@@ -11,6 +11,65 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS MATTOCK FACE 32 TRIM JOIN STUDY
+
+exterior-join-audit adds LIBRT_BREP_EXTERIOR_AUDIT=join to
+exterior-periodic. It runs a private uniqueness trial. The
+production one-root budget, join limit and publication are unchanged.
+
+On ETMattockHead.s f11-9-1e-05 and its 0.00005 and 0.0005 mm plane
+offsets, the entry on face 12 at 659.350763 mm is lost. Cleanup
+starts on an exterior near miss on face 4 at 702.474828 mm and
+keeps the exit on face 3 at 709.212160 mm. Face 32 contributes
+only a prepared support root at 703.199282 mm. An unresolved
+exterior root there prevents certifying the complete line.
+
+Two adjacent depth-24 boxes on each of faces 12 and 32 reduce to
+one unique root per pair on spans 15 and 35 respectively. Both
+trim classifiers say outside on face 32. With the original join
+check the private trial still stops there in both directions.
+The largest gap, 1.421129e-14 against a 7.105427e-15 limit, occurs
+at the start of span 24 within trim 158. Extracting consecutive
+Bezier spans rounds their common endpoint differently near
+U=67.55. The check scales with the root near U=0. The largest
+gap between distinct native trims is only 1.443290e-15 in UV.
+The six joins share vertices and lie within vertex tolerances.
+
+Rechecked the FCStd solid, both reference directions and the
+original face 32 pcurves. Source and native controls bound V
+below by 0.02777777777777779. The largest source pcurve join
+displacement is below 7.63e-9 in UV. At all six disputed roots
+the original surface agrees in position within 1.6e-14 mm and
+the source face classifier returns outside.
+
+Require successful parity including the connector checks, an
+outside trim-tree classification and one outer loop on an open
+chart. Bound the original nonrational spline controls and line
+endpoints, charging the existing parity budget. Expand outwards
+by the largest recorded trim tolerance per axis (5e-6 here) plus
+the 1e-6 connector allowance. Even the lowest padded V exceeds
+0.02777177. Every disputed cell ends below V=0.02299722, leaving
+at least 0.00477456 clearance. Every closure confined to this
+box has zero winding throughout the cell. Contact, overlap,
+missing tolerances or unsupported curves give no such proof.
+The audit logs outside with face, gap, limit, cell and padded
+box, each box in U min/max then V min/max order.
+
+Windows depth 2, tolerance 0.0005 mm. In 1120 mattock survey and
+180 offset shots only the six lost entries used the new proof.
+The full database reproduced all six private corrections and
+preserved 20 nearby controls. Each proposal restored 43.124065 mm
+with maximum endpoint error below 2.3e-13 mm against both source
+directions. The four shots bridging voids still failed. Added
+both offsets to bench/brep_m1917_oblique.csv.
+
+A four-worker 16 by 16 view of width 0.00001 mm along the central
+line reproduced the loss on all 256 rays. All 256 proposals
+matched independent source partitions from both directions
+within 9.1e-14 mm. Audit on and off gave identical published
+decisions and endpoints in all replays and identical pixels in
+the view. The production baseline remains 84 discrepancies.
+
 2026-12-29 WINDOWS OPT-IN PERIODIC INTERIOR SUPPORT
 
 Select exterior-periodic in brep_capture.py or brep_replay.py.

@@ -261,7 +261,7 @@ class CaptureTest(unittest.TestCase):
                        "grazing-singleton", "near-hit-local", "near-hit-unique",
                        "exterior-guarded", "exterior-transfer", "exterior-unique",
                        "exterior-periodic", "exterior-unique-audit", "exterior-periodic-audit",
-                       "near-hit-audit", "paired-discard-audit"):
+                       "exterior-join-audit", "near-hit-audit", "paired-discard-audit"):
             actual, pixels, _ = self.render_shots(self.component, 16, policy)
             self.assertEqual(image, pixels)
             self.assert_same_shots(control, actual)

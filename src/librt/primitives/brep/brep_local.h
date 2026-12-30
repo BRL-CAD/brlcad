@@ -402,6 +402,11 @@ extern "C" RT_EXPORT const char *_rt_brep_trim_point_test(
     const ON_BrepFace *face, const double uv[2], double *gap);
 
 
+extern "C" RT_EXPORT bool brep_trim_hull_excludes(
+    const ON_BrepFace &face, const ON_Interval cell[2], size_t &remaining,
+    ON_BoundingBox &hull);
+
+
 extern "C" RT_EXPORT bool brep_arc_enclosure(
     const ON_Interval &domain, const ON_Interval &angle, size_t count,
     size_t index, const ON_Interval &local, ON_Interval &result);

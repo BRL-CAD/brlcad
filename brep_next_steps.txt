@@ -9,6 +9,22 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE MATTOCK FACE 32 TRIM JOIN STUDY
+
+* Test opt-in recovery of two adjacent pairs on an existing
+  exterior uniqueness attempt. Require one pair to prove an
+  exterior miss by strict separation of its entire root cell
+  from the padded original trim box. Tie this proof to the
+  paired root regardless of traversal order. Preserve all
+  single-root paths, connector checks, global join thresholds,
+  reverse checks and fallback behavior. No new solve requests.
+* Compare against exterior-periodic on the full partition and
+  render benchmarks. Require the six f11-9 corrections, all 20
+  nearby controls and the 256-ray close-up. Check for additional
+  publications and preserve the prior periodic and thin chords.
+* The four mattock shots bridging voids have no successful
+  proposal in this study. Keep corrector recovery separate.
+
 2026-12-29 AFTER OPT-IN PERIODIC INTERIOR SUPPORT
 
 * Keep exterior-periodic opt-in. Require all twelve corrections

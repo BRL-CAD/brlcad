@@ -24430,6 +24430,26 @@ brep_exterior_recovery_policy()
 }
 
 
+enum class brep_exterior_audit { disabled, unique, periodic, join };
+
+
+static brep_exterior_audit
+brep_exterior_audit_mode()
+{
+    static const auto mode = []() {
+	const char *setting = getenv("LIBRT_BREP_EXTERIOR_AUDIT");
+	if (setting && BU_STR_EQUAL(setting, "1"))
+	    return brep_exterior_audit::unique;
+	if (setting && BU_STR_EQUAL(setting, "periodic"))
+	    return brep_exterior_audit::periodic;
+	if (setting && BU_STR_EQUAL(setting, "join"))
+	    return brep_exterior_audit::join;
+	return brep_exterior_audit::disabled;
+    }();
+    return mode;
+}
+
+
 static bool
 brep_exterior_unique_enabled()
 {
@@ -45905,10 +45925,7 @@ brep_exterior_request(const brep_specific *bs, brep_exterior_recovery &request,
 	if (!hit.face || !brep_root_chart(bs, hit.face->m_face_index, transfer))
 	    return false;
 	if (brep_periodic_trim_chart(*hit.face)) {
-	    static const bool audit = []() {
-		const char *setting = getenv("LIBRT_BREP_EXTERIOR_AUDIT");
-		return setting && BU_STR_EQUAL(setting, "periodic");
-	    }();
+	    const bool audit = brep_exterior_audit_mode() == brep_exterior_audit::periodic;
 	    if ((!audit && brep_exterior_recovery_policy() != brep_exterior_policy::periodic) ||
 		    !transfer || hit.hit != brep_hit::CLEAN_HIT || hit.trimmed)
 		return false;
@@ -46152,13 +46169,25 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	const char *parity = brep_trim_cell_parity(face, cell, visited, gap, &status, remaining, check);
 	const double scale = std::max({1.0, fabs(root.surface_uv[0]), fabs(root.surface_uv[1])});
 	const double gap_limit = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
-	if (status < 0 || status != root.trim_status || gap > gap_limit) {
-	    if (report)
-		bu_vls_printf(report, " trim_stop=%d,%s,%d,%.17g,%.17g",
-		    root.face_index, parity, root.trim_status, gap, gap_limit);
-	    return false;
-	}
 	remaining -= visited;
+	const bool agreed = status >= 0 && status == root.trim_status;
+	if (!agreed || gap > gap_limit) {
+	    // Only the private join study may replace the roundoff
+	    // check, and only for a miss agreed on by both classifiers.
+	    const bool audit = agreed && status == 1 && report && exterior &&
+		brep_exterior_audit_mode() == brep_exterior_audit::join;
+	    ON_BoundingBox hull;
+	    if (!audit || !brep_trim_hull_excludes(face, cell, remaining, hull)) {
+		if (report)
+		    bu_vls_printf(report, " trim_stop=%d,%s,%d,%.17g,%.17g",
+			root.face_index, parity, root.trim_status, gap, gap_limit);
+		return false;
+	    }
+	    bu_vls_printf(report, " outside=%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,"
+		    "%.17g,%.17g,%.17g,%.17g", root.face_index, gap, gap_limit,
+		    cell[0].Min(), cell[0].Max(), cell[1].Min(), cell[1].Max(),
+		    hull.m_min.x, hull.m_max.x, hull.m_min.y, hull.m_max.y);
+	}
 	if (status == 1) {
 	    if (root.hit_class != brep_hit::CLEAN_MISS && root.hit_class != brep_hit::NEAR_MISS)
 		return false;
@@ -46596,11 +46625,8 @@ brep_audit_exterior_uniqueness(const brep_specific *bs, const BBNode *const *lea
     size_t count, const ON_Ray &ray, const struct xray &xray, const struct bn_tol *tol,
     const brep_hit_workspace &prior, const brep_exterior_recovery *request)
 {
-    static const bool enabled = []() {
-	const char *setting = getenv("LIBRT_BREP_EXTERIOR_AUDIT");
-	return setting && BU_STR_EQUAL(setting, "1");
-    }();
-    if (!enabled)
+    const auto mode = brep_exterior_audit_mode();
+    if (mode != brep_exterior_audit::unique && mode != brep_exterior_audit::join)
 	return;
 
     auto trace = std::make_unique<rt_brep_shot_trace>();
@@ -47609,6 +47635,70 @@ brep_trim_control_box(const ON_BrepTrim &trim, ON_BoundingBox &box)
 	return spans > 0 && brep_boundary_controls(*poly, 0, spans, box);
     }
     return false;
+}
+
+
+// A bounded loop and every closure inside its padded control box
+// have zero winding outside that box. Use the original controls,
+// independent of any gaps between separately extracted Bezier spans.
+// This can only prove an exterior miss, never an interior crossing.
+extern "C" bool
+brep_trim_hull_excludes(const ON_BrepFace &face, const ON_Interval cell[2],
+    size_t &remaining, ON_BoundingBox &hull)
+{
+    const auto *loop = face.OuterLoop();
+    if (face.LoopCount() != 1 || !loop || !loop->TrimCount() ||
+	    brep_periodic_trim_chart(face) || !cell[0].IsIncreasing() || !cell[1].IsIncreasing())
+	return false;
+
+    ON_BoundingBox controls;
+    double tolerance[2] = {};
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const auto *trim = loop->Trim(i);
+	const auto *next = loop->Trim((i + 1) % loop->TrimCount());
+	if (!trim || !next || trim->m_vi[1] < 0 || trim->m_vi[1] != next->m_vi[0])
+	    return false;
+	const auto *curve = trim->TrimCurveOf();
+	if (!curve)
+	    return false;
+	// Restrict this proof to directly represented Euclidean controls.
+	size_t count = 2; // A line is bounded by its endpoints.
+	if (const auto *nurbs = ON_NurbsCurve::Cast(curve)) {
+	    if (nurbs->IsRational())
+		return false;
+	    count = (size_t)nurbs->CVCount();
+	} else if (!ON_LineCurve::Cast(curve)) {
+	    return false;
+	}
+	ON_BoundingBox box;
+	if (!count || count > remaining || !brep_trim_control_box(*trim, box) || !box.IsValid())
+	    return false;
+	remaining -= count;
+	controls.Union(box);
+	for (int d = 0; d < 2; ++d) {
+	    const double t = trim->m_tolerance[d];
+	    if (!(t >= 0.0) || !std::isfinite(t))
+		return false;
+	    tolerance[d] = std::max(tolerance[d], t);
+	}
+    }
+    if (!controls.IsValid())
+	return false;
+
+    // Include both the stated per-axis trim accuracy and the entire
+    // connector neighborhood allowed by the parity test. Touching
+    // even one side of the expanded box is inconclusive on that axis.
+    hull = controls;
+    bool separated = false;
+    for (int d = 0; d < 2; ++d) {
+	const auto padding = brep_interval_add({-tolerance[d], tolerance[d]},
+	    {-BREP_UV_DIST_FUZZ, BREP_UV_DIST_FUZZ});
+	const auto range = brep_interval_add({controls.m_min[d], controls.m_max[d]}, padding);
+	hull.m_min[d] = range.minimum;
+	hull.m_max[d] = range.maximum;
+	separated |= cell[d].Max() < range.minimum || range.maximum < cell[d].Min();
+    }
+    return hull.IsValid() && separated;
 }
 
 
