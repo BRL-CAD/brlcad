@@ -1541,6 +1541,34 @@ check_brep_recovery()
 
     const partition separated = {{3, face, entry}, {4, face, exit},
 	{4 + thin, face, entry}, {5, face, exit}};
+    // Old cleanup may bridge the void or keep just one chord.
+    // Preserve its exact endpoints even when a new estimate is close.
+    std::vector<witness> support, opposite;
+    for (const auto &hit : separated) {
+	support.push_back({{hit.dist, hit.dist}, hit.face, hit.direction, false});
+	opposite.insert(opposite.begin(), {{-hit.dist, -hit.dist}, hit.face,
+		hit.direction == entry ? exit : entry, false});
+    }
+    partition candidate = separated;
+    auto shifted = separated.front();
+    shifted.dist += thin;
+    const partition bridge = {shifted, separated.back()};
+    if (!brep_retain_void_hits(bridge, candidate, support, tolerance) ||
+	    !EQUAL(candidate.front().dist, shifted.dist) ||
+	    !brep_retain_void_hits(partition{separated[0], separated[1]}, candidate, support, tolerance) ||
+	    !brep_retain_void_hits(partition{separated[2], separated[3]}, candidate, support, tolerance) ||
+	    brep_retain_void_hits(partition{separated[0], miss}, candidate, support, tolerance))
+	return false;
+    auto disjoint = opposite;
+    disjoint.front().bound.minimum += thin;
+    disjoint.front().bound.maximum += thin;
+    if (!brep_reverse_void_matches(candidate, support, opposite, tolerance) ||
+	    brep_reverse_void_matches(candidate, support, disjoint, tolerance))
+	return false;
+    support[2] = support.front();
+    if (brep_retain_void_hits(bridge, candidate, support, tolerance))
+	return false;
+
     partition replay = {{1, face, entry}, {2, face + 1, exit}};
     replay.insert(replay.end(), separated.begin(), separated.end());
     std::vector<witness> roots;

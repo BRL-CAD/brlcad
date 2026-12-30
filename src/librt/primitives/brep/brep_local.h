@@ -239,6 +239,60 @@ brep_matches_stream(const Hits &retry, const Roots &roots, double tolerance)
 }
 
 
+// One void separates two material intervals.
+constexpr size_t BREP_VOID_CROSSINGS = 4;
+
+
+// The original chord may span a void or be one of two intervals.
+// Retain both observations exactly. Reject ambiguous assignments even
+// when two shallow crossings are closer than the matching tolerance.
+template <typename Hits, typename Roots>
+inline bool
+brep_retain_void_hits(const Hits &prior, Hits &result, const Roots &roots, double tolerance)
+{
+    if (prior.size() != 2 || roots.size() != BREP_VOID_CROSSINGS || result.size() != roots.size())
+	return false;
+    size_t next = 0;
+    for (size_t i = 0; i < prior.size(); ++i) {
+	size_t match = roots.size();
+	for (size_t j = 0; j < roots.size(); ++j) {
+	    if (!brep_matches_bound(prior[i], roots[j], tolerance))
+		continue;
+	    if (j < next || match != roots.size())
+		return false;
+	    match = j;
+	}
+	if (match == roots.size())
+	    return false;
+	result[match] = prior[i];
+	next = match + 1;
+    }
+    return brep_matches_stream(result, roots, tolerance);
+}
+
+
+// Consume the reverse proof only after aligning the signed intervals.
+// A matching point estimate cannot bridge disjoint enclosures.
+template <typename Hits, typename Roots>
+inline bool
+brep_reverse_void_matches(const Hits &result, const Roots &forward, Roots &reverse, double tolerance)
+{
+    if (forward.size() != BREP_VOID_CROSSINGS || reverse.size() != forward.size())
+	return false;
+    std::reverse(reverse.begin(), reverse.end());
+    for (size_t i = 0; i < forward.size(); ++i) {
+	auto &other = reverse[i];
+	const auto &root = forward[i];
+	if (other.face != root.face || other.direction == root.direction ||
+		other.bound.minimum > -root.bound.minimum || other.bound.maximum < -root.bound.maximum)
+	    return false;
+	other.bound = {-other.bound.maximum, -other.bound.minimum};
+	other.direction = root.direction;
+    }
+    return brep_matches_stream(result, reverse, tolerance);
+}
+
+
 template <typename Hits, typename Hit, typename Roots>
 inline bool
 brep_near_pair_matches(const Hits &prior, const Hits &retry, const Hit &lost,

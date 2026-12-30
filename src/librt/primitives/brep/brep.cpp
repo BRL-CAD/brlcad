@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <iostream>
 #include <algorithm>
+#include <array>
 #include <set>
 #include <utility>
 #include <condition_variable>
@@ -15916,6 +15917,9 @@ brep_trace_store_fold_root(struct rt_brep_shot_trace *trace,
     struct rt_brep_trace_fold_root &root =
 	trace->surface_fold_roots_data[trace->stored_surface_fold_roots++];
     root = {};
+    // The terminal box is appended just after fold certification.
+    // Its corridor and strip proof applies to this parent only.
+    root.parent_box = (int)trace->stored_surface_boxes;
     root.dist = dist;
     root.t_min = t_minimum;
     root.t_max = t_maximum;
@@ -24407,7 +24411,7 @@ brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray, bool single
 }
 
 
-enum class brep_exterior_policy { disabled, guarded, transfer, unique, periodic, pairs };
+enum class brep_exterior_policy { disabled, guarded, transfer, unique, periodic, pairs, fold };
 
 
 static brep_exterior_policy
@@ -24415,6 +24419,8 @@ brep_exterior_recovery_policy()
 {
     static const auto policy = []() {
 	const char *setting = getenv("LIBRT_BREP_EXTERIOR_RECOVERY");
+	if (setting && BU_STR_EQUAL(setting, "fold"))
+	    return brep_exterior_policy::fold;
 	if (setting && BU_STR_EQUAL(setting, "pairs"))
 	    return brep_exterior_policy::pairs;
 	if (setting && BU_STR_EQUAL(setting, "periodic"))
@@ -24454,10 +24460,18 @@ brep_exterior_audit_mode()
 
 
 static bool
-brep_exterior_periodic_enabled()
+brep_exterior_pairs_enabled()
 {
     const auto policy = brep_exterior_recovery_policy();
-    return policy == brep_exterior_policy::periodic || policy == brep_exterior_policy::pairs;
+    return policy == brep_exterior_policy::pairs || policy == brep_exterior_policy::fold;
+}
+
+
+static bool
+brep_exterior_periodic_enabled()
+{
+    return brep_exterior_recovery_policy() == brep_exterior_policy::periodic ||
+	brep_exterior_pairs_enabled();
 }
 
 
@@ -24494,6 +24508,18 @@ struct brep_exterior_recovery {
 };
 
 
+struct brep_void_crossing {
+    brep_interval bound;
+    const ON_BrepFace *face;
+    int direction;
+    brep_hit hit;
+    bool folded;
+};
+
+
+using brep_void_stream = std::array<brep_void_crossing, BREP_VOID_CROSSINGS>;
+
+
 struct brep_recovery_events {
     size_t count = 0;
     double distances[RT_BREP_TRACE_MAX_PHYSICAL_EVENTS];
@@ -24501,6 +24527,8 @@ struct brep_recovery_events {
     brep_interval chord[2];
     bool singleton_supported = false;
     std::optional<brep_near_recovery> near_retry;
+    bool check_void = false;
+    std::unique_ptr<brep_void_stream> voids;
 };
 
 
@@ -25882,7 +25910,7 @@ brep_trace_reparameterized_regular_physical_events(
 
 
 static bool
-brep_regular_coverage(const struct rt_brep_shot_trace *trace, const struct brep_specific *bs)
+brep_surface_inventory_complete(const struct rt_brep_shot_trace *trace, const struct brep_specific *bs)
 {
     return trace->prepared_surface_spans &&
 	!trace->unsupported_surface_faces &&
@@ -25893,9 +25921,16 @@ brep_regular_coverage(const struct rt_brep_shot_trace *trace, const struct brep_
 	!trace->surface_clip_restriction_failures &&
 	!trace->surface_box_overflow &&
 	trace->surface_isolated_boxes == trace->stored_surface_boxes &&
-	trace->surface_isolated_boxes == trace->surface_krawczyk_boxes &&
 	!trace->local_root_overflow && !trace->local_trim_failures &&
 	trace->local_root_candidates == trace->stored_local_roots;
+}
+
+
+static bool
+brep_regular_coverage(const struct rt_brep_shot_trace *trace, const struct brep_specific *bs)
+{
+    return brep_surface_inventory_complete(trace, bs) &&
+	trace->surface_isolated_boxes == trace->surface_krawczyk_boxes;
 }
 
 
@@ -46148,6 +46183,29 @@ brep_near_root_stop(const struct rt_brep_shot_trace &trace)
 }
 
 
+static const char *
+brep_root_parity(const ON_BrepFace &face, const rt_brep_trace_local_root &root,
+    const ON_Interval cell[2], brep_trim_check check, bool alternate, size_t &remaining,
+    int &status, double &gap, double &gap_limit, bu_vls *report)
+{
+    size_t visited = 0;
+    const size_t budget = alternate ? remaining / 2 : remaining;
+    const char *parity = brep_trim_cell_parity(face, cell, visited, gap, &status, budget, check);
+    if (alternate && BU_STR_EQUAL(parity, "join")) {
+	// Change the half-ray axis without shrinking the connector allowance.
+	remaining -= budget;
+	gap = 0.0;
+	parity = brep_trim_cell_parity(face, cell, visited, gap, &status, remaining, check, 1);
+	if (report)
+	    bu_vls_printf(report, " alternate=%d,%s", root.face_index, parity);
+    }
+    const double scale = std::max({1.0, fabs(root.surface_uv[0]), fabs(root.surface_uv[1])});
+    gap_limit = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
+    remaining -= visited;
+    return parity;
+}
+
+
 // Regular event construction checks the sign only after assigning a
 // distinct root to a regular box. Require that bijection for the whole
 // line before resolving any near-trim ambiguity independently.
@@ -46184,24 +46242,13 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	    return false;
 	const auto &face = bs->brep->m_F[root.face_index];
 	int status = -1;
-	size_t visited = 0;
-	double gap = 0.0;
-	const size_t budget = voids ? remaining / 2 : remaining;
-	const char *parity = brep_trim_cell_parity(face, cell, visited, gap, &status, budget, check);
-	if (voids && BU_STR_EQUAL(parity, "join")) {
-	    // Change the half-ray axis without shrinking the connector allowance.
-	    remaining -= budget;
-	    gap = 0.0;
-	    parity = brep_trim_cell_parity(face, cell, visited, gap, &status, remaining, check, 1);
-	    bu_vls_printf(report, " alternate=%d,%s", root.face_index, parity);
-	}
+	double gap = 0.0, gap_limit;
+	const char *parity = brep_root_parity(face, root, cell, check, voids, remaining,
+		status, gap, gap_limit, report);
 	if (voids)
 	    bu_vls_printf(report, " cell=%d,%.17g,%.17g,%.17g,%.17g,%s,%d",
 		    root.face_index, root.dist, bound.minimum, bound.maximum, root.normal_dot,
 		    parity, root.direction);
-	const double scale = std::max({1.0, fabs(root.surface_uv[0]), fabs(root.surface_uv[1])});
-	const double gap_limit = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
-	remaining -= visited;
 	const bool agreed = status >= 0 && status == root.trim_status;
 	// The extra pair always needs an independent exclusion, even
 	// for an exact join. No other production root gets this exception.
@@ -46383,6 +46430,23 @@ brep_report_fold_root(bu_vls &report, const rt_brep_trace_fold_root &fold)
 }
 
 
+static bool
+brep_fold_inside_box(const rt_brep_trace_surface_box &box, const rt_brep_trace_fold_root &fold)
+{
+    if (fold.face_index != box.face_index || fold.span_index != box.span_index ||
+	    !(box.t_min < fold.t_min && fold.t_min <= fold.t_max && fold.t_max < box.t_max))
+	return false;
+    for (int d = 0; d < 2; ++d) {
+	const double scale = std::max({1.0, fabs(box.uv_min[d]), fabs(box.uv_max[d])});
+	const double pad = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
+	if (!(box.uv_min[d] + pad < fold.uv_min[d] && fold.uv_min[d] <= fold.uv_max[d] &&
+		fold.uv_max[d] < box.uv_max[d] - pad))
+	    return false;
+    }
+    return true;
+}
+
+
 // The deferred fold pass can independently certify the same crossing.
 // Only coalesce a single complete witness strictly inside the tight
 // root box. Reserve roundoff for both mappings to surface coordinates.
@@ -46402,18 +46466,8 @@ brep_near_fold_agrees(struct bu_vls *report, const rt_brep_shot_trace &trace,
     const auto &fold = trace.surface_fold_roots_data[0];
     if (report)
 	brep_report_fold_root(*report, fold);
-    if (fold.face_index != box.face_index || fold.span_index != box.span_index ||
-	    fold.direction != root.direction || fold.determinant_sign != box.determinant_sign ||
-	    !(box.t_min < fold.t_min && fold.t_min <= fold.t_max && fold.t_max < box.t_max))
-	return false;
-    for (int d = 0; d < 2; ++d) {
-	const double scale = std::max({1.0, fabs(box.uv_min[d]), fabs(box.uv_max[d])});
-	const double pad = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
-	if (!(box.uv_min[d] + pad < fold.uv_min[d] && fold.uv_min[d] <= fold.uv_max[d] &&
-		fold.uv_max[d] < box.uv_max[d] - pad))
-	    return false;
-    }
-    return true;
+    return fold.direction == root.direction && fold.determinant_sign == box.determinant_sign &&
+	brep_fold_inside_box(box, fold);
 }
 
 
@@ -46607,7 +46661,7 @@ brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
 	return false;
 
     const bool require_miss = production && pairs == max_pairs;
-    if (require_miss && brep_exterior_recovery_policy() != brep_exterior_policy::pairs)
+    if (require_miss && !brep_exterior_pairs_enabled())
 	return false;
     size_t second[max_pairs];
     size_t proved = 0;
@@ -46674,10 +46728,11 @@ brep_report_exterior_trial(struct bu_vls &report, bool support, bool accepted,
 // Corrector failure says nothing about root existence. Test the closed
 // box independently of the iterate, including its shared boundaries.
 static bool
-brep_audit_box_exclusion(bu_vls &report, const brep_specific *bs, const ON_Ray &ray,
-    const rt_brep_trace_surface_box &box, const brep_event_retry::bounds &uv, size_t index)
+brep_box_excluded(const brep_specific *bs, const ON_Ray &ray,
+    const rt_brep_trace_surface_box &box, const brep_event_retry::bounds &uv,
+    size_t &remaining, bu_vls *report = nullptr, size_t index = 0)
 {
-    if (box.span_index < 0 || (size_t)box.span_index >= bs->surface_spans.size())
+    if (!remaining || box.span_index < 0 || (size_t)box.span_index >= bs->surface_spans.size())
 	return false;
     const auto &span = bs->surface_spans[box.span_index];
     ON_3dVector first, second;
@@ -46693,13 +46748,200 @@ brep_audit_box_exclusion(bu_vls &report, const brep_specific *bs, const ON_Ray &
 	    return false;
     }
     size_t high_water = 0;
-    constexpr size_t budget = 7; // Work of two complete binary subdivision levels.
     size_t visited = 0;
-    const bool empty = brep_interval_subdivision_excluded(values, order, high_water, visited, budget);
-    bu_vls_printf(&report, " %s=%llu,%llu,%d",
+    const bool empty = brep_interval_subdivision_excluded(values, order, high_water, visited, remaining);
+    remaining -= visited;
+    if (report)
+	bu_vls_printf(report, " %s=%llu,%llu,%d",
 	    box.uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR ? "corrector" : "control",
 	    (unsigned long long)index, (unsigned long long)visited, empty ? 1 : 0);
     return empty;
+}
+
+
+// A small slope alone cannot certify a crossing. Use the determinant
+// on the producing box (or its fold corridor), then require both normal
+// evaluations and the original trim chart to agree with that sign.
+static bool
+brep_void_crossing_supported(const brep_specific *bs, const ON_Ray &ray,
+    const rt_brep_trace_surface_box &box, const rt_brep_trace_local_root &root,
+    const rt_brep_trace_fold_root *fold, size_t &remaining, brep_void_crossing &crossing)
+{
+    ON_Interval cell[2];
+    constexpr auto check = brep_trim_check::parity;
+    if (!remaining || root.trim_status || (root.hit_class != brep_hit::CLEAN_HIT &&
+	    (fold || root.hit_class != brep_hit::NEAR_HIT)) ||
+	    brep_check_root_cell(bs, ray, root, crossing.bound, cell, check))
+	return false;
+    const auto &face = bs->brep->m_F[root.face_index];
+    const int sign = fold ? fold->determinant_sign : box.determinant_sign;
+    const int oriented = face.m_bRev ? -sign : sign;
+    const int direction = oriented < 0 ? brep_hit::ENTERING : brep_hit::LEAVING;
+    const double minimum = fold ? 0.0 : BREP_GRAZING_DOT_TOL;
+    if (!sign || root.direction != direction || !std::isfinite(root.normal_dot) ||
+	    !(oriented * root.normal_dot > minimum))
+	return false;
+
+    // Require containment in the same identity chart, not equality
+    // between the two floating point estimates of a shallow root.
+    auto tight = box;
+    tight.t_min = crossing.bound.minimum;
+    tight.t_max = crossing.bound.maximum;
+    if (!(box.t_min < tight.t_min && tight.t_max < box.t_max))
+	return false;
+    for (int d = 0; d < 2; ++d) {
+	tight.uv_min[d] = cell[d].Min();
+	tight.uv_max[d] = cell[d].Max();
+	if (!cell[d].IsIncreasing() || !(box.uv_min[d] < tight.uv_min[d] &&
+		tight.uv_max[d] < box.uv_max[d]))
+	    return false;
+    }
+    int status = -1;
+    double gap = 0.0, limit;
+    brep_root_parity(face, root, cell, check, true, remaining, status, gap, limit, nullptr);
+    if (status != 0 || !(gap <= limit))
+	return false;
+    crossing.face = &face;
+    crossing.direction = direction;
+    crossing.folded = fold != nullptr;
+    if (fold) {
+	if (fold->trim_status || fold->hit_class != brep_hit::CLEAN_HIT ||
+		fold->direction != direction || !(oriented * fold->normal_dot > 0.0) ||
+		!brep_fold_inside_box(tight, *fold) ||
+		!brep_trace_make_hit(bs, ray, fold->face_index, fold->dist, fold->uv,
+		    fold->trim_status, fold->hit_class, direction, fold->adjacent_face_index,
+		    true, crossing.hit))
+	    return false;
+	crossing.bound = {fold->t_min, fold->t_max};
+    } else if (!brep_trace_make_hit(bs, ray, root.face_index, root.dist, root.uv,
+	    root.trim_status, root.hit_class, direction, root.adjacent_face_index, true, crossing.hit)) {
+	return false;
+    }
+    return true;
+}
+
+
+// A corridor and strip cover just their own terminal parent. Every
+// other unresolved box needs an independent closed-box exclusion.
+static bool
+brep_fold_void_stream(const brep_specific *bs, const ON_Ray &ray, const bn_tol *tol,
+    const rt_brep_shot_trace &trace, const brep_event_retry &bounds, brep_void_stream &stream)
+{
+    constexpr size_t pair = 2;
+    constexpr size_t max_correctors = 8;
+    size_t exclusions = 32; // Shared subdivision visits, including the initial boxes.
+    size_t parity = BREP_TRIM_PARITY_BUDGET;
+    if (!brep_surface_inventory_complete(&trace, bs) || trace.local_cluster_overflow ||
+	    trace.physical_event_overflow || trace.stored_surface_singular_spans ||
+	    trace.surface_singular_span_overflow || trace.surface_singular_span_failures ||
+	    trace.stored_local_roots != stream.size() || trace.surface_krawczyk_boxes != pair ||
+	    trace.stored_surface_boxes < stream.size() ||
+	    trace.stored_surface_boxes > stream.size() + max_correctors ||
+	    trace.surface_fold_root_overflow || trace.surface_fold_root_failures ||
+	    trace.surface_fold_direction_mismatches || trace.surface_fold_trim_failures ||
+	    trace.surface_fold_direction_checks != pair || trace.surface_fold_trim_queries != pair ||
+	    trace.surface_fold_roots != pair || trace.surface_fold_complete != pair ||
+	    trace.stored_surface_fold_roots != pair)
+	return false;
+    const auto &a = trace.surface_fold_roots_data[0];
+    const auto &b = trace.surface_fold_roots_data[1];
+    if (a.parent_box == b.parent_box || a.face_index != b.face_index || a.span_index != b.span_index)
+	return false;
+
+    bool owned[BREP_VOID_CROSSINGS] = {};
+    size_t count = 0;
+    for (size_t i = 0; i < trace.stored_surface_boxes; ++i) {
+	const auto &box = trace.surface_boxes[i];
+	const auto *fold = a.parent_box == (int)i ? &a : b.parent_box == (int)i ? &b : nullptr;
+	size_t match = stream.size();
+	for (size_t j = 0; j < trace.stored_local_roots; ++j) {
+	    if (!brep_prepared_box_matches_local_root(box, trace.local_roots[j], ray, tol))
+		continue;
+	    if (owned[j] || match != stream.size())
+		return false;
+	    match = j;
+	}
+	if (box.disposition == RT_BREP_TRACE_BOX_UNRESOLVED) {
+	    if (box.face_index != a.face_index || box.span_index != a.span_index)
+		return false;
+	    if (!fold) {
+		if (box.uncertified_reason != RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR ||
+			match != stream.size() || !brep_box_excluded(bs, ray, box, bounds.boxes[i], exclusions))
+		    return false;
+		continue;
+	    }
+	    if (box.uncertified_reason != RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS)
+		return false;
+	} else if (fold || box.disposition != RT_BREP_TRACE_BOX_RESOLVED_REGULAR) {
+	    return false;
+	}
+	if (match == stream.size() || count == stream.size() ||
+		!brep_void_crossing_supported(bs, ray, box, trace.local_roots[match],
+		    fold, parity, stream[count]))
+	    return false;
+	owned[match] = true;
+	++count;
+    }
+    brep_interval minimum;
+    if (count != stream.size() || !brep_fold_minimum_t_interval(ray, tol, minimum))
+	return false;
+    std::sort(stream.begin(), stream.end(), [](const auto &left, const auto &right) {
+	return left.bound.minimum < right.bound.minimum;
+    });
+    for (size_t i = 0; i < count; ++i) {
+	brep_interval gap;
+	if (stream[i].direction != (i % 2 ? brep_hit::LEAVING : brep_hit::ENTERING) ||
+		stream[i].folded != (i > 0 && i + 1 < count) ||
+		(i && brep_fold_gap_classify(stream[i - 1].bound, stream[i].bound, minimum, gap)
+		 != RT_BREP_FOLD_GAP_RESOLVED))
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+brep_fold_void_partition(const brep_specific *bs, const ON_Ray &ray, const struct xray &xray,
+    const bn_tol *tol, const brep_hit_workspace &prior, const brep_void_stream &stream,
+    brep_hit_workspace &result)
+{
+    if (prior.size() != 2 || prior.front().trimmed || prior.back().trimmed ||
+	    prior.front().direction != brep_hit::ENTERING || prior.back().direction != brep_hit::LEAVING ||
+	    prior.front().oob || prior.back().oob)
+	return false;
+    const double tolerance = brep_solid_event_parameter_tolerance(xray, tol);
+    result.clear();
+    for (const auto &crossing : stream)
+	result.push_back(crossing.hit);
+    if (!brep_retain_void_hits(prior, result, stream, tolerance))
+	return false;
+
+    // Reverse the line about the same origin so the parameter map is
+    // exactly t -> -t. No recursive recovery or second refinement.
+    ON_3dPoint origin(ray.m_origin);
+    ON_3dVector direction(-ray.m_dir);
+    const ON_Ray reverse(origin, direction);
+    struct xray back = xray;
+    VREVERSE(back.r_dir, xray.r_dir);
+    auto trace = std::make_unique<rt_brep_shot_trace>();
+    brep_shot_trace_init(trace.get(), brep_production_guide());
+    brep_event_retry bounds;
+    brep_hit_workspace ignored;
+    brep_void_stream opposite;
+    if (brep_try_prepared_partition_pass(trace.get(), bs, reverse, back, tol,
+		true, false, true, ignored, &bounds) != RT_BREP_PREPARED_FALLBACK_UNCERTIFIED ||
+	    !brep_fold_void_stream(bs, reverse, tol, *trace, bounds, opposite))
+	return false;
+    return brep_reverse_void_matches(result, stream, opposite, tolerance);
+}
+
+
+static bool
+brep_audit_box_exclusion(bu_vls &report, const brep_specific *bs, const ON_Ray &ray,
+    const rt_brep_trace_surface_box &box, const brep_event_retry::bounds &uv, size_t index)
+{
+    size_t budget = 7; // Work of two complete binary subdivision levels.
+    return brep_box_excluded(bs, ray, box, uv, budget, &report, index);
 }
 
 
@@ -47010,10 +47252,11 @@ brep_try_prepared_partition(const struct brep_specific *bs,
     // Each pass overwrites the normalized bounds for every stored box.
     // Keep only the final pass, including any deferred fold checks.
     brep_event_retry bounds;
+    const bool retry_void = recovery && recovery->check_void;
     const bool retry_exterior = exterior && !require_empty_partition && brep_exterior_unique_enabled();
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
 	tol, hits, require_empty_partition, true, brep_production_guide(),
-	retry_exterior ? &bounds : nullptr, early);
+	(retry_exterior || retry_void) ? &bounds : nullptr, early);
     const bool bounded = !trace.physical_event_overflow &&
 	!trace.surface_box_overflow && !trace.surface_workspace_exhausted &&
 	!trace.local_root_overflow;
@@ -47063,6 +47306,13 @@ brep_try_prepared_partition(const struct brep_specific *bs,
     // All consumers of the original prepared trace are done. Reuse
     // this private workspace for bounded recovery, without changing
     // the fallback or granting publication to the prepared pass.
+    if (retry_void && !recovery->near_retry && bounded && trace.stored_surface_fold_roots == 2 &&
+	    (uniqueness || (fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED &&
+	     trace.prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_CORRECTOR))) {
+	auto stream = std::make_unique<brep_void_stream>();
+	if (brep_fold_void_stream(bs, ray, tol, trace, bounds, *stream))
+	    recovery->voids = std::move(stream);
+    }
     if (exterior && bounded && (!recovery || !recovery->near_retry)) {
 	const bool retry = retry_exterior && uniqueness &&
 	    !trace.stored_surface_singular_spans && !trace.surface_singular_span_overflow &&
@@ -52893,8 +53143,12 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		    if (discarded_near && supported)
 			recovery.near_retry.emplace(brep_near_recovery{fixed_hits,
 			    *discarded_near, fixed_leaves, fixed_leaf_count, {}});
-		    const bool allow_recovery = recovery.near_retry || (can_publish &&
-			!fixed_leaf_overflow && bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH);
+		    const bool can_recover = can_publish && !fixed_leaf_overflow &&
+			bs->surface_tree_depth_limit < BREP_RECOVERY_DEPTH;
+		    const bool allow_recovery = recovery.near_retry || can_recover;
+		    recovery.check_void = can_recover && !require_empty_partition && !exterior &&
+			!route_observations.root_overflow && fixed_hits.size() == 2 &&
+			brep_exterior_recovery_policy() == brep_exterior_policy::fold;
 		    prepared_fallback = brep_try_prepared_partition(bs, r, *rp,
 			tol, prepared_hits, &prepared_uncertified_reason, capture,
 			require_empty_partition, allow_recovery ? &recovery : nullptr,
@@ -53248,6 +53502,20 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 			capture->published = prepared_fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED ?
 			    "exterior-unique" : "exterior";
 		}
+		return profile.emit([&]() {
+		    return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
+		});
+	    }
+	}
+	if (recovery.voids && !repaired) {
+	    const uint64_t start = sp::begin();
+	    const bool accepted = brep_fold_void_partition(bs, r, *rp, tol, fixed_hits,
+		    *recovery.voids, prepared_hits);
+	    sp::end(sp::recovery_attempt, start);
+	    if (accepted) {
+		sp::record(sp::recovery_success);
+		if (capture)
+		    capture->published = "exterior-fold";
 		return profile.emit([&]() {
 		    return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
 		});

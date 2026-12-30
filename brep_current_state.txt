@@ -11,6 +11,98 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OPT-IN DEFERRED FOLD RECOVERY
+
+Use exterior-fold with brep_capture.py or brep_replay.py. This sets
+LIBRT_BREP_EXTERIOR_RECOVERY=fold on the same base as exterior-pairs.
+The default and the private exterior-void-audit are unchanged.
+
+A completed fold covers one terminal box. Its corridor contains
+one transverse root and the remaining strip is excluded. Record
+the producing box when storing each witness. On the four original
+and 78 additional shots the two witnesses always belonged to
+distinct boxes on the same span. This leaves two regular boxes
+and one to seven unresolved corrector boxes. The 224 corrector
+boxes all proved empty by closed interval Bernstein subdivision.
+The most expensive box needed 21 visits, the busiest shot 30.
+
+Only use an existing prepared request eligible for correction
+after uniqueness or corrector failure. Require a complete span
+and box inventory. Allow up to eight extra corrector boxes on
+the fold span and 32 visits shared across them per direction.
+Reject any unmatched root, duplicate owner or uncertain box.
+Require four distinct local roots with tight enclosures inside
+their parents. Check the fold bounds inside the corresponding
+tight bounds, including UV roundoff. Require signed determinant
+and normal agreement, original chart trim parity over the cell,
+and three resolved gaps. Only clean fold crossings can use the
+signed proof below the normal grazing threshold.
+
+Retain the two old endpoints exactly. The fold crossings must
+be the middle two of four ordered crossings. Before publication
+run one reverse prepared pass with folds about the same origin.
+Require overlapping reflected bounds on the same faces with
+opposite orientation. Check all four proposed hits against both
+streams, including each interval midpoint. Failures leave the
+prior result intact. Success records exterior-fold and preserves
+the original prepared fallback.
+
+At depth 2 with model tolerance 0.0005 mm and comparison limit
+0.000005 mm, the four original cases and all 78 stress shots
+match the FCStd solid in both directions. This includes all 28
+refusals of the initial bounded retry. Maximum endpoint error
+was 6.90e-9 mm. Uncaptured full database replay agreed with
+captured results within 1.34e-9 mm over all 96 focused shots.
+For repeatable stress testing use bench/brep_m1917_voids.csv
+with brep_fcstd_check.py and brep_replay.py. The two original
+lines remain in bench/brep_m1917_oblique.csv.
+
+On 80 shots the old endpoints span a void. The other two are
+the face 30 offset at -0.000008 mm. Fast retained a 0.166398 mm
+chord and lost the following 17.509442 mm interval. Keeping only
+the extreme endpoints would reject this case. The separate
+face 27 control at -0.000008 mm has three local roots and only
+one completed fold. It remains a refusal with an incorrect exit.
+Never infer a second fold from that near hit on face 18.
+
+    Sample                       shots   pairs errors   fold errors
+    Oblique survey               12312             40            36
+    Earlier mattock offsets        180              0             0
+    Gear rotation and offsets      490             38            38
+    Earlier nine parts            7046              0             0
+    Total                        20028             78            74
+
+Only the four mattock partitions changed. No new forward requests.
+The 1074 shots with a reference chord up to 0.032 mm were unchanged,
+including the two existing cotter discrepancies. The full database
+repeated the four corrections and all 20 nearby controls.
+
+Both four-worker 16 by 16 close-ups, view size 0.000004 mm centered
+on the original lines, corrected every partition. Checked fresh
+source UV witnesses and solid classifications from both origins
+for all 512 rays. Maximum endpoint error was 2.83e-9 mm. The first
+surface stayed the same and no pixels changed. Preserved all 1280
+partitions and pixels of the five earlier close-ups. All 22654
+primitive results and pixels matched on the 18 ordinary four-worker
+64 by 64 views of six parts.
+
+Eight alternating trials, median total captured shot time in ms.
+These measurements shared the host with other tests.
+
+    Sample                    shots   exterior-pairs   exterior-fold
+    Original voids                4           135.58          238.44
+    Additional voids             78          2554.55         4678.11
+    Nearby controls              12            47.91           45.32
+    Mattock grid                864             4.58            4.47
+
+The reverse check increases shot time on the void samples by
+76 to 83 percent. Two uncaptured runs of the ordinary views in
+opposite policy order took 20.87 and 20.38 seconds for pairs,
+21.37 and 20.35 seconds for fold. Do not infer a general speedup
+or a performance guarantee from these runs. The 418 analytic
+shots matched between policies, including 380 correct above
+tolerance and 15 of 38 correct at or below tolerance.
+
 2026-12-29 WINDOWS MATTOCK BRIDGED VOID STUDY
 
 Use exterior-void-audit in the bench tools. It adds
@@ -81,8 +173,8 @@ each line along the first projected face normal in both senses by
 0.000001 mm. Recompute UV witnesses on the source faces. Confirm
 the partitions using the solid classifier from both origins.
 
-Of 40 lines, 39 still cross a void. Production bridges all 78
-shots. The diagnostic supports 50 shots, always in opposite pairs,
+Of 40 lines, 39 still cross a void. Production misses the void or
+the second chord on all 78 shots. The diagnostic supports 50 shots,
 all matching both source references within 5.31e-9 mm. Refusals
 split into twelve reaching the exclusion budget, ten failing to
 exclude a uniqueness sibling and six exceeding the four-corrector

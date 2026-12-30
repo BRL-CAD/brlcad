@@ -1095,6 +1095,7 @@ struct rt_brep_trace_fold_root {
     int hit_class;
     int determinant_sign;
     int direction;
+    int parent_box;
 };
 
 struct rt_brep_fold_interval_test_result {

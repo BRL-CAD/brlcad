@@ -9,6 +9,20 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER OPT-IN DEFERRED FOLD RECOVERY
+
+* Keep exterior-fold opt-in. The two-fold mattock investigation
+  is complete. Preserve all 1120 mattock survey shots, the 180
+  earlier offset shots, the 78 extra void shots and both close-ups.
+* Of 74 remaining discrepancies in the original 20028 shots, 54
+  have no prepared request. Prioritize missing intervals there.
+  Compare routing evidence on the failing lines with nearby
+  correct shots before considering another recovery policy.
+* Keep the single-interval face 27 offset outside the two-fold
+  gate. Investigate ownership at the trim and the face 18 span
+  boundary separately if that pattern recurs on valid solids.
+  Linux validation and broader performance qualification remain.
+
 2026-12-29 AFTER THE MATTOCK BRIDGED VOID STUDY
 
 * Keep exterior-pairs opt-in with 78 discrepancies on the original
