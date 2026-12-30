@@ -11,6 +11,80 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OPT-IN EXTERIOR UNIQUENESS RETRY
+
+Select exterior-unique in brep_capture.py or brep_replay.py. Only
+LIBRT_BREP_EXTERIOR_RECOVERY changes from transfer to unique. Keep
+the bounded chart transfer and all existing request and partition
+checks. The default, transfer and diagnostic policies are unchanged.
+
+For an eligible exterior request retain the final prepared pass's
+normalized bounds. After recording the original fallback, counts
+and recovery evidence, reuse its private trace only on a Krawczyk
+uniqueness stop. Require bounded storage, no singular spans or fold
+roots and at most one excess box. Apply the proof below to one box
+or one adjacent pair with one matching root. No new prepared solve.
+Rebuild all regular events and require the full trim support check.
+Publication still follows the earlier recovery paths and requires
+the exterior transaction to pass. Record exterior-unique on success
+with the original prepared fallback and detail.
+
+Windows depth 2, tolerance 0.0005 mm, both directions per line
+
+    Sample                       shots  transfer errors  unique errors
+    Oblique survey               12312               55             46
+    Mattock offsets                180               24             12
+    Gear rotation and offsets      490               38             38
+    Earlier nine parts            7046                0              0
+    Total                        20028              117             96
+
+The 21 changed primitive partitions exactly reproduced the audit.
+Both references agreed within 7.21e-11 mm. The full M1917 database
+reproduced all nine mattock survey corrections. No other publication
+changes. All 620 earlier shots with a chord up to 0.032 mm survived.
+The analytic inventory was identical on 418 shots, including 380
+matches above tolerance and 15 of 38 matches below tolerance.
+
+With capture disabled, ordinary partition replay on the full model
+agreed with the new primitive results on 24 disputed and control
+shots and 180 offsets. On f12-14-1e-05 forward the ordinary ray
+traversal moved the primitive origin about 599.745 mm along the ray.
+Transfer already corrected that case from the shifted origin. Count
+eight survey improvements in that replay and nine when preserving
+the original primitive rays.
+
+All 18 paired 64 by 64 views of six parts matched in pixels and
+22654 primitive results per policy. Two four-worker 16 by 16 views
+of width 0.00002 mm used the saved origins and reverse origins as
+eye and look-at points. All four workers recovered rays in each
+view. On f32-21-1e-05 182 pixels changed and on f32-22-1e-05 240
+changed. Every changed interval agreed with the source solid from
+both directions within 7.14e-11 mm. The source classifier could not
+resolve the 16 unchanged edge rays in row zero of each view.
+
+Warm median accumulated shot times in ms. Alternate first policy.
+Take the median over repeated passes within each run and then the
+median across runs. Exclude startup and preparation.
+
+    Mattock sample           shots   pairs  passes  transfer    unique
+    Single box changes           3       8      64     1.849     2.486
+    Adjacent pair changes        6       8      64     4.978     6.908
+    Offset changes              12       8      64    10.072    13.244
+    Nine disputed lines         18       6      16   128.565   139.027
+    All offsets                180       6       5    29.950    30.628
+    Ordinary grid              864       6       3     4.276     3.731
+
+The changed samples cost 31 to 39 percent more by medians. Seven
+of eight pairs were slower for each. The mixed samples were noisy.
+Every grid shot used the fast path. Do not infer a grid speedup.
+
+Two remaining survey lines, f10-8--1e-05 and f11-28-1e-05, plus
+four offset lines have two clean raw crossings each on closed face
+5. All 24 distances across both directions agreed with source cuts
+within 1.57e-11 mm. The periodic chart exclusion blocks the entire
+request even though the disputed entry is elsewhere. These are
+controls for investigating interior support on closed charts.
+
 2026-12-29 WINDOWS MATTOCK UNIQUENESS AUDIT
 
 Select exterior-unique-audit in brep_capture.py. This adds

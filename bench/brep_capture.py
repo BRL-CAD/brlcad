@@ -69,6 +69,7 @@ POLICIES = {
     "near-hit-unique": NEAR_HIT_UNIQUE,
     "exterior-guarded": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="1"),
     "exterior-transfer": EXTERIOR_TRANSFER,
+    "exterior-unique": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="unique"),
     "exterior-unique-audit": dict(EXTERIOR_TRANSFER, EXTERIOR_AUDIT="1"),
     "paired-discard-audit": dict(NEAR_HIT_UNIQUE, NEAR_HIT_AUDIT="pair"),
     "near-hit-local": dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="local"),

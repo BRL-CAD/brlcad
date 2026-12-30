@@ -24404,7 +24404,7 @@ brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray, bool single
 }
 
 
-enum class brep_exterior_policy { disabled, guarded, transfer };
+enum class brep_exterior_policy { disabled, guarded, transfer, unique };
 
 
 static brep_exterior_policy
@@ -24412,6 +24412,8 @@ brep_exterior_recovery_policy()
 {
     static const auto policy = []() {
 	const char *setting = getenv("LIBRT_BREP_EXTERIOR_RECOVERY");
+	if (setting && BU_STR_EQUAL(setting, "unique"))
+	    return brep_exterior_policy::unique;
 	if (setting && BU_STR_EQUAL(setting, "transfer"))
 	    return brep_exterior_policy::transfer;
 	if (setting && BU_STR_EQUAL(setting, "1"))
@@ -24419,6 +24421,14 @@ brep_exterior_recovery_policy()
 	return brep_exterior_policy::disabled;
     }();
     return policy;
+}
+
+
+static bool
+brep_exterior_transfer_enabled()
+{
+    const auto policy = brep_exterior_recovery_policy();
+    return policy == brep_exterior_policy::transfer || policy == brep_exterior_policy::unique;
 }
 
 
@@ -45776,7 +45786,7 @@ brep_exterior_request(const brep_specific *bs, const brep_exterior_recovery &req
 	    !brep_exterior_candidate(request.raw, brep_hit::ENTERING,
 		brep_solid_event_parameter_tolerance(ray, tol)))
 	return false;
-    const bool transfer = brep_exterior_recovery_policy() == brep_exterior_policy::transfer;
+    const bool transfer = brep_exterior_transfer_enabled();
     for (const auto &hit : request.raw)
 	if (!hit.face || brep_periodic_trim_chart(*hit.face) ||
 		!brep_root_chart(bs, hit.face->m_face_index, transfer))
@@ -45992,7 +46002,7 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	    trace.stored_surface_boxes != trace.stored_local_roots || !brep_near_root_stop(trace))
 	return false;
 
-    const auto check = exterior && brep_exterior_recovery_policy() == brep_exterior_policy::transfer ?
+    const auto check = exterior && brep_exterior_transfer_enabled() ?
 	brep_trim_check::transfer : brep_trim_check::parity;
     size_t remaining = BREP_TRIM_PARITY_BUDGET;
     for (size_t i = 0; i < trace.stored_local_roots; ++i) {
@@ -46370,13 +46380,16 @@ brep_try_unique_replay(const struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
-// Diagnostic only. Try at most two consecutive pairs, each on one
-// span. Compact the private stream only after proving every pair.
+// Each pair must describe one root on one span. Only the diagnostic
+// considers a second pair. Compact the stream after proving both.
 static bool
-brep_audit_unique_pairs(struct bu_vls *report, const brep_specific *bs,
+brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
     const ON_Ray &ray, const bn_tol *tol, rt_brep_shot_trace &trace,
     const brep_event_retry &bounds)
 {
+    if (trace.stored_surface_boxes == trace.stored_local_roots)
+	return brep_rebuild_unique_events(report, bs, ray, tol, trace, bounds);
+
     constexpr size_t max_pairs = 2;
     if (trace.surface_box_overflow || trace.surface_workspace_exhausted ||
 	    trace.local_root_overflow || trace.physical_event_overflow ||
@@ -46485,9 +46498,8 @@ brep_audit_exterior_uniqueness(const brep_specific *bs, const BBNode *const *lea
 	    trace->prepared_production_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS;
 	const bool paired = trace->stored_surface_boxes > trace->stored_local_roots;
 	bu_vls_printf(&report, " trial=%s deferred=%d", paired ? "pairs" : "single", deferred ? 1 : 0);
-	const bool rebuilt = unique && (paired ?
-	    brep_audit_unique_pairs(&report, bs, ray, tol, *trace, bounds) :
-	    brep_rebuild_unique_events(&report, bs, ray, tol, *trace, bounds));
+	const bool rebuilt = unique && brep_rebuild_exterior_events(&report, bs, ray, tol,
+	    *trace, bounds);
 	brep_exterior_recovery candidate;
 	const bool support = rebuilt && brep_regular_trim_support(bs, ray, *trace,
 	    candidate.interior, &candidate.misses, &report);
@@ -46664,8 +46676,14 @@ brep_try_prepared_partition(const struct brep_specific *bs,
     struct rt_brep_shot_trace trace;
     auto *early = recovery && recovery->near_retry && !require_empty_partition &&
 	brep_near_recovery_policy() == brep_near_policy::unique ? &*recovery->near_retry : nullptr;
+    // Each pass overwrites the normalized bounds for every stored box.
+    // Keep only the final pass, including any deferred fold checks.
+    brep_event_retry bounds;
+    const bool retry_exterior = exterior && !require_empty_partition &&
+	brep_exterior_recovery_policy() == brep_exterior_policy::unique;
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
-	tol, hits, require_empty_partition, true, brep_production_guide(), nullptr, early);
+	tol, hits, require_empty_partition, true, brep_production_guide(),
+	retry_exterior ? &bounds : nullptr, early);
     const bool bounded = !trace.physical_event_overflow &&
 	!trace.surface_box_overflow && !trace.surface_workspace_exhausted &&
 	!trace.local_root_overflow;
@@ -46697,10 +46715,6 @@ brep_try_prepared_partition(const struct brep_specific *bs,
 	    recovery->count = 0;
 	std::sort(recovery->distances, recovery->distances + recovery->count);
     }
-    if (exterior && bounded && fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS &&
-	    (!recovery || !recovery->near_retry))
-	exterior->supported = brep_regular_trim_support(bs, ray, trace,
-		exterior->interior, &exterior->misses);
     if (capture) {
 	if (fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS)
 	    capture->stop.read(trace, *bs);
@@ -46715,6 +46729,20 @@ brep_try_prepared_partition(const struct brep_specific *bs,
 	*uncertified_reason = trace.prepared_production_uncertified_reason;
     if (brep_shot_profile_enabled())
 	brep_shot_profile_observe_prepared_result(&trace, fallback);
+
+    // All consumers of the original prepared trace are done. Reuse
+    // this private workspace for at most one root, without changing
+    // the fallback or granting publication to the prepared pass.
+    if (exterior && bounded && (!recovery || !recovery->near_retry)) {
+	const bool retry = retry_exterior && uniqueness &&
+	    !trace.stored_surface_singular_spans && !trace.surface_singular_span_overflow &&
+	    !trace.surface_singular_span_failures && !trace.surface_fold_roots &&
+	    trace.stored_surface_boxes <= trace.stored_local_roots + 1;
+	if (fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS ||
+		(retry && brep_rebuild_exterior_events(nullptr, bs, ray, tol, trace, bounds)))
+	    exterior->supported = brep_regular_trim_support(bs, ray, trace,
+		    exterior->interior, &exterior->misses);
+    }
     return fallback;
 }
 
@@ -52803,7 +52831,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    if (accepted) {
 		sp::record(sp::recovery_success);
 		if (capture)
-		    capture->published = "exterior";
+		    capture->published = prepared_fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED ?
+			"exterior-unique" : "exterior";
 		return profile.emit([&]() {
 		    return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
 		});

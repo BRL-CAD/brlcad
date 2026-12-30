@@ -9,6 +9,24 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER OPT-IN EXTERIOR UNIQUENESS RECOVERY
+
+* Keep exterior-unique opt-in. Retain the original prepared failure
+  and limit the retry to one root. Require the 21 corrected original
+  shots and both focused views when changing the exterior guards.
+* Investigate closed face 5 on mattock f11-28-1e-05 and f10-8--1e-05.
+  First test whether the two clean crossings on each line can be
+  certified as interior support strictly away from the chart seam,
+  with an unambiguous parameter map and a conservative trim test.
+  Include both directions, the four failing offset lines and nearby
+  correct cases. Keep rejecting roots touching a seam, singularities
+  and uncertain trim loops. Check whether another safeguard would
+  still block publication before extending production eligibility.
+* Keep the face 32 loop gap and bridged voids separate. Of the 96
+  remaining discrepancies, 54 had no prepared request. They include
+  20 gear shots missing a chord. Additional uniqueness retries alone
+  cannot address those omissions.
+
 2026-12-29 AFTER THE MATTOCK UNIQUENESS AUDIT
 
 * Add an opt-in exterior retry after ordinary prepared recovery
