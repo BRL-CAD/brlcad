@@ -260,7 +260,7 @@ class CaptureTest(unittest.TestCase):
         for policy in ("candidate-local", "candidate-whole", "grazing-local",
                        "grazing-singleton", "near-hit-local", "near-hit-unique",
                        "exterior-guarded", "exterior-transfer", "exterior-unique",
-                       "exterior-unique-audit", "exterior-periodic-audit",
+                       "exterior-periodic", "exterior-unique-audit", "exterior-periodic-audit",
                        "near-hit-audit", "paired-discard-audit"):
             actual, pixels, _ = self.render_shots(self.component, 16, policy)
             self.assertEqual(image, pixels)

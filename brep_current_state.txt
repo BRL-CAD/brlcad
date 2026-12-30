@@ -11,6 +11,69 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OPT-IN PERIODIC INTERIOR SUPPORT
+
+Select exterior-periodic in brep_capture.py or brep_replay.py.
+Only LIBRT_BREP_EXTERIOR_RECOVERY changes from unique to periodic.
+The default is unchanged. The exterior-periodic-audit policy still
+uses unique with a private periodic trial.
+
+A closed face can support clean interior crossings on an existing
+prepared attempt. It cannot trigger an attempt. Apply the proof
+below to the complete enclosure and require each closed-face hit
+in the original cleaned partition as well as the reverse stream.
+Keep the one-root uniqueness budget and all trim, gap, order and
+publication checks. Record exterior-periodic on success and retain
+the original prepared failure and counters.
+
+Windows depth 2, tolerance 0.0005 mm, both directions per line
+
+    Sample                       shots   unique errors   periodic errors
+    Oblique survey               12312              46                42
+    Mattock offsets                180              12                 4
+    Gear rotation and offsets      490              38                38
+    Earlier nine parts            7046               0                 0
+    Total                        20028              96                84
+
+Only the twelve predicted mattock shots changed, all from fast to
+exterior-periodic. No additional solve requests. The earlier 21
+exterior uniqueness recoveries and 620 shots with chords up to
+0.032 mm were preserved. Analytic results were identical on 418
+shots, with all 380 above tolerance and 15 of 38 below matching.
+
+The full M1917 database repeated all twelve corrections and kept
+40 nearby correct controls. Ordinary partition replay without
+capture agreed with primitive replay on all 52 shots for both
+policies. Every correction moved only the entry of the first of
+two chords. The recovered material measured 8.330008 mm on f10-8
+and 35.341929 to 35.343367 mm on f11-28. Maximum error against both
+reference directions was below 3.12e-11 mm. Rechecked the 26 lines
+on the FCStd solid. The six disputed lines are in the oblique CSV.
+
+The 18 ordinary four-worker 64 by 64 views of six parts matched in
+all 22654 primitive results per policy and all image bytes. Repeat
+the two 16 by 16 periodic views below. All four workers published
+corrections in each. Every one of the 512 pixels changed and all
+new intervals agreed with both source directions within 3.10e-11
+mm. The two earlier f32-21 and f32-22 close-ups retained all 512
+partitions and pixels, including the 422 earlier corrections.
+
+Warm median accumulated shot times in ms on ETMattockHead.s.
+Alternate first policy in eight pairs. Warm one line per sample
+and take the median over passes within each run, then across runs.
+Exclude startup and preparation.
+
+    Sample                   shots    passes     unique    periodic
+    f10-8 uniqueness             6        64      7.766       9.829
+    f11-28 event class           6        64      2.929       4.313
+    Nearby correct shots        40        12      1.242       1.240
+    Ordinary grid              864         3      4.793       4.674
+
+Uniqueness corrections cost 27 percent more by medians and were
+slower in seven pairs. Event class corrections cost 47 percent
+more and were slower in all eight. The control shots used the fast
+path throughout. Host variation obscures small timing differences.
+
 2026-12-29 WINDOWS MATTOCK PERIODIC INTERIOR STUDY
 
 Use --crossing-study for the mapped root cells and the bench policy

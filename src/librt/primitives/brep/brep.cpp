@@ -24408,7 +24408,7 @@ brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray, bool single
 }
 
 
-enum class brep_exterior_policy { disabled, guarded, transfer, unique };
+enum class brep_exterior_policy { disabled, guarded, transfer, unique, periodic };
 
 
 static brep_exterior_policy
@@ -24416,6 +24416,8 @@ brep_exterior_recovery_policy()
 {
     static const auto policy = []() {
 	const char *setting = getenv("LIBRT_BREP_EXTERIOR_RECOVERY");
+	if (setting && BU_STR_EQUAL(setting, "periodic"))
+	    return brep_exterior_policy::periodic;
 	if (setting && BU_STR_EQUAL(setting, "unique"))
 	    return brep_exterior_policy::unique;
 	if (setting && BU_STR_EQUAL(setting, "transfer"))
@@ -24429,10 +24431,25 @@ brep_exterior_recovery_policy()
 
 
 static bool
-brep_exterior_transfer_enabled()
+brep_exterior_unique_enabled()
 {
     const auto policy = brep_exterior_recovery_policy();
-    return policy == brep_exterior_policy::transfer || policy == brep_exterior_policy::unique;
+    return policy == brep_exterior_policy::unique || policy == brep_exterior_policy::periodic;
+}
+
+
+static bool
+brep_exterior_transfer_enabled()
+{
+    return brep_exterior_recovery_policy() == brep_exterior_policy::transfer ||
+	brep_exterior_unique_enabled();
+}
+
+
+static bool
+brep_periodic_trim_chart(const ON_BrepFace &face)
+{
+    return face.IsClosed(0) || face.IsClosed(1);
 }
 
 
@@ -24440,7 +24457,7 @@ struct brep_exterior_recovery {
     std::vector<brep_hit> raw;
     std::vector<brep_near_recovery::endpoint> interior;
     std::vector<brep_near_recovery::endpoint> misses;
-    bool periodic_audit = false;
+    bool periodic = false;
     bool supported = false;
 };
 
@@ -24518,6 +24535,9 @@ brep_exterior_partition(const brep_specific *bs, const BBNode *const *leaves,
 	back.direction = hit.direction;
 	if (old < prior.size() && brep_hits_identical(prior[old], hit))
 	    ++old;
+	else if (request.periodic && brep_periodic_trim_chart(*hit.face))
+	    // A closed face may support an existing endpoint only.
+	    return false;
 	if (hit.trimmed) {
 	    if (hit.hit != brep_hit::NEAR_MISS ||
 		    !brep_exterior_match(hit, back, request.misses, tolerance))
@@ -45573,13 +45593,6 @@ brep_production_guide()
 }
 
 
-static bool
-brep_periodic_trim_chart(const ON_BrepFace &face)
-{
-    return face.IsClosed(0) || face.IsClosed(1);
-}
-
-
 // A direct line has a single span and identical profile parameters.
 // Consequently the sorted span index also identifies the angular piece,
 // including on a transposed surface. Refuse more general profile maps.
@@ -45633,7 +45646,7 @@ brep_enclose_support_root(const struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
-enum class brep_trim_check { tree, parity, transfer, periodic_study };
+enum class brep_trim_check { tree, parity, transfer, periodic_interior };
 
 
 // A strictly monotone axial coordinate identifies the profile
@@ -45657,7 +45670,7 @@ brep_regular_periodic_profile(const ON_RevSurface &rev)
 }
 
 
-// Restrict the study to a single turn with one straight side per
+// Restrict support to a single turn with one straight side per
 // chart boundary. The endpoints bound the complete linear trims.
 // Any join between neighboring ends stays in the same corner box.
 static bool
@@ -45735,14 +45748,14 @@ brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
     brep_trim_check check = brep_trim_check::tree, brep_trim_cell_study *study = nullptr)
 {
     const int face_index = root.face_index;
-    const bool periodic_study = check == brep_trim_check::periodic_study;
+    const bool periodic_interior = check == brep_trim_check::periodic_interior;
     const auto *record = brep_root_chart(bs, face_index,
-	periodic_study || check == brep_trim_check::transfer);
+	periodic_interior || check == brep_trim_check::transfer);
     if (!record)
 	return "chart";
     const auto &face = bs->brep->m_F[face_index];
     const bool mapped = record->nurb_form_status == 2;
-    const bool periodic = periodic_study && brep_periodic_trim_chart(face);
+    const bool periodic = periodic_interior && brep_periodic_trim_chart(face);
     if (periodic && (!mapped || root.hit_class != brep_hit::CLEAN_HIT || root.trim_status != 0))
 	return "periodic";
     if (study)
@@ -45762,7 +45775,7 @@ brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
 	const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
 	const int d = rev->m_bTransposed ? 1 : 0;
 	const ON_Interval local(enclosure.minimum[d], enclosure.maximum[d]);
-	if ((!periodic_study && brep_periodic_trim_chart(face)) ||
+	if ((!periodic_interior && brep_periodic_trim_chart(face)) ||
 		!brep_arc_enclosure(rev->m_t, rev->m_angle, record->span_count,
 		    (size_t)root.span_index - record->span_begin, local, cell[d]))
 	    return "bracket";
@@ -45896,9 +45909,10 @@ brep_exterior_request(const brep_specific *bs, brep_exterior_recovery &request,
 		const char *setting = getenv("LIBRT_BREP_EXTERIOR_AUDIT");
 		return setting && BU_STR_EQUAL(setting, "periodic");
 	    }();
-	    if (!audit || !transfer || hit.hit != brep_hit::CLEAN_HIT || hit.trimmed)
+	    if ((!audit && brep_exterior_recovery_policy() != brep_exterior_policy::periodic) ||
+		    !transfer || hit.hit != brep_hit::CLEAN_HIT || hit.trimmed)
 		return false;
-	    request.periodic_audit = true;
+	    request.periodic = true;
 	}
     }
     return true;
@@ -45915,7 +45929,7 @@ brep_trim_cell_parity(const ON_BrepFace &face, const ON_Interval cell[2],
 {
     if (brep_periodic_trim_chart(face)) {
 	const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
-	if (check != brep_trim_check::periodic_study || !rev)
+	if (check != brep_trim_check::periodic_interior || !rev)
 	    return "periodic";
 	if (!brep_periodic_interior(face, *rev, cell))
 	    return "boundary";
@@ -46074,7 +46088,7 @@ _rt_brep_trim_cell_test(const struct brep_specific *bs, const fastf_t origin[3],
     const bool periodic = brep_periodic_trim_chart(face);
     if (periodic)
 	study.chart = "periodic";
-    const auto check = periodic ? brep_trim_check::periodic_study : brep_trim_check::transfer;
+    const auto check = periodic ? brep_trim_check::periodic_interior : brep_trim_check::transfer;
     const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
     brep_interval bound;
     ON_Interval cell[2];
@@ -46120,8 +46134,8 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 
     auto check = exterior && brep_exterior_transfer_enabled() ?
 	brep_trim_check::transfer : brep_trim_check::parity;
-    if (exterior && exterior->periodic_audit)
-	check = brep_trim_check::periodic_study;
+    if (exterior && exterior->periodic)
+	check = brep_trim_check::periodic_interior;
     size_t remaining = BREP_TRIM_PARITY_BUDGET;
     for (size_t i = 0; i < trace.stored_local_roots; ++i) {
 	const auto &root = trace.local_roots[i];
@@ -46805,8 +46819,7 @@ brep_try_prepared_partition(const struct brep_specific *bs,
     // Each pass overwrites the normalized bounds for every stored box.
     // Keep only the final pass, including any deferred fold checks.
     brep_event_retry bounds;
-    const bool retry_exterior = exterior && !require_empty_partition &&
-	brep_exterior_recovery_policy() == brep_exterior_policy::unique;
+    const bool retry_exterior = exterior && !require_empty_partition && brep_exterior_unique_enabled();
     const int fallback = brep_try_prepared_partition(&trace, bs, ray, xray,
 	tol, hits, require_empty_partition, true, brep_production_guide(),
 	retry_exterior ? &bounds : nullptr, early);
@@ -52582,8 +52595,8 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	const bool ordinary = direct_decision.optional_work == RT_BREP_ROUTE_WORK_COMPLEX_PREPARED;
 	// A new request can supply witnesses only. Keep the ordinary
 	// publication gate and reuse its prepared pass when already routed.
-	// A periodic study may inspect an existing solve, never request one.
-	const bool request_exterior = exterior && !exterior->periodic_audit;
+	// Periodic support may use only an independently requested solve.
+	const bool request_exterior = exterior && !exterior->periodic;
 	if (ordinary || ((discarded_near || request_exterior) && supported)) {
 	    optional_attempted = true;
 	    const bool can_publish = ordinary && selective_publish && supported &&
@@ -52950,9 +52963,10 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		prepared_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS)
 	    brep_audit_exterior_uniqueness(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,
 		    fixed_hits, supported && exterior ? &*exterior : nullptr);
-	// A closed chart is diagnostic only. Report a private transaction
-	// and discard it before the production publication gate.
-	if (exterior && exterior->periodic_audit) {
+	// The diagnostic shares the periodic proof but has no authority
+	// to publish. Discard its private candidate before publication.
+	if (exterior && exterior->periodic &&
+		brep_exterior_recovery_policy() != brep_exterior_policy::periodic) {
 	    auto candidate = std::make_unique<brep_hit_workspace>();
 	    const bool accepted = exterior->supported && brep_exterior_partition(bs,
 		    fixed_leaves, fixed_leaf_count, r, *rp, tol, fixed_hits, *exterior, *candidate);
@@ -52971,9 +52985,13 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    sp::end(sp::recovery_attempt, start);
 	    if (accepted) {
 		sp::record(sp::recovery_success);
-		if (capture)
-		    capture->published = prepared_fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED ?
-			"exterior-unique" : "exterior";
+		if (capture) {
+		    if (exterior->periodic)
+			capture->published = "exterior-periodic";
+		    else
+			capture->published = prepared_fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED ?
+			    "exterior-unique" : "exterior";
+		}
 		return profile.emit([&]() {
 		    return emit_fixed_brep_hits(prepared_hits, stp, rp, ap, seghead, bs);
 		});

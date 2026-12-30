@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER OPT-IN PERIODIC INTERIOR SUPPORT
+
+* Keep exterior-periodic opt-in. Require all twelve corrections
+  and both focused views. Preserve the limits on new requests,
+  original periodic endpoints and seam clearance.
+* Prioritize the 43.124065 mm entry loss on mattock f11-9-1e-05
+  and its two failing offsets. Examine face 32 in both source and
+  converted charts. Test whether an enclosure of the entire loop
+  join uncertainty can prove the same outside classification for
+  every admissible closure. Do not increase the global join limit.
+  Only if that succeeds, test two adjacent pairs in a private
+  transaction and check both origins and nearby correct controls.
+* Four more mattock shots bridge voids on f27-19 and f30-27.
+  They have unmatched corrector failures. Treat them separately.
+  Of the 84 remaining discrepancies, 54 lack a prepared attempt,
+  including 20 gear shots with a missing chord.
+
 2026-12-29 AFTER THE MATTOCK PERIODIC INTERIOR STUDY
 
 * Implement opt-in periodic interior support on existing prepared

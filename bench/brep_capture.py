@@ -71,6 +71,7 @@ POLICIES = {
     "exterior-guarded": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="1"),
     "exterior-transfer": EXTERIOR_TRANSFER,
     "exterior-unique": EXTERIOR_UNIQUE,
+    "exterior-periodic": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="periodic"),
     "exterior-periodic-audit": dict(EXTERIOR_UNIQUE, EXTERIOR_AUDIT="periodic"),
     "exterior-unique-audit": dict(EXTERIOR_TRANSFER, EXTERIOR_AUDIT="1"),
     "paired-discard-audit": dict(NEAR_HIT_UNIQUE, NEAR_HIT_AUDIT="pair"),
