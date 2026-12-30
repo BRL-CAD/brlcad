@@ -531,7 +531,7 @@ bn_table_lin_interp(const struct bn_tabdata *samp, register double wl)
     }
     i = (size_t)idx;
 
-    if (wl < tabp->x[i] || wl >= tabp->x[i+1])  {
+    if (wl < tabp->x[i] || wl > tabp->x[i+1])  {
 	bu_log("bn_table_lin_interp(%g) assertion1 failed at %g\n", wl, tabp->x[i]);
 	bu_bomb("bn_table_lin_interp() assertion1 failed\n");
     }
