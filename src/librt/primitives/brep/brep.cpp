@@ -19013,6 +19013,16 @@ brep_interval_vector_from_point(const ON_3dPoint &point)
 }
 
 
+static brep_interval_vector
+brep_interval_point_difference(const ON_3dPoint &a, const ON_3dPoint &b)
+{
+    brep_interval_vector delta;
+    for (int i = 0; i < 3; ++i)
+	delta.component[i] = brep_interval_difference(a[i], b[i]);
+    return delta;
+}
+
+
 // A point on a revolved line must have the same axial height and radius
 // as a point on its generator. Test these necessary conditions over the
 // entire ray segment in the leaf, independently of the candidate solver.
@@ -19047,16 +19057,10 @@ brep_revolution_excluded(const ON_RevSurface &surface, const BBNode &leaf,
 	    !std::isfinite(segment.maximum))
 	return false;
 
-    const auto difference = [](const ON_3dPoint &a, const ON_3dPoint &b) {
-	brep_interval_vector delta;
-	for (int i = 0; i < 3; ++i)
-	    delta.component[i] = brep_interval_expanded(a[i] - b[i], a[i] - b[i]);
-	return delta;
-    };
-    const auto axis = difference(surface.m_axis.to, surface.m_axis.from);
-    const auto step = difference(line->m_line.to, line->m_line.from);
-    const auto base = difference(line->m_line.from, surface.m_axis.from);
-    const auto offset = difference(ray.m_origin, line->m_line.from);
+    const auto axis = brep_interval_point_difference(surface.m_axis.to, surface.m_axis.from);
+    const auto step = brep_interval_point_difference(line->m_line.to, line->m_line.from);
+    const auto base = brep_interval_point_difference(line->m_line.from, surface.m_axis.from);
+    const auto offset = brep_interval_point_difference(ray.m_origin, line->m_line.from);
     const auto height = brep_interval_vector_dot(axis, step);
     brep_interval_vector p[2], q[2];
     brep_interval parameter[2];
@@ -24436,6 +24440,7 @@ struct brep_exterior_recovery {
     std::vector<brep_hit> raw;
     std::vector<brep_near_recovery::endpoint> interior;
     std::vector<brep_near_recovery::endpoint> misses;
+    bool periodic_audit = false;
     bool supported = false;
 };
 
@@ -45628,7 +45633,98 @@ brep_enclose_support_root(const struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
-enum class brep_trim_check { tree, parity, transfer };
+enum class brep_trim_check { tree, parity, transfer, periodic_study };
+
+
+// A strictly monotone axial coordinate identifies the profile
+// parameter. Positive dot product keeps the whole linear profile
+// on one side of the axis, excluding an interior pole.
+static bool
+brep_regular_periodic_profile(const ON_RevSurface &rev)
+{
+    const auto *line = ON_LineCurve::Cast(rev.m_curve);
+    if (!line || line->Dimension() != 3)
+	return false;
+    const auto axis = brep_interval_point_difference(rev.m_axis.to, rev.m_axis.from);
+    const auto step = brep_interval_point_difference(line->m_line.to, line->m_line.from);
+    const auto height = brep_interval_vector_dot(axis, step);
+    if (!(height.minimum > 0.0 || height.maximum < 0.0))
+	return false;
+    const auto radial = [&](const ON_3dPoint &p) {
+	return brep_interval_vector_cross(axis, brep_interval_point_difference(p, rev.m_axis.from));
+    };
+    return brep_interval_vector_dot(radial(line->m_line.from), radial(line->m_line.to)).minimum > 0.0;
+}
+
+
+// Restrict the study to a single turn with one straight side per
+// chart boundary. The endpoints bound the complete linear trims.
+// Any join between neighboring ends stays in the same corner box.
+static bool
+brep_periodic_interior(const ON_BrepFace &face, const ON_RevSurface &rev,
+    const ON_Interval cell[2])
+{
+    const int angular = rev.m_bTransposed ? 1 : 0;
+    const auto *loop = face.OuterLoop();
+    if (!rev.IsPeriodic(angular) || !brep_exact_equal(rev.m_angle.Length(), 2.0 * ON_PI) ||
+	    face.LoopCount() != 1 || !loop || loop->TrimCount() != 4 ||
+	    !brep_regular_periodic_profile(rev))
+	return false;
+
+    const ON_Interval domain[] = {face.Domain(0), face.Domain(1)};
+    double pad[2];
+    for (int d = 0; d < 2; ++d) {
+	const double scale = std::max({1.0, fabs(domain[d].Min()), fabs(domain[d].Max())});
+	pad[d] = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
+	const double clearance = std::max(pad[d], BREP_UV_DIST_FUZZ);
+	if (!(brep_interval_difference(cell[d].Min(), domain[d].Min()).minimum > clearance &&
+		brep_interval_difference(domain[d].Max(), cell[d].Max()).minimum > clearance))
+	    return false;
+    }
+
+    // Start at the south side and follow the positive UV loop.
+    constexpr ON_Surface::ISO sides[] = {ON_Surface::S_iso, ON_Surface::E_iso,
+	ON_Surface::N_iso, ON_Surface::W_iso};
+    constexpr int corners[][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    int start = 0;
+    for (; start < 4; ++start) {
+	const auto *trim = loop->Trim(start);
+	if (trim && trim->m_iso == sides[0])
+	    break;
+    }
+    if (start == 4)
+	return false;
+    const ON_BrepTrim *seam = nullptr;
+    for (int i = 0; i < 4; ++i) {
+	const auto *trim = loop->Trim((start + i) % 4);
+	ON_NurbsCurve line;
+	if (!trim || trim->m_iso != sides[i] || trim->GetNurbForm(line) != 1 ||
+		line.Dimension() != 2 || line.Order() != 2 || line.CVCount() != 2 || line.IsRational())
+	    return false;
+	for (int end = 0; end < 2; ++end) {
+	    ON_3dPoint p;
+	    if (!line.GetCV(end, p) || !p.IsValid())
+		return false;
+	    for (int d = 0; d < 2; ++d) {
+		const auto offset = brep_interval_difference(p[d], domain[d][corners[(i + end) % 4][d]]);
+		if (!(offset.minimum >= -pad[d] && offset.maximum <= pad[d]))
+		    return false;
+	    }
+	}
+	// East and west vary in V, south and north in U.
+	if (i % 2 == angular) {
+	    if (trim->IsSeam())
+		return false;
+	    continue;
+	}
+	if (!trim->IsSeam() || !trim->Edge() || trim->Edge()->TrimCount() != 2)
+	    return false;
+	if (seam && (seam->Edge() != trim->Edge() || seam->m_bRev3d == trim->m_bRev3d))
+	    return false;
+	seam = trim;
+    }
+    return true;
+}
 
 
 // Return the first failed check so that a trim ambiguity is distinct
@@ -45639,12 +45735,18 @@ brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
     brep_trim_check check = brep_trim_check::tree, brep_trim_cell_study *study = nullptr)
 {
     const int face_index = root.face_index;
-    const auto *record = brep_root_chart(bs, face_index, check == brep_trim_check::transfer);
+    const bool periodic_study = check == brep_trim_check::periodic_study;
+    const auto *record = brep_root_chart(bs, face_index,
+	periodic_study || check == brep_trim_check::transfer);
     if (!record)
 	return "chart";
+    const auto &face = bs->brep->m_F[face_index];
     const bool mapped = record->nurb_form_status == 2;
+    const bool periodic = periodic_study && brep_periodic_trim_chart(face);
+    if (periodic && (!mapped || root.hit_class != brep_hit::CLEAN_HIT || root.trim_status != 0))
+	return "periodic";
     if (study)
-	study->chart = mapped ? "line-revolution" : "identity";
+	study->chart = periodic ? "periodic-line" : (mapped ? "line-revolution" : "identity");
 
     brep_subdivision_box enclosure;
     if (!brep_enclose_support_root(bs, ray, root, bound, cell, enclosure))
@@ -45656,12 +45758,11 @@ brep_check_root_cell(const struct brep_specific *bs, const ON_Ray &ray,
     if (check != brep_trim_check::tree &&
 	    !(bound.minimum <= root.dist && root.dist <= bound.maximum))
 	return "support";
-    const auto &face = bs->brep->m_F[face_index];
     if (mapped) {
 	const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
 	const int d = rev->m_bTransposed ? 1 : 0;
 	const ON_Interval local(enclosure.minimum[d], enclosure.maximum[d]);
-	if (brep_periodic_trim_chart(face) ||
+	if ((!periodic_study && brep_periodic_trim_chart(face)) ||
 		!brep_arc_enclosure(rev->m_t, rev->m_angle, record->span_count,
 		    (size_t)root.span_index - record->span_begin, local, cell[d]))
 	    return "bracket";
@@ -45779,7 +45880,7 @@ brep_trim_span_parity(const ON_BezierCurve &curve, const ON_Interval cell[2],
 // Every original observation must have an independently classifiable
 // root. Avoid requesting a full solve when even one cannot qualify.
 static bool
-brep_exterior_request(const brep_specific *bs, const brep_exterior_recovery &request,
+brep_exterior_request(const brep_specific *bs, brep_exterior_recovery &request,
     const brep_hit_workspace &prior, const struct xray &ray, const struct bn_tol *tol)
 {
     if (prior.size() % 2 || !fixed_hits_contain(prior, brep_hit::NEAR_MISS) ||
@@ -45787,10 +45888,19 @@ brep_exterior_request(const brep_specific *bs, const brep_exterior_recovery &req
 		brep_solid_event_parameter_tolerance(ray, tol)))
 	return false;
     const bool transfer = brep_exterior_transfer_enabled();
-    for (const auto &hit : request.raw)
-	if (!hit.face || brep_periodic_trim_chart(*hit.face) ||
-		!brep_root_chart(bs, hit.face->m_face_index, transfer))
+    for (const auto &hit : request.raw) {
+	if (!hit.face || !brep_root_chart(bs, hit.face->m_face_index, transfer))
 	    return false;
+	if (brep_periodic_trim_chart(*hit.face)) {
+	    static const bool audit = []() {
+		const char *setting = getenv("LIBRT_BREP_EXTERIOR_AUDIT");
+		return setting && BU_STR_EQUAL(setting, "periodic");
+	    }();
+	    if (!audit || !transfer || hit.hit != brep_hit::CLEAN_HIT || hit.trimmed)
+		return false;
+	    request.periodic_audit = true;
+	}
+    }
     return true;
 }
 
@@ -45801,10 +45911,15 @@ static constexpr size_t BREP_TRIM_PARITY_BUDGET = 4096;
 static const char *
 brep_trim_cell_parity(const ON_BrepFace &face, const ON_Interval cell[2],
     size_t &visited, double &gap, int *status = nullptr,
-    size_t budget = BREP_TRIM_PARITY_BUDGET)
+    size_t budget = BREP_TRIM_PARITY_BUDGET, brep_trim_check check = brep_trim_check::parity)
 {
-    if (brep_periodic_trim_chart(face))
-	return "periodic";
+    if (brep_periodic_trim_chart(face)) {
+	const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
+	if (check != brep_trim_check::periodic_study || !rev)
+	    return "periodic";
+	if (!brep_periodic_interior(face, *rev, cell))
+	    return "boundary";
+    }
     // Bound both the total work per root and the subdivision stack.
     constexpr unsigned int depth = 24;
     size_t remaining = budget;
@@ -45956,20 +46071,21 @@ _rt_brep_trim_cell_test(const struct brep_specific *bs, const fastf_t origin[3],
 	return study;
     const int face_index = root->face_index;
     const auto &face = bs->brep->m_F[face_index];
-    if (brep_periodic_trim_chart(face)) {
+    const bool periodic = brep_periodic_trim_chart(face);
+    if (periodic)
 	study.chart = "periodic";
-	return study;
-    }
+    const auto check = periodic ? brep_trim_check::periodic_study : brep_trim_check::transfer;
     const ON_Ray ray{ON_3dPoint(origin), ON_3dVector(direction)};
     brep_interval bound;
     ON_Interval cell[2];
     const auto *failure = brep_check_root_cell(bs, ray, *root, bound, cell,
-	brep_trim_check::transfer, &study);
+	check, &study);
     if (failure) {
-	if (!BU_STR_EQUAL(failure, "chart"))
+	if (!BU_STR_EQUAL(failure, "chart") && !BU_STR_EQUAL(failure, "periodic"))
 	    study.status = failure;
     } else {
-	study.status = brep_trim_cell_parity(face, cell, study.visited, study.gap);
+	study.status = brep_trim_cell_parity(face, cell, study.visited, study.gap,
+	    nullptr, BREP_TRIM_PARITY_BUDGET, check);
     }
     return study;
 }
@@ -45993,7 +46109,7 @@ brep_near_root_stop(const struct rt_brep_shot_trace &trace)
 static bool
 brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
     const struct rt_brep_shot_trace &trace, std::vector<brep_near_recovery::endpoint> &roots,
-    std::vector<brep_near_recovery::endpoint> *exterior = nullptr, bu_vls *report = nullptr)
+    brep_exterior_recovery *exterior = nullptr, bu_vls *report = nullptr)
 {
     if (!brep_regular_coverage(&trace, bs) || trace.local_cluster_overflow ||
 	    trace.surface_fold_roots || trace.stored_surface_fold_roots ||
@@ -46002,8 +46118,10 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	    trace.stored_surface_boxes != trace.stored_local_roots || !brep_near_root_stop(trace))
 	return false;
 
-    const auto check = exterior && brep_exterior_transfer_enabled() ?
+    auto check = exterior && brep_exterior_transfer_enabled() ?
 	brep_trim_check::transfer : brep_trim_check::parity;
+    if (exterior && exterior->periodic_audit)
+	check = brep_trim_check::periodic_study;
     size_t remaining = BREP_TRIM_PARITY_BUDGET;
     for (size_t i = 0; i < trace.stored_local_roots; ++i) {
 	const auto &root = trace.local_roots[i];
@@ -46017,7 +46135,7 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	int status = -1;
 	size_t visited = 0;
 	double gap = 0.0;
-	const char *parity = brep_trim_cell_parity(face, cell, visited, gap, &status, remaining);
+	const char *parity = brep_trim_cell_parity(face, cell, visited, gap, &status, remaining, check);
 	const double scale = std::max({1.0, fabs(root.surface_uv[0]), fabs(root.surface_uv[1])});
 	const double gap_limit = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
 	if (status < 0 || status != root.trim_status || gap > gap_limit) {
@@ -46031,7 +46149,7 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	    if (root.hit_class != brep_hit::CLEAN_MISS && root.hit_class != brep_hit::NEAR_MISS)
 		return false;
 	    if (exterior && root.hit_class == brep_hit::NEAR_MISS)
-		exterior->push_back({bound, &face, root.direction, gap > 0.0});
+		exterior->misses.push_back({bound, &face, root.direction, gap > 0.0});
 	    continue;
 	}
 	if (root.hit_class != brep_hit::CLEAN_HIT && root.hit_class != brep_hit::NEAR_HIT)
@@ -46444,6 +46562,19 @@ brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
 }
 
 
+static void
+brep_report_exterior_trial(struct bu_vls &report, bool support, bool accepted,
+    const brep_hit_workspace &hits)
+{
+    bu_vls_printf(&report, " support=%d accepted=%d", support, accepted);
+    if (accepted)
+	for (size_t i = 0; i < hits.size(); ++i)
+	    bu_vls_printf(&report, " endpoint=%d,%.17g", hits[i].face->m_face_index, hits[i].dist);
+    bu_log("%s\n", bu_vls_addr(&report));
+    bu_vls_free(&report);
+}
+
+
 // Reproduce the first and deferred-fold passes on private workspaces.
 // Neither the rebuilt events nor the candidate partition reach the shot.
 static void
@@ -46502,18 +46633,13 @@ brep_audit_exterior_uniqueness(const brep_specific *bs, const BBNode *const *lea
 	    *trace, bounds);
 	brep_exterior_recovery candidate;
 	const bool support = rebuilt && brep_regular_trim_support(bs, ray, *trace,
-	    candidate.interior, &candidate.misses, &report);
+	    candidate.interior, &candidate, &report);
 	if (support && request)
 	    candidate.raw = request->raw;
 	const bool accepted = support && request && brep_exterior_partition(bs, leaves, count,
 	    ray, xray, tol, prior, candidate, hits);
-	bu_vls_printf(&report, " rebuilt=%d support=%d accepted=%d",
-	    rebuilt ? 1 : 0, support ? 1 : 0, accepted ? 1 : 0);
-	if (accepted)
-	    for (const auto &hit : hits)
-		bu_vls_printf(&report, " endpoint=%d,%.17g", hit.face->m_face_index, hit.dist);
-	bu_log("%s\n", bu_vls_addr(&report));
-	bu_vls_free(&report);
+	bu_vls_printf(&report, " rebuilt=%d", rebuilt);
+	brep_report_exterior_trial(report, support, accepted, hits);
 	if (!deferred)
 	    break;
     }
@@ -46741,7 +46867,7 @@ brep_try_prepared_partition(const struct brep_specific *bs,
 	if (fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS ||
 		(retry && brep_rebuild_exterior_events(nullptr, bs, ray, tol, trace, bounds)))
 	    exterior->supported = brep_regular_trim_support(bs, ray, trace,
-		    exterior->interior, &exterior->misses);
+		    exterior->interior, exterior);
     }
     return fallback;
 }
@@ -52456,7 +52582,9 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	const bool ordinary = direct_decision.optional_work == RT_BREP_ROUTE_WORK_COMPLEX_PREPARED;
 	// A new request can supply witnesses only. Keep the ordinary
 	// publication gate and reuse its prepared pass when already routed.
-	if (ordinary || ((discarded_near || exterior) && supported)) {
+	// A periodic study may inspect an existing solve, never request one.
+	const bool request_exterior = exterior && !exterior->periodic_audit;
+	if (ordinary || ((discarded_near || request_exterior) && supported)) {
 	    optional_attempted = true;
 	    const bool can_publish = ordinary && selective_publish && supported &&
 		(direct_decision.qualification_flags & RT_BREP_ROUTE_QUAL_CORRECTION_RISK);
@@ -52822,6 +52950,19 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 		prepared_uncertified_reason == RT_BREP_PREPARED_UNCERTIFIED_KRAWCZYK_UNIQUENESS)
 	    brep_audit_exterior_uniqueness(bs, fixed_leaves, fixed_leaf_count, r, *rp, tol,
 		    fixed_hits, supported && exterior ? &*exterior : nullptr);
+	// A closed chart is diagnostic only. Report a private transaction
+	// and discard it before the production publication gate.
+	if (exterior && exterior->periodic_audit) {
+	    auto candidate = std::make_unique<brep_hit_workspace>();
+	    const bool accepted = exterior->supported && brep_exterior_partition(bs,
+		    fixed_leaves, fixed_leaf_count, r, *rp, tol, fixed_hits, *exterior, *candidate);
+	    struct bu_vls report = BU_VLS_INIT_ZERO;
+	    bu_vls_printf(&report, "BREP exterior audit origin=%.17g,%.17g,%.17g "
+		    "direction=%.17g,%.17g,%.17g pass=periodic fallback=%d detail=%d",
+		    V3ARGS(rp->r_pt), V3ARGS(rp->r_dir), prepared_fallback, prepared_uncertified_reason);
+	    brep_report_exterior_trial(report, exterior->supported, accepted, *candidate);
+	    exterior.reset();
+	}
 	// Never override a completed prepared, crack or recovery transaction.
 	if (exterior && exterior->supported) {
 	    const uint64_t start = sp::begin();

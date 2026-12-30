@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE MATTOCK PERIODIC INTERIOR STUDY
+
+* Implement opt-in periodic interior support on existing prepared
+  attempts only. Reuse the single-turn, four-sided loop and mapped
+  cell proof from exterior-periodic-audit. Require clean interior
+  hits on the closed face and keep both endpoints. No new solve,
+  seam ownership, wider join tolerance or extra uniqueness pairs
+  are needed for the twelve observed corrections.
+* Compare against exterior-unique across the full partition corpus
+  and ordinary renders. Verify both focused camera views against
+  the source and retain all earlier corrections, thin chords and
+  periodic refusals outside this scope. Measure the incremental
+  cost separately on the disputed shots and ordinary controls.
+* The two remaining large mattock problems are different. Check
+  whether face 32 admits a conservative loop closure before spending
+  work on two uniqueness pairs. Keep the bridged voids separate.
+
 2026-12-29 AFTER OPT-IN EXTERIOR UNIQUENESS RECOVERY
 
 * Keep exterior-unique opt-in. Retain the original prepared failure

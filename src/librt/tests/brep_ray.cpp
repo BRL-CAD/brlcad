@@ -20266,19 +20266,19 @@ prep_brep_test_solid(struct rt_i *rtip, ON_Brep *brep)
 }
 
 
-// Use an open cylinder patch to exercise the same cell proof as the
-// exterior resolver without relying on cleanup to trigger a request.
+// Exercise the cell proof independently of cleanup and routing.
 static bool
-check_revolution_trim_cells(rt_i *rtip, bool transpose)
+check_revolution_trim_cells(rt_i *rtip, bool transpose, bool closed)
 {
     const double radius = 3.0;
     const ON_Cylinder cylinder(ON_Circle(ON_xy_plane, radius), 2.0 * radius);
     auto *rev = cylinder.RevSurfaceForm(nullptr);
     if (!rev)
 	return false;
-    // A nonzero starting angle and a three-quarter turn produce four
-    // pieces with a different domain from the straight profile.
-    rev->m_angle.Set(ON_PI / 4.0, 7.0 * ON_PI / 4.0);
+    // Both sweeps have four angular pieces. Keep the open patch
+    // offset so its angle and curve parameter differ at both ends.
+    if (!closed)
+	rev->m_angle.Set(ON_PI / 4.0, 7.0 * ON_PI / 4.0);
     rev->ClearBoundingBox();
     if (!rev->SetDomain(0, -7.0, 11.0) || !rev->SetDomain(1, -4.0, 12.0) ||
 	    (transpose && !rev->Transpose())) {
@@ -20298,11 +20298,10 @@ check_revolution_trim_cells(rt_i *rtip, bool transpose)
     const auto *surface = ON_RevSurface::Cast(face.SurfaceOf());
     const int angular = transpose ? 1 : 0;
     const int profile = 1 - angular;
-    const auto probe = [&](const brep_surface_span &span) {
+    const auto probe = [&](const brep_surface_span &span, double fraction, bool reject) {
 	rt_brep_trace_local_root root = {};
 	root.span_index = span.span_index;
-	// A midpoint would be fixed under the nonlinear arc map.
-	root.uv[angular] = span.surface_domain[angular].ParameterAt(0.25);
+	root.uv[angular] = span.surface_domain[angular].ParameterAt(fraction);
 	root.uv[profile] = span.surface_domain[profile].Mid();
 	if (!surface->GetSurfaceParameterFromNurbFormParameter(root.uv[0], root.uv[1],
 		&root.surface_uv[0], &root.surface_uv[1]))
@@ -20317,7 +20316,10 @@ check_revolution_trim_cells(rt_i *rtip, bool transpose)
 	root.direction = root.normal_dot < 0.0 ? RT_BREP_TRACE_ENTERING : RT_BREP_TRACE_LEAVING;
 	root.dist = radius;
 	const auto result = _rt_brep_trim_cell_test(bs, origin, direction, &root);
-	if (!BU_STR_EQUAL(result.status, "inside") ||
+	if (reject)
+	    return BU_STR_EQUAL(result.status, "boundary");
+	if (!BU_STR_EQUAL(result.chart, closed ? "periodic-line" : "line-revolution") ||
+		!BU_STR_EQUAL(result.status, "inside") ||
 		!result.trim[angular].Includes(root.surface_uv[angular], true) ||
 		result.trim[angular].Includes(root.uv[angular]) ||
 		result.trim[profile] != result.nurbs[profile])
@@ -20326,12 +20328,35 @@ check_revolution_trim_cells(rt_i *rtip, bool transpose)
 	const auto rejected = _rt_brep_trim_cell_test(bs, origin, direction, &root);
 	return BU_STR_EQUAL(rejected.status, "parameter");
     };
-    const bool ok = surface && surface->m_bTransposed == transpose &&
+    // A midpoint would be fixed under the nonlinear arc map.
+    constexpr double fraction = 0.25;
+    bool ok = surface && surface->m_bTransposed == transpose &&
 	bs->surface_spans.size() == 4 &&
-	std::all_of(bs->surface_spans.begin(), bs->surface_spans.end(), probe);
+	std::all_of(bs->surface_spans.begin(), bs->surface_spans.end(),
+	    [&](const auto &span) { return probe(span, fraction, false); });
+    if (ok && closed) {
+	const auto &first = bs->surface_spans.front();
+	const double near_seam = 0.5 * BREP_UV_DIST_FUZZ / first.surface_domain[angular].Length();
+	ok = probe(first, near_seam, true) && probe(bs->surface_spans.back(), 1.0 - near_seam, true);
+	// The same rectangle cannot certify a seam traversed twice
+	// in the same direction. Change topology without moving the root.
+	auto *loop = face.OuterLoop();
+	ON_BrepTrim *seam = nullptr;
+	for (int i = 0; loop && i < loop->TrimCount(); ++i)
+	    if (loop->Trim(i)->IsSeam())
+		seam = loop->Trim(i);
+	if (seam) {
+	    seam->m_bRev3d = !seam->m_bRev3d;
+	    ok = ok && probe(first, fraction, true);
+	    seam->m_bRev3d = !seam->m_bRev3d;
+	} else {
+	    ok = false;
+	}
+    }
     free_solid(stp);
     if (!ok)
-	std::printf("FAIL: revolution trim enclosure transposed=%d\n", (int)transpose);
+	std::printf("FAIL: revolution trim enclosure transposed=%d closed=%d\n",
+	    (int)transpose, (int)closed);
     return ok;
 }
 
@@ -26853,8 +26878,10 @@ main(int argc, char **argv)
 
     if (status2_routing_only) {
 	const int status2_failures =
-	    !check_revolution_trim_cells(rtip, false) +
-	    !check_revolution_trim_cells(rtip, true) +
+	    !check_revolution_trim_cells(rtip, false, false) +
+	    !check_revolution_trim_cells(rtip, true, false) +
+	    !check_revolution_trim_cells(rtip, false, true) +
+	    !check_revolution_trim_cells(rtip, true, true) +
 	    check_status2_arc_parameter_map() +
 	    check_status2_proxy_parameter_map() +
 	    check_status2_polycurve_parameter_map() +

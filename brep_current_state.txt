@@ -11,6 +11,73 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS MATTOCK PERIODIC INTERIOR STUDY
+
+Use --crossing-study for the mapped root cells and the bench policy
+exterior-periodic-audit for private partitions. This adds
+LIBRT_BREP_EXTERIOR_AUDIT=periodic to exterior-unique. It can inspect
+a solve requested independently of the periodic observations. It
+cannot request a solve, publish a candidate or override a successful
+recovery. Read pass=periodic records in the exterior audit log.
+
+ETMattockHead.s face 5 is a one-turn ON_RevSurface with a straight
+profile from radius 16.4 to 18.2 mm. Its U domain ends at
+6.2831853071795898 and the angular sweep ends at 6.2831853071795862.
+Trims 30 and 32 traverse edge 22 oppositely. The high seam lies
+3.55e-15 inside the chart endpoint. The low-U end of the upper
+profile boundary also differs from the corner in V by 4.26e-14.
+The four trims are linear. Do not assume exact corner equality.
+
+Limit the study to clean interior hits. Require the existing direct
+line map, one full turn, no singular ends, strictly monotone axial
+height and positive dot product of the two endpoint radial vectors
+using interval bounds. This separates the entire linear profile
+from the axis. Inside one turn the height identifies the profile
+parameter and the angle has one representative away from the seam.
+
+Require a single outer loop of four linear sides in positive corner
+order. Check both ends of each side within the existing evaluation
+roundoff allowance for its domain. This bounds each entire segment
+and keeps the possible joins at the corners. Require the two seam
+sides on one two-trim edge in opposite senses. Use the inverse arc
+bracket on the whole tight root enclosure. Require strict clearance
+from all four chart sides beyond both the corner allowance and
+BREP_UV_DIST_FUZZ. Still require the independent interval parity,
+join limit, original trim status, regular coverage, ordered stream,
+spacing, midpoint and reverse checks. No seam ownership decisions.
+
+Windows depth 2, tolerance 0.0005 mm, both directions. Two survey
+lines and four offsets (0.00005 and 0.0005 mm per line) accounted
+for all twelve proposals. All 24 face 5 enclosures were inside.
+Minimum angular clearance exceeded 1.35227 radians and minimum
+profile clearance exceeded 2.89718. None of the unmapped angular
+intervals contained the corresponding original surface parameter.
+
+    Line family          shots   original stop      restored entry length
+    f10-8--1e-05             6   uniqueness             8.330008 mm
+    f11-28-1e-05             6   event class       35.341929-35.343367 mm
+
+The first family needs the existing adjacent pair proof on face 9.
+The second has regular coverage already. The two face 5 endpoints
+are retained in both. All proposed partitions matched both source
+directions within 3.12e-11 mm. Full M1917 replay repeated all twelve
+and left 40 nearby correct shots alone. The FCStd solid reproduced
+the references on all 26 lines. No other proposals and no published
+changes on the 1120 survey shots and 180 offsets. Ten discrepancies
+would remain in those samples, including the face 32 loop gap and
+the two bridged voids.
+
+Two 16 by 16 four-worker views with width 0.00001 mm used the
+survey origins and reverse origins as eye and look-at points.
+All 512 primitive rays produced private corrections that matched
+the FCStd solid in both directions within 3.10e-11 mm. Capture and
+pixel output stayed identical to exterior-unique. These views
+deliberately concentrate on the two failures.
+
+Open and closed cylinder fixtures cover both parameter orders and
+four angular pieces. Reject the wrong parameter chart, cells near
+either seam boundary and a repeated seam traversal with equal sense.
+
 2026-12-29 WINDOWS OPT-IN EXTERIOR UNIQUENESS RETRY
 
 Select exterior-unique in brep_capture.py or brep_replay.py. Only
