@@ -9,6 +9,23 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER THE MATTOCK BRIDGED VOID STUDY
+
+* Keep exterior-pairs opt-in with 78 discrepancies on the original
+  corpus. The private exterior-void-audit supports all four original
+  void corrections. It does not publish them.
+* Test whether the existing two deferred fold witnesses can prove
+  coverage of every unresolved box, including the 28 unsupported
+  offset shots. Compare with the bounded initial-pass proof.
+  Require unique ownership by interval containment, signed and
+  ordered crossings, trim clearance, agreement on both retained
+  endpoints and a matching reverse partition. Never rely on a
+  point estimate falling in the tighter fold interval.
+* Keep the single-interval face 27 boundary case as a refusal
+  control. Avoid relaxing the grazing threshold generally. The
+  54 original discrepancies without a prepared request still
+  require a separate routing investigation.
+
 2026-12-29 AFTER OPT-IN TWO-PAIR EXTERIOR RECOVERY
 
 * Retain exterior-pairs as an opt-in candidate. Require the six

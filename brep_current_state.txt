@@ -11,6 +11,98 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS MATTOCK BRIDGED VOID STUDY
+
+Use exterior-void-audit in the bench tools. It adds
+LIBRT_BREP_EXTERIOR_AUDIT=voids to exterior-pairs and replays
+the initial and deferred fold passes privately. No publication,
+new production solve or change in production tolerances.
+
+The last four mattock discrepancies are two lines shot both ways.
+On f27-19--1e-05, face 27 cuts out 6.195392 mm, from 689.792380
+to 695.987772 mm. On f30-27--1e-05, face 30 cuts out 3.075295 mm,
+from 691.290751 to 694.366046 mm. The forward fast pass sees one
+of the two crossings on face 27 and both on face 30. Neither pair
+survives cleanup. The prepared pass has all four local roots on
+each shot including the outer endpoints on faces 20 and 18.
+
+Rechecked the FCStd solid in both directions, including the stored
+face 30 UV witnesses. At every prepared root the original surface
+agrees with the expected endpoint to within 4.8e-9 mm along the
+ray and the source face classifier returns inside. The shallow
+pair has absolute normal dot between 6.18e-6 and 1.31e-5, below
+the grazing cutoff of 1.7453e-5. The voids are real.
+
+For the private trial require two prior endpoints, four local
+roots, two regular boxes and at most four unmatched corrector
+boxes. Use the original normalized bounds to restrict the two
+interval Bernstein residuals. Reuse scalar, vector and rotated
+hull exclusion on closed subboxes. The diagnostic caps visits
+at seven per box. Exhaustion gives no proof. In the audit log
+corrector and control give box index, visited count and exclusion.
+
+    Face   Span   Correctors   Visits per box    Unique boxes
+      27     30            4      5, 1, 1, 5                2
+      30     33            2            1, 1                2
+
+The above holds in both directions. All twelve unmatched boxes
+were excluded. All eight negative controls survived exclusion
+and the existing uniqueness proof succeeded on each. Face 27
+needed no further uniqueness splits. Face 30 needed two per
+root. After removing excluded boxes, the rebuilt regular stream
+checks four distinct root owners and four consistent directions.
+
+Only in the private study, allow a nonzero shallow clean hit
+with proved determinant sign and agreeing direction. Retain
+the usual cutoff on near hits. The original near-trim check
+stops on indeterminate-trim-cell. Test parity on the whole
+root enclosure. On the face 30 line the face 20 entry is near
+U=1.000000805. The positive V parity ray approaches a join
+within its connector allowance. Switching to positive U proves
+inside with the same join allowance and shared work budget.
+
+Read cell as face, local distance, lower and upper distances,
+normal dot, parity and direction. Compare ordered intervals
+when support=1 on the initial pass. The trial never publishes
+a replacement, so accepted stays zero. Preserve the old first
+and last distances and insert the two supported interior
+distances for comparison with the source.
+
+The full M1917 database and the survey agree on all four private
+corrections within 3.04e-9 mm of both source references. The
+other twelve nearby controls remain correct. Over 1120 mattock
+survey and 180 previous offset shots, only those four gave a
+supported replacement. Audit on and off produced identical
+published endpoints and decisions.
+
+Additional stress test outside the 20028-shot baseline. Translate
+each line along the first projected face normal in both senses by
+0.00000025, 0.0000005 and 0.000001 through 0.000008 mm in steps of
+0.000001 mm. Recompute UV witnesses on the source faces. Confirm
+the partitions using the solid classifier from both origins.
+
+Of 40 lines, 39 still cross a void. Production bridges all 78
+shots. The diagnostic supports 50 shots, always in opposite pairs,
+all matching both source references within 5.31e-9 mm. Refusals
+split into twelve reaching the exclusion budget, ten failing to
+exclude a uniqueness sibling and six exceeding the four-corrector
+cap. The last line, face 27 at -0.000008 mm, loses the second
+face crossing at the trim. Direct source intersections in both
+directions give one interval ending at 688.782101 mm. Production
+ends at 697.094230 mm. The diagnostic refuses this separate error.
+
+The deferred fold pass already reports two completed witnesses
+per original shot and per additional two-interval shot. Their
+distance midpoints agree with the source to within 6.90e-9 mm.
+All eight original fold enclosures and all 100 corresponding
+enclosures on supported offset shots are strictly inside the
+initial unique root enclosures in U, V and distance with matching
+orientation. Four of eight original local point estimates and
+75 of 156 additional ones lie outside the much tighter fold
+distance intervals by up to 3.41e-9 mm. Match enclosures for
+ownership. The presence of two witnesses alone does not exclude
+other roots or authorize a replacement.
+
 2026-12-29 WINDOWS OPT-IN TWO-PAIR EXTERIOR RECOVERY
 
 Use exterior-pairs with brep_capture.py or brep_replay.py. This

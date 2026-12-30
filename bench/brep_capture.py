@@ -50,6 +50,7 @@ NEAR_HIT_UNIQUE = dict(GRAZING_SINGLETON, NEAR_HIT_RECOVERY="unique")
 EXTERIOR_TRANSFER = dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="transfer")
 EXTERIOR_UNIQUE = dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="unique")
 EXTERIOR_PERIODIC = dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="periodic")
+EXTERIOR_PAIRS = dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="pairs")
 POLICIES = {
     "base": {},
     "fast": {"SOLVER": "fast"},
@@ -73,7 +74,8 @@ POLICIES = {
     "exterior-transfer": EXTERIOR_TRANSFER,
     "exterior-unique": EXTERIOR_UNIQUE,
     "exterior-periodic": EXTERIOR_PERIODIC,
-    "exterior-pairs": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="pairs"),
+    "exterior-pairs": EXTERIOR_PAIRS,
+    "exterior-void-audit": dict(EXTERIOR_PAIRS, EXTERIOR_AUDIT="voids"),
     "exterior-join-audit": dict(EXTERIOR_PERIODIC, EXTERIOR_AUDIT="join"),
     "exterior-periodic-audit": dict(EXTERIOR_UNIQUE, EXTERIOR_AUDIT="periodic"),
     "exterior-unique-audit": dict(EXTERIOR_TRANSFER, EXTERIOR_AUDIT="1"),
