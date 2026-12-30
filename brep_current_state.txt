@@ -11,6 +11,86 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OPT-IN CROSSING CONFLICT RECOVERY
+
+Use exterior-conflict with brep_capture.py or brep_replay.py.
+It sets LIBRT_BREP_EXTERIOR_RECOVERY=conflict on the same base
+as exterior-fold. The default remains unchanged.
+
+The 54 discrepancies without prepared work were 27 lines shot
+both ways. Cleanup retained a trimmed near miss instead of a
+discarded interior crossing in 24 shots on the cotter, filler
+and unit cam. On the gear, eight near misses displaced an end
+of a chord with a clean crossing on the adjacent face. Another
+20 shots lost a whole chord when cleanup discarded a near miss
+and an interior crossing of the same sense on different faces.
+
+The other two shots are a reference error on CANFiller.s at
+v262-57-6-2. The source line query missed the exit and the
+midpoint classifier missed the 0.001795656 mm chord. The fast
+hits were correct. The oblique fixture now includes oriented
+source UV witnesses on faces 12 and 11. For a two-face witness
+brep_fcstd_check.py requires interior transverse entry and exit
+and checks complete alternating intersections along Y and the
+space diagonal at the three quartiles and just outside each end.
+Reject intervening cuts. Retain the single-face witness format.
+
+Request witnesses only for these conflicting observations on a
+supported correction risk when ordinary routing stopped without
+a solve and no local repair succeeded. Run one prepared pass per
+direction without deferred folds. Require complete span and box
+coverage, distinct root ownership and a signed tight enclosure
+inside each parent. Allow at most two bounded uniqueness retries
+and share 64 subdivision visits across all unowned corrector
+boxes per direction. Even immediate exclusions cost one visit.
+Keep the older two-fold void limits separate.
+
+Check trim parity in the original chart for both interior and
+exterior roots. Periodic line revolutions need a regular single
+turn and strict seam clearance. Match every raw observation to
+a distinct proven root of the same trim class. Require resolved
+alternating crossings and gaps. Replace one proven exterior miss
+or insert one same-face pair, retaining all other hits exactly.
+Confirm both inventories on the reversed line before publication.
+Any inconclusive check preserves prior output.
+
+Depth 2, model tolerance 0.0005 mm, comparison limit 0.000005 mm.
+Both policies below use the corrected source reference.
+
+    Sample                       shots   fold errors   conflict errors
+    Oblique survey               12312            34                10
+    Earlier mattock offsets        180             0                 0
+    Gear rotation                  350            28                10
+    Gear holdout                   140            10                 0
+    Earlier nine parts            7046             0                 0
+    Total                        20028            72                20
+
+Exactly 52 extra forward solves corrected 52 shots. The largest
+changed endpoint error was 5.44e-8 mm. Recovered gear chords
+range from 0.068847 to 0.260615 mm. All 1076 shots containing a
+reference chord at most 0.032 mm were unchanged, including two
+existing cotter discrepancies. The 418 analytic results agree
+between policies, with 380 of 380 matches above threshold and
+15 of 38 at or below it. The 96 mattock stress shots were also
+unchanged, including the two face 27 boundary discrepancies.
+
+Full database replay of bench/brep_m1917_oblique.csv improved
+from 92 to 144 matches in 150 shots, including all 54 targets.
+Three four-worker 8 by 8 close-ups of width 0.000002 mm at
+f8-30--1e-05, f49-12--0.0005 and f40-16--0.0005-angle99
+corrected all 192 shots against both source directions.
+
+Across 18 four-worker 64 by 64 views, three of 22654 primitive
+results changed, all on the unit cam. Both directions on the
+original solid and full database confirmed all three corrections.
+Only one pixel changed, at azimuth 129 and elevation -19.
+Two repeats with capture off matched each policy's pixels. Total
+wall time was 43.38 s for fold and 43.64 s for conflict. Other
+work overlapped, so the 0.6 percent difference is indicative.
+On just the 52 corrected shots, five warm repeats gave median
+total shot times of 990 and 1428 ms respectively. The extra
+proof is expensive where triggered.
+
 2026-12-29 WINDOWS OPT-IN DEFERRED FOLD RECOVERY
 
 Use exterior-fold with brep_capture.py or brep_replay.py. This sets

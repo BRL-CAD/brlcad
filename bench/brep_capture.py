@@ -76,6 +76,7 @@ POLICIES = {
     "exterior-periodic": EXTERIOR_PERIODIC,
     "exterior-pairs": EXTERIOR_PAIRS,
     "exterior-fold": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="fold"),
+    "exterior-conflict": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="conflict"),
     "exterior-void-audit": dict(EXTERIOR_PAIRS, EXTERIOR_AUDIT="voids"),
     "exterior-join-audit": dict(EXTERIOR_PERIODIC, EXTERIOR_AUDIT="join"),
     "exterior-periodic-audit": dict(EXTERIOR_UNIQUE, EXTERIOR_AUDIT="periodic"),

@@ -271,20 +271,52 @@ brep_retain_void_hits(const Hits &prior, Hits &result, const Roots &roots, doubl
 }
 
 
+template <typename Root>
+inline bool
+brep_opposite_root(const Root &root, const Root &other)
+{
+    return other.face == root.face && other.direction != root.direction &&
+	other.bound.minimum <= -root.bound.minimum && other.bound.maximum >= -root.bound.maximum;
+}
+
+
+// The exterior and interior inventories are disjoint. A raw
+// observation must have exactly one owner, used only once.
+template <typename Hits, typename Roots>
+inline bool
+brep_distinct_root_matches(const Hits &raw, const Roots &inside, const Roots &outside, double tolerance)
+{
+    std::vector<const typename Roots::value_type *> used;
+    for (const auto &hit : raw) {
+	const typename Roots::value_type *matched = nullptr;
+	for (const auto &root : hit.trimmed ? outside : inside) {
+	    if (!brep_matches_bound(hit, root, tolerance))
+		continue;
+	    if (matched)
+		return false;
+	    matched = &root;
+	}
+	if (!matched || std::find(used.begin(), used.end(), matched) != used.end())
+	    return false;
+	used.push_back(matched);
+    }
+    return true;
+}
+
+
 // Consume the reverse proof only after aligning the signed intervals.
 // A matching point estimate cannot bridge disjoint enclosures.
 template <typename Hits, typename Roots>
 inline bool
-brep_reverse_void_matches(const Hits &result, const Roots &forward, Roots &reverse, double tolerance)
+brep_reverse_stream_matches(const Hits &result, const Roots &forward, Roots &reverse, double tolerance)
 {
-    if (forward.size() != BREP_VOID_CROSSINGS || reverse.size() != forward.size())
+    if (forward.empty() || reverse.size() != forward.size())
 	return false;
     std::reverse(reverse.begin(), reverse.end());
     for (size_t i = 0; i < forward.size(); ++i) {
 	auto &other = reverse[i];
 	const auto &root = forward[i];
-	if (other.face != root.face || other.direction == root.direction ||
-		other.bound.minimum > -root.bound.minimum || other.bound.maximum < -root.bound.maximum)
+	if (!brep_opposite_root(root, other))
 	    return false;
 	other.bound = {-other.bound.maximum, -other.bound.minimum};
 	other.direction = root.direction;

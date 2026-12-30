@@ -1549,6 +1549,17 @@ check_brep_recovery()
 	opposite.insert(opposite.begin(), {{-hit.dist, -hit.dist}, hit.face,
 		hit.direction == entry ? exit : entry, false});
     }
+    // Trimmed observations need their own exterior proof. Reject
+    // duplicated observations, duplicate owners and wrong senses.
+    const partition observed = {miss, separated.front()};
+    auto wrong = miss;
+    wrong.direction = entry;
+    if (!brep_distinct_root_matches(observed, support, exterior, tolerance) ||
+	    brep_distinct_root_matches(observed, support, ambiguous, tolerance) ||
+	    brep_distinct_root_matches(observed, exterior, support, tolerance) ||
+	    brep_distinct_root_matches(partition{wrong}, support, exterior, tolerance) ||
+	    brep_distinct_root_matches(partition{miss, miss}, support, exterior, tolerance))
+	return false;
     partition candidate = separated;
     auto shifted = separated.front();
     shifted.dist += thin;
@@ -1562,8 +1573,8 @@ check_brep_recovery()
     auto disjoint = opposite;
     disjoint.front().bound.minimum += thin;
     disjoint.front().bound.maximum += thin;
-    if (!brep_reverse_void_matches(candidate, support, opposite, tolerance) ||
-	    brep_reverse_void_matches(candidate, support, disjoint, tolerance))
+    if (!brep_reverse_stream_matches(candidate, support, opposite, tolerance) ||
+	    brep_reverse_stream_matches(candidate, support, disjoint, tolerance))
 	return false;
     support[2] = support.front();
     if (brep_retain_void_hits(bridge, candidate, support, tolerance))

@@ -9,6 +9,21 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER OPT-IN CROSSING CONFLICT RECOVERY
+
+* Keep exterior-conflict opt-in. The 54 discrepancies without
+  prepared work are accounted for. Preserve the corrected filler
+  reference and the additional oblique fixture lines.
+* All 20 remaining discrepancies in 20028 shots already request
+  certification. Ten stop at event classification, six at
+  uniqueness, two at the refinement budget and two at the
+  surface box limit. Start with the missing gear interval on
+  f40-16--1e-05-angle90 in both directions. Check whether the
+  existing prepared trace can support the bounded coverage proof
+  before considering any increase in limits or preparation depth.
+* Keep the separate mattock boundary control, below-threshold
+  analytic cases, Linux tests and performance qualification open.
+
 2026-12-29 AFTER OPT-IN DEFERRED FOLD RECOVERY
 
 * Keep exterior-fold opt-in. The two-fold mattock investigation
