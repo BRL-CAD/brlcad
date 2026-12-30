@@ -9,6 +9,22 @@ Status source: brep_current_state.txt
 CURRENT BASELINE
 ----------------
 
+2026-12-29 AFTER OPT-IN TWO-PAIR EXTERIOR RECOVERY
+
+* Retain exterior-pairs as an opt-in candidate. Require the six
+  corrected shots, the 256-ray f11-9 view and all earlier controls.
+  Keep independent trim exclusion tied to the paired near miss.
+* Investigate the four remaining mattock shots on f27-19--1e-05
+  and f30-27--1e-05. The two lines bridge 6.195392 and 3.075295 mm
+  of void respectively. Check the two clean local roots on each
+  face against the source. Test whether the nearby unmatched
+  corrector boxes can be conservatively excluded and whether the
+  complete stream then recovers both void boundaries. Keep this
+  separate from the near-miss recovery policy.
+* Of 78 outstanding discrepancies, 54 have no prepared request.
+  These include 20 gear shots missing a chord. Address routing
+  separately before considering a wider uniqueness budget.
+
 2026-12-29 AFTER THE MATTOCK FACE 32 TRIM JOIN STUDY
 
 * Test opt-in recovery of two adjacent pairs on an existing

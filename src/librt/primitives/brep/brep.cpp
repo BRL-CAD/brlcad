@@ -24408,7 +24408,7 @@ brep_unmatched_grazing(const brep_hit &lost, const struct xray &ray, bool single
 }
 
 
-enum class brep_exterior_policy { disabled, guarded, transfer, unique, periodic };
+enum class brep_exterior_policy { disabled, guarded, transfer, unique, periodic, pairs };
 
 
 static brep_exterior_policy
@@ -24416,6 +24416,8 @@ brep_exterior_recovery_policy()
 {
     static const auto policy = []() {
 	const char *setting = getenv("LIBRT_BREP_EXTERIOR_RECOVERY");
+	if (setting && BU_STR_EQUAL(setting, "pairs"))
+	    return brep_exterior_policy::pairs;
 	if (setting && BU_STR_EQUAL(setting, "periodic"))
 	    return brep_exterior_policy::periodic;
 	if (setting && BU_STR_EQUAL(setting, "unique"))
@@ -24451,10 +24453,18 @@ brep_exterior_audit_mode()
 
 
 static bool
-brep_exterior_unique_enabled()
+brep_exterior_periodic_enabled()
 {
     const auto policy = brep_exterior_recovery_policy();
-    return policy == brep_exterior_policy::unique || policy == brep_exterior_policy::periodic;
+    return policy == brep_exterior_policy::periodic || policy == brep_exterior_policy::pairs;
+}
+
+
+static bool
+brep_exterior_unique_enabled()
+{
+    return brep_exterior_recovery_policy() == brep_exterior_policy::unique ||
+	brep_exterior_periodic_enabled();
 }
 
 
@@ -24477,6 +24487,7 @@ struct brep_exterior_recovery {
     std::vector<brep_hit> raw;
     std::vector<brep_near_recovery::endpoint> interior;
     std::vector<brep_near_recovery::endpoint> misses;
+    std::optional<size_t> paired_miss;
     bool periodic = false;
     bool supported = false;
 };
@@ -45926,7 +45937,7 @@ brep_exterior_request(const brep_specific *bs, brep_exterior_recovery &request,
 	    return false;
 	if (brep_periodic_trim_chart(*hit.face)) {
 	    const bool audit = brep_exterior_audit_mode() == brep_exterior_audit::periodic;
-	    if ((!audit && brep_exterior_recovery_policy() != brep_exterior_policy::periodic) ||
+	    if ((!audit && !brep_exterior_periodic_enabled()) ||
 		    !transfer || hit.hit != brep_hit::CLEAN_HIT || hit.trimmed)
 		return false;
 	    request.periodic = true;
@@ -46171,22 +46182,25 @@ brep_regular_trim_support(const struct brep_specific *bs, const ON_Ray &ray,
 	const double gap_limit = BREP_DIRECT_EVALUATION_ULPS * DBL_EPSILON * scale;
 	remaining -= visited;
 	const bool agreed = status >= 0 && status == root.trim_status;
-	if (!agreed || gap > gap_limit) {
-	    // Only the private join study may replace the roundoff
-	    // check, and only for a miss agreed on by both classifiers.
-	    const bool audit = agreed && status == 1 && report && exterior &&
+	// The extra pair always needs an independent exclusion, even
+	// for an exact join. No other production root gets this exception.
+	const bool paired = exterior && exterior->paired_miss == i;
+	if (paired || !agreed || gap > gap_limit) {
+	    const bool audit = report && exterior &&
 		brep_exterior_audit_mode() == brep_exterior_audit::join;
 	    ON_BoundingBox hull;
-	    if (!audit || !brep_trim_hull_excludes(face, cell, remaining, hull)) {
+	    if (!agreed || status != 1 || (!paired && !audit) ||
+		    !brep_trim_hull_excludes(face, cell, remaining, hull)) {
 		if (report)
 		    bu_vls_printf(report, " trim_stop=%d,%s,%d,%.17g,%.17g",
 			root.face_index, parity, root.trim_status, gap, gap_limit);
 		return false;
 	    }
-	    bu_vls_printf(report, " outside=%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,"
-		    "%.17g,%.17g,%.17g,%.17g", root.face_index, gap, gap_limit,
-		    cell[0].Min(), cell[0].Max(), cell[1].Min(), cell[1].Max(),
-		    hull.m_min.x, hull.m_max.x, hull.m_min.y, hull.m_max.y);
+	    if (report)
+		bu_vls_printf(report, " outside=%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,"
+			"%.17g,%.17g,%.17g,%.17g", root.face_index, gap, gap_limit,
+			cell[0].Min(), cell[0].Max(), cell[1].Min(), cell[1].Max(),
+			hull.m_min.x, hull.m_max.x, hull.m_min.y, hull.m_max.y);
 	}
 	if (status == 1) {
 	    if (root.hit_class != brep_hit::CLEAN_MISS && root.hit_class != brep_hit::NEAR_MISS)
@@ -46541,12 +46555,13 @@ brep_try_unique_replay(const struct brep_specific *bs, const ON_Ray &ray,
 }
 
 
-// Each pair must describe one root on one span. Only the diagnostic
-// considers a second pair. Compact the stream after proving both.
+// Each pair must describe one root on one span. Compact only after
+// proving all pairs. Production must also identify the paired miss
+// for independent trim exclusion before accepting a second pair.
 static bool
 brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
     const ON_Ray &ray, const bn_tol *tol, rt_brep_shot_trace &trace,
-    const brep_event_retry &bounds)
+    const brep_event_retry &bounds, brep_exterior_recovery *production = nullptr)
 {
     if (trace.stored_surface_boxes == trace.stored_local_roots)
 	return brep_rebuild_unique_events(report, bs, ray, tol, trace, bounds);
@@ -46563,6 +46578,9 @@ brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
 	    trace.surface_krawczyk_boxes + 2 * pairs != trace.stored_surface_boxes)
 	return false;
 
+    const bool require_miss = production && pairs == max_pairs;
+    if (require_miss && brep_exterior_recovery_policy() != brep_exterior_policy::pairs)
+	return false;
     size_t second[max_pairs];
     size_t proved = 0;
     const auto eligible = [](const rt_brep_trace_surface_box &box) {
@@ -46581,9 +46599,16 @@ brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
 	    return false;
 	for (size_t j = 0; j < trace.stored_local_roots; ++j) {
 	    const auto &root = trace.local_roots[j];
-	    if (brep_prepared_box_matches_local_root(a, root, ray, tol) !=
-		    brep_prepared_box_matches_local_root(b, root, ray, tol))
+	    const bool matches = brep_prepared_box_matches_local_root(a, root, ray, tol);
+	    if (matches != brep_prepared_box_matches_local_root(b, root, ray, tol))
 		return false;
+	    // Box order need not follow ray order. Save the local index,
+	    // which survives compaction of the surface box array below.
+	    if (require_miss && matches && root.hit_class == brep_hit::NEAR_MISS) {
+		if (production->paired_miss)
+		    return false;
+		production->paired_miss = j;
+	    }
 	}
 	if (!brep_resolve_unique_box(report, bs, ray, tol, trace, i,
 		bounds.boxes[i], &bounds.boxes[i + 1]))
@@ -46591,7 +46616,7 @@ brep_rebuild_exterior_events(struct bu_vls *report, const brep_specific *bs,
 	++i;
 	second[proved++] = i;
     }
-    if (proved != pairs)
+    if (proved != pairs || (require_miss && !production->paired_miss))
 	return false;
     while (proved) {
 	const size_t index = second[--proved];
@@ -46896,15 +46921,14 @@ brep_try_prepared_partition(const struct brep_specific *bs,
 	brep_shot_profile_observe_prepared_result(&trace, fallback);
 
     // All consumers of the original prepared trace are done. Reuse
-    // this private workspace for at most one root, without changing
+    // this private workspace for bounded recovery, without changing
     // the fallback or granting publication to the prepared pass.
     if (exterior && bounded && (!recovery || !recovery->near_retry)) {
 	const bool retry = retry_exterior && uniqueness &&
 	    !trace.stored_surface_singular_spans && !trace.surface_singular_span_overflow &&
-	    !trace.surface_singular_span_failures && !trace.surface_fold_roots &&
-	    trace.stored_surface_boxes <= trace.stored_local_roots + 1;
+	    !trace.surface_singular_span_failures && !trace.surface_fold_roots;
 	if (fallback == RT_BREP_PREPARED_FALLBACK_EVENT_CLASS ||
-		(retry && brep_rebuild_exterior_events(nullptr, bs, ray, tol, trace, bounds)))
+		(retry && brep_rebuild_exterior_events(nullptr, bs, ray, tol, trace, bounds, exterior)))
 	    exterior->supported = brep_regular_trim_support(bs, ray, trace,
 		    exterior->interior, exterior);
     }
@@ -53056,7 +53080,7 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	// The diagnostic shares the periodic proof but has no authority
 	// to publish. Discard its private candidate before publication.
 	if (exterior && exterior->periodic &&
-		brep_exterior_recovery_policy() != brep_exterior_policy::periodic) {
+		!brep_exterior_periodic_enabled()) {
 	    auto candidate = std::make_unique<brep_hit_workspace>();
 	    const bool accepted = exterior->supported && brep_exterior_partition(bs,
 		    fixed_leaves, fixed_leaf_count, r, *rp, tol, fixed_hits, *exterior, *candidate);
@@ -53076,7 +53100,9 @@ brep_geometry_shot(struct soltab *stp, struct xray *rp,
 	    if (accepted) {
 		sp::record(sp::recovery_success);
 		if (capture) {
-		    if (exterior->periodic)
+		    if (exterior->paired_miss)
+			capture->published = "exterior-pairs";
+		    else if (exterior->periodic)
 			capture->published = "exterior-periodic";
 		    else
 			capture->published = prepared_fallback == RT_BREP_PREPARED_FALLBACK_UNCERTIFIED ?

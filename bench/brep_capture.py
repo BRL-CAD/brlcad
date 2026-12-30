@@ -73,6 +73,7 @@ POLICIES = {
     "exterior-transfer": EXTERIOR_TRANSFER,
     "exterior-unique": EXTERIOR_UNIQUE,
     "exterior-periodic": EXTERIOR_PERIODIC,
+    "exterior-pairs": dict(NEAR_HIT_UNIQUE, EXTERIOR_RECOVERY="pairs"),
     "exterior-join-audit": dict(EXTERIOR_PERIODIC, EXTERIOR_AUDIT="join"),
     "exterior-periodic-audit": dict(EXTERIOR_UNIQUE, EXTERIOR_AUDIT="periodic"),
     "exterior-unique-audit": dict(EXTERIOR_TRANSFER, EXTERIOR_AUDIT="1"),

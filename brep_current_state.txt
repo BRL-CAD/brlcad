@@ -11,6 +11,79 @@ as the authoritative continuation log until all acceptance gates pass.
 CURRENT PHASE
 -------------
 
+2026-12-29 WINDOWS OPT-IN TWO-PAIR EXTERIOR RECOVERY
+
+Use exterior-pairs with brep_capture.py or brep_replay.py. This
+changes LIBRT_BREP_EXTERIOR_RECOVERY from periodic to pairs. The
+default and the private exterior-join-audit remain unchanged.
+
+On an existing prepared uniqueness failure, allow at most two
+pairs of adjacent boxes. Both boxes in a pair must match the same
+single local root on the same span at the same depth. Prove each
+union contains exactly one regular root before compacting the
+private array. For two pairs require exactly one paired near miss.
+Keep its local root index across compaction so either order works.
+
+That particular miss must pass the padded trim control exclusion
+described below, even for an exact join. Retain parity, trim-tree
+agreement and all connector checks. Other roots retain the usual
+roundoff limit. Require the complete regular stream, ordered and
+separated interior intervals, prior endpoints and matching reverse
+observations. Publish exterior-pairs only on success. Retain the
+initial prepared outcome and counters.
+
+Windows depth 2, tolerance 0.0005 mm, both directions per line
+
+    Sample                       shots   periodic errors   pairs errors
+    Oblique survey               12312                42             40
+    Mattock offsets                180                 4              0
+    Gear rotation and offsets      490                38             38
+    Earlier nine parts            7046                 0              0
+    Total                        20028                84             78
+
+Only the predicted six fast shots changed. No extra prepared
+requests. Preserved the 21 earlier uniqueness and twelve periodic
+recoveries. The full M1917 database repeated all six corrections
+and kept all 20 nearby controls. Each correction recovered
+43.124065 mm at entry with the same exit. The endpoints matched
+the private trial exactly and both source references within
+2.3e-13 mm. Ordinary partition replay with capture off agreed
+within 1e-11 mm for all 26 shots under each policy.
+
+All 1074 shots with a reference chord up to 0.032 mm retained
+the same results. Two cotter shots on f33-16--1e-05 preserve
+the short interval but still start the second interval too late.
+Analytic results matched between policies on all 418 shots,
+including 380 correct above tolerance and 15 of 38 correct at
+or below tolerance.
+
+All 256 rays in the four-worker 16 by 16 f11-9 close-up published
+exterior-pairs and changed pixels. Each matched fresh FCStd
+references from both directions within 9.1e-14 mm. The four earlier
+close-ups preserved all 1024 partitions and pixels. The 18 ordinary
+four-worker 64 by 64 renders of six parts matched in all 22654
+primitive results and all pixel bytes. No ordinary rays published
+exterior-pairs. With other tests running, total render wall time
+was 23.54 s for periodic and 23.05 s for pairs. Repeating in
+reverse policy order without other tests gave 30.61 and 32.07 s.
+Accumulated primitive time in that repeat was 21.34 and 19.99 s.
+These runs do not establish an ordinary render speed change.
+
+Warm ETMattockHead.s accumulated shot times in ms. Alternate
+first policy across eight pairs. Warm one line per sample and
+take the median within each run, then across runs. Exclude
+preparation and startup.
+
+    Sample                  shots    passes    periodic     pairs
+    Disputed lines              6        64       2.069     3.792
+    Nearby correct shots       20        12       0.319     0.306
+    Ordinary grid             864         3       2.969     2.780
+
+The six corrected shots cost 83 percent more by medians, slower
+in seven of eight pairs. Nearby controls split four to four.
+Grid results varied considerably between runs. Treat the small
+differences on controls and ordinary rays as inconclusive.
+
 2026-12-29 WINDOWS MATTOCK FACE 32 TRIM JOIN STUDY
 
 exterior-join-audit adds LIBRT_BREP_EXTERIOR_AUDIT=join to
