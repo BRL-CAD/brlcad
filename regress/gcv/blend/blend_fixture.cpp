@@ -16,10 +16,16 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "bu/app.h"
+#include "bu/log.h"
+#include "bu/str.h"
+#include "raytrace.h"
+#include "rt/geom.h"
 
 namespace {
 
@@ -53,7 +59,9 @@ constexpr uint64_t POINT_CLOUD_LAYER_ADDRESS = 0x1b000;
 constexpr uint64_t POINT_POSITION_ADDRESS = 0x1c000;
 constexpr uint64_t POINT_RADIUS_ADDRESS = 0x1d000;
 constexpr size_t ID_NAME_SIZE = 66;
-constexpr uint32_t TETRAHEDRON_VERTEX_COUNT = 4;
+constexpr uint32_t MESH_VERTEX_COUNT = 4;
+constexpr uint32_t QUAD_FACE_COUNT = 1;
+constexpr size_t QUAD_TRIANGLE_COUNT = 2;
 constexpr uint32_t TETRAHEDRON_FACE_COUNT = 4;
 constexpr uint32_t SURFACE_POINT_COUNT_U = 4;
 constexpr uint32_t SURFACE_POINT_COUNT_V = 4;
@@ -628,13 +636,13 @@ make_knots()
 }
 
 static std::vector<unsigned char>
-make_mesh()
+make_mesh(bool quad)
 {
     std::vector<unsigned char> mesh;
     append_fixed_text(mesh, "METetrahedronMesh", ID_NAME_SIZE);
     mesh.insert(mesh.end(), 2, 0);
-    append_u32(mesh, TETRAHEDRON_VERTEX_COUNT);
-    append_u32(mesh, TETRAHEDRON_FACE_COUNT);
+    append_u32(mesh, MESH_VERTEX_COUNT);
+    append_u32(mesh, quad ? QUAD_FACE_COUNT : TETRAHEDRON_FACE_COUNT);
     append_u32(mesh, 0);
     append_u32(mesh, 0);
     append_u64(mesh, VERTEX_ADDRESS);
@@ -645,14 +653,16 @@ make_mesh()
 }
 
 static std::vector<unsigned char>
-make_vertices()
+make_vertices(bool quad)
 {
-    const std::array<std::array<float, 3>, 4> coordinates = {{
+    std::array<std::array<float, 3>, MESH_VERTEX_COUNT> coordinates = {{
 	{{0.0f, 0.0f, 0.0f}},
 	{{1.0f, 0.0f, 0.0f}},
 	{{0.0f, 1.0f, 0.0f}},
 	{{0.0f, 0.0f, 1.0f}}
     }};
+    if (quad)
+	coordinates.back() = {{1.0f, 1.0f, 0.0f}};
     std::vector<unsigned char> vertices;
     for (const auto &coordinate : coordinates) {
 	for (float value : coordinate)
@@ -662,34 +672,37 @@ make_vertices()
 }
 
 static std::vector<unsigned char>
-make_faces()
+make_faces(bool quad)
 {
-    const std::array<std::array<uint32_t, 4>, 4> indices = {{
+    std::array<std::array<uint32_t, 4>, TETRAHEDRON_FACE_COUNT> indices = {{
 	{{0, 2, 1, 0}},
 	{{0, 1, 3, 0}},
 	{{1, 2, 3, 0}},
 	{{2, 0, 3, 0}}
     }};
+    if (quad)
+	indices.front() = {{0, 1, 3, 2}};
+    const size_t face_count = quad ? QUAD_FACE_COUNT : TETRAHEDRON_FACE_COUNT;
     std::vector<unsigned char> faces;
-    for (const auto &face : indices) {
-	for (uint32_t index : face)
+    for (size_t face = 0; face < face_count; ++face) {
+	for (uint32_t index : indices[face])
 	    append_u32(faces, index);
     }
     return faces;
 }
 
 static std::vector<unsigned char>
-make_fixture()
+make_fixture(bool quad)
 {
     std::vector<unsigned char> file;
     append_text(file, "BLENDER-v300");
     append_block(file, "OB", OBJECT_ADDRESS, STRUCTURE_OBJECT, 1,
 	make_object("Tetrahedron", MESH_ADDRESS));
-    append_block(file, "ME", MESH_ADDRESS, STRUCTURE_MESH, 1, make_mesh());
+    append_block(file, "ME", MESH_ADDRESS, STRUCTURE_MESH, 1, make_mesh(quad));
     append_block(file, "DATA", VERTEX_ADDRESS, STRUCTURE_VERTEX,
-	TETRAHEDRON_VERTEX_COUNT, make_vertices());
+	MESH_VERTEX_COUNT, make_vertices(quad));
     append_block(file, "DATA", FACE_ADDRESS, STRUCTURE_FACE,
-	TETRAHEDRON_FACE_COUNT, make_faces());
+	quad ? QUAD_FACE_COUNT : TETRAHEDRON_FACE_COUNT, make_faces(quad));
     append_block(file, "OB", CURVE_OBJECT_ADDRESS, STRUCTURE_OBJECT, 1,
 	make_object("NurbsSurface", CURVE_ADDRESS));
     append_block(file, "OB", METABALL_OBJECT_ADDRESS, STRUCTURE_OBJECT, 1,
@@ -750,15 +763,57 @@ make_fixture()
     return file;
 }
 
+static int
+check_mesh(const char *filename, size_t expected_faces)
+{
+    std::unique_ptr<db_i, decltype(&db_close)> database(
+	db_open(filename, DB_OPEN_READONLY), db_close);
+    if (!database || db_dirbuild(database.get()) < 0) {
+	bu_log("BLEND regression could not open the converted database\n");
+	return 1;
+    }
+    struct directory *entry = db_lookup(database.get(), "Tetrahedron.bot", LOOKUP_QUIET);
+    struct rt_db_internal internal;
+    RT_DB_INTERNAL_INIT(&internal);
+    if (!entry || rt_db_get_internal(&internal, entry,
+		database.get(), nullptr) < 0) {
+	bu_log("BLEND regression could not read the converted mesh\n");
+	return 1;
+    }
+
+    bool valid = internal.idb_type == ID_BOT;
+    if (valid) {
+	const auto *bot = static_cast<const rt_bot_internal *>(internal.idb_ptr);
+	valid = bot->num_vertices == MESH_VERTEX_COUNT &&
+	    bot->num_faces == expected_faces && bot->faces && bot->vertices;
+	std::set<int> corners;
+	for (size_t index = 0; valid && index < bot->num_faces * 3; ++index) {
+	    int corner = bot->faces[index];
+	    valid = corner >= 0 && static_cast<size_t>(corner) < bot->num_vertices;
+	    corners.insert(corner);
+	}
+	valid = valid && corners.size() == MESH_VERTEX_COUNT;
+    }
+    rt_db_free_internal(&internal);
+    if (!valid)
+	bu_log("BLEND legacy face conversion lost corners or triangles\n");
+    return valid ? 0 : 1;
+}
+
 } // namespace
 
 int
 main(int argc, char **argv)
 {
     bu_setprogname(argv[0]);
-    if (argc != 2)
+    if (argc == 3 && BU_STR_EQUAL(argv[1], "--check-triangles"))
+	return check_mesh(argv[2], TETRAHEDRON_FACE_COUNT);
+    if (argc == 3 && BU_STR_EQUAL(argv[1], "--check-quad"))
+	return check_mesh(argv[2], QUAD_TRIANGLE_COUNT);
+    bool quad = argc == 3 && BU_STR_EQUAL(argv[2], "--quad");
+    if (argc != 2 && !quad)
 	return 1;
-    std::vector<unsigned char> file = make_fixture();
+    std::vector<unsigned char> file = make_fixture(quad);
     std::ofstream output(argv[1], std::ios::binary);
     if (!output)
 	return 1;

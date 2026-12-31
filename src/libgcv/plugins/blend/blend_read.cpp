@@ -873,9 +873,10 @@ read_legacy_faces(const BlendFile &file, const DataView &mesh, MeshGeometry &geo
 	int64_t second = integer_value(file, face, "v2");
 	int64_t third = integer_value(file, face, "v3");
 	int64_t fourth = integer_value(file, face, "v4");
-	std::vector<int64_t> polygon = {first, second, third};
-	if (fourth != 0)
-	    polygon.push_back(fourth);
+	std::vector<int64_t> polygon = {first, second, third, fourth};
+	/* Legacy MFace records use a zero fourth corner for triangles. */
+	if (fourth == 0)
+	    polygon.pop_back();
 	triangulate_polygon(geometry, polygon);
     }
 }

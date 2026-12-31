@@ -1,4 +1,4 @@
-brlcad_addexec(blend_fixture blend_fixture.cpp libbu NO_INSTALL)
+brlcad_addexec(blend_fixture blend_fixture.cpp "libbu;librt" NO_INSTALL)
 
 set(BLEND_FIXTURE "${CMAKE_CURRENT_BINARY_DIR}/tetra.blend")
 add_custom_command(
@@ -18,11 +18,21 @@ gcv_regress_util(
   EXPECTED_FILE_SIZE_DELTA "128"
 )
 
-distclean("${BLEND_FIXTURE}")
+if(BUILD_TESTING AND TARGET blend_fixture AND TARGET gcv AND TARGET gcv-blend)
+  add_test(NAME regress-gcv-blend-legacy-faces COMMAND "${CMAKE_COMMAND}"
+    -DFIXTURE=$<TARGET_FILE:blend_fixture> -DGCV=$<TARGET_FILE:gcv>
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/legacy-faces
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/legacy_faces.cmake)
+  brlcad_regression_test(regress-gcv-blend-legacy-faces
+    "blend_fixture;gcv;gcv-blend" TEST_DEFINED)
+endif()
+
+distclean("${BLEND_FIXTURE}" "${CMAKE_CURRENT_BINARY_DIR}/legacy-faces")
 
 cmakefiles(
   CMakeLists.txt
   blend_fixture.cpp
+  legacy_faces.cmake
 )
 
 # Local Variables:
