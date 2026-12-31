@@ -165,6 +165,19 @@ main(int UNUSED(argc), const char *argv[])
     failures += check_case("coplanar shared vertex overlap", planar_overlap, 5,
 	vertex_faces, 2, 1, 1);
 
+    // Coplanar faces touching only at vertex 0.  Vertices 0, 1 and 4 have the
+    // same x coordinate, so the exact determinant has products with a zero
+    // factor.
+    const point_t planar_zero_offset[] = {
+	{38.98606797749965, 0.47213595499957933, -4.283185307179402},
+	{38.98606797749965, -1.5278640450004175, -4.283185307179402},
+	{38.9860679774998, -1.5278640450004197, -6.283185307179635},
+	{38.9860679774998, 2.472135954999557, -6.283185307179635},
+	{38.98606797749965, 2.472135954999531, -4.283185307179402}
+    };
+    failures += check_case("coplanar shared vertex with zero offset",
+	planar_zero_offset, 5, vertex_faces, 2, 0, 0);
+
     const point_t coincident[] = {
 	{0, 0, 0}, {1, 0, 0}, {0, 1, 0},
 	{0, 0, 0}, {1, 0, 0}, {0, 1, 0},
