@@ -1462,8 +1462,8 @@ ascii_label(const std::string &name, size_t max_length)
 {
     std::string label = name.substr(0, max_length);
     for (char &value : label) {
-	unsigned char byte = (unsigned char)value;
-	if (byte < 32 || byte > 126) value = '?';
+	const unsigned char character = static_cast<unsigned char>(value);
+	if (character < ' ' || character > '~') value = '?';
     }
     return label;
 }
