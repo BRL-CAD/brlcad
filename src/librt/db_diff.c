@@ -295,7 +295,8 @@ get_diff_components(struct diff_elements *el, const struct db_i *dbip, const str
     /* Now deal with more normal objects */
     BU_GET(el->intern, struct rt_db_internal);
     RT_DB_INTERNAL_INIT(el->intern);
-    if (rt_db_get_internal(el->intern, dp, dbip, (fastf_t *)NULL) < 0) {
+    int id = rt_db_get_internal(el->intern, dp, dbip, (fastf_t *)NULL);
+    if (id < 0) {
 	/* Arrgh - No internal representation */
 	rt_db_free_internal(el->intern);
 	BU_PUT(el->intern, struct rt_db_internal);
@@ -309,7 +310,7 @@ get_diff_components(struct diff_elements *el, const struct db_i *dbip, const str
 	el->idb_ptr = el->intern->idb_ptr;
 
 	/* object type isn't a normal parameter attribute, so add it as such */
-	if (el->intern->idb_minor_type == DB5_MINORTYPE_BRLCAD_ARB8) {
+	if (id == ID_ARB8) {
 	    struct bn_tol arb_tol = BN_TOL_INIT_TOL;
 	    bu_avs_add(el->params, "DB5_MINORTYPE", type_to_str(el->intern, rt_arb_std_type(el->intern, &arb_tol)));
 	} else {

@@ -75,6 +75,8 @@ endif(USING_MATERIALX)
 # diff testing
 brlcad_addexec(rt_diff_numeric diff_numeric.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_diff_numeric COMMAND rt_diff_numeric)
+brlcad_addexec(rt_diff_binary diff_binary.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_diff_binary COMMAND rt_diff_binary)
 brlcad_addexec(rt_diff diff.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_diff_values COMMAND rt_diff --values)
 
