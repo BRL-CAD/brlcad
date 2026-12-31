@@ -29,6 +29,11 @@ unsigned int glfonsRGBA(unsigned char r, unsigned char g, unsigned char b, unsig
 
 #ifdef GLFONTSTASH_IMPLEMENTATION
 
+/* Windows' OpenGL 1.1 headers omit this OpenGL 1.2 token. */
+#ifndef GL_CLAMP_TO_EDGE
+#  define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
 struct GLFONScontext {
 	GLuint tex;
 	int width, height;

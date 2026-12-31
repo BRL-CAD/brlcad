@@ -200,6 +200,16 @@ brlcad_add_test(
   COMMAND test_fontstash ${CMAKE_SOURCE_DIR}/misc/osifont/osifont-lgpl3fe.ttf
 )
 
+if(BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
+  brlcad_addexec(test_glfontstash_headers glfontstash_headers.cpp
+    "libbu;${OPENGL_TARGETS};STRUETYPE::STRUETYPE;${M_LIBRARY}" TEST)
+  if(TARGET test_glfontstash_headers)
+    target_include_directories(test_glfontstash_headers PRIVATE
+      ${CMAKE_SOURCE_DIR}/src/libdm/fontstash)
+  endif()
+  brlcad_add_test(NAME dm_glfontstash_legacy_headers COMMAND test_glfontstash_headers)
+endif()
+
 brlcad_addexec(test_fb_standard_stream test_fb_standard_stream.c "libdm;libbu" TEST)
 brlcad_add_test(NAME dm_fb_standard_stream COMMAND test_fb_standard_stream)
 
@@ -219,6 +229,7 @@ cmakefiles(
   faceplate.c
   status_text.c
   fontstash_test.c
+  glfontstash_headers.cpp
   test_dlist_sensor.c
   #test_fb_standard_stream.c
   test_fb_disk_fd.c
