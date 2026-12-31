@@ -225,6 +225,9 @@ brlcad_add_test(NAME rt_ars_inside COMMAND rt_ars_inside)
 brlcad_addexec(rt_pnts_bounds pnts_bounds.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_pnts_bounds COMMAND rt_pnts_bounds)
 
+brlcad_addexec(rt_pnts_field pnts_field.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_pnts_field COMMAND rt_pnts_field)
+
 brlcad_addexec(rt_sample_pnts sample_pnts.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_sample_pnts COMMAND rt_sample_pnts)
 
@@ -322,6 +325,7 @@ set(
   metaball_adjust.c
   nurbs_surfaces.g
   pnts_bounds.c
+  pnts_field.c
   poly_roots.c
   prim_tess.c
   primitive_brep.cpp

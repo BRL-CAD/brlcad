@@ -754,11 +754,11 @@ rt_pnts_field_open(struct rt_field **field,
 	pnts_field_message(messages, "PNTS field source has no points");
 	return RT_FIELD_STATUS_INVALID;
     }
-    if ((uintmax_t)pnts->count > (uintmax_t)SIZE_MAX) {
+    declared_count = (size_t)pnts->count;
+    if ((unsigned long)declared_count != pnts->count) {
 	pnts_field_message(messages, "PNTS point count exceeds addressable memory");
 	return RT_FIELD_STATUS_RANGE;
     }
-    declared_count = (size_t)pnts->count;
 
     status = pnts_validate_list(pnts, declared_count, &renderable_count,
 	    messages);
