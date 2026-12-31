@@ -18,6 +18,28 @@
 
 #include "brep.h"
 
+// Section spans can be reversed or extended. Preserve just the exact
+// endpoints: reassociating (1-t)*a + t*b as a + t*(b-a) can move b by
+// several ulps, enough to invalidate a subsequent trim.
+inline double
+boolean_span_parameter(const ON_Interval &domain, double t)
+{
+    if (std::fpclassify(t) == FP_ZERO)
+	return domain[0];
+    if (std::fpclassify(t - 1.0) == FP_ZERO)
+	return domain[1];
+    return domain.ParameterAt(t);
+}
+
+
+inline ON_Interval
+boolean_subdomain(const ON_Interval &domain, const ON_Interval &span)
+{
+    return ON_Interval(boolean_span_parameter(domain, span[0]),
+	boolean_span_parameter(domain, span[1]));
+}
+
+
 // The conversion owns the name space. Copies made for alternate evaluation
 // orders must never issue the same name to two independently created cuts.
 struct BooleanTopologyKeys {

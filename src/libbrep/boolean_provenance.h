@@ -80,7 +80,7 @@ public:
 	if (poly) {
 	    for (int i = 0; i < poly->Count(); ++i) {
 		ON_Interval part = poly->Domain().NormalizedParameterAt(poly->SegmentDomain(i));
-		Set(*poly->SegmentCurve(i), id, range.ParameterAt(part), source, boundary, side, chart);
+		Set(*poly->SegmentCurve(i), id, boolean_subdomain(range, part), source, boundary, side, chart);
 	    }
 	}
     }
@@ -91,8 +91,8 @@ public:
 	    !boundary->traces[boundary_side] || !span.IsValid() ||
 	    !curve.Domain().IsIncreasing())
 	    return ON_UNSET_VALUE;
-	return boundary->traces[boundary_side]->Domain().ParameterAt(
-	    span.ParameterAt(curve.Domain().NormalizedParameterAt(parameter)));
+	const double fraction = boolean_span_parameter(span, curve.Domain().NormalizedParameterAt(parameter));
+	return boolean_span_parameter(boundary->traces[boundary_side]->Domain(), fraction);
     }
 
     std::shared_ptr<const BooleanBoundaryJunction>

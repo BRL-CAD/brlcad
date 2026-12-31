@@ -20,6 +20,32 @@
 #include "../boolean_section.h"
 
 
+static bool
+check_segment_endpoints()
+{
+    // Second segment of the stepped bore. Reassociating the affine
+    // interpolation at 1 moves the upper bound past the native end.
+    const ON_Interval parent(0.125, 0.72500000000000009);
+    const ON_Interval native(-0.83333333333333337, -0.23333333333333334);
+    const double cut = parent.Mid();
+    const double mapped = parent.TransformParameterTo(native, cut);
+    if (boolean_segment_interval(parent, native, parent) != native ||
+	boolean_segment_interval(parent, native, ON_Interval(parent.Min(), cut)) !=
+	    ON_Interval(native.Min(), mapped) ||
+	boolean_segment_interval(parent, native, ON_Interval(cut, parent.Max())) !=
+	    ON_Interval(mapped, native.Max()))
+	return false;
+
+    // A reversed trim retains its direction. Nearby interior parameters
+    // and extrapolated spans must still use the ordinary affine map.
+    const ON_Interval reverse(native.Max(), native.Min());
+    const ON_Interval near_end(std::nextafter(1.0, 0.0), std::nextafter(1.0, 2.0));
+    return boolean_subdomain(native, ON_Interval(1.0, 0.0)) == reverse &&
+	boolean_subdomain(reverse, ON_Interval(1.0, 0.0)) == native &&
+	boolean_subdomain(native, near_end) == native.ParameterAt(near_end);
+}
+
+
 static ON_NurbsSurface
 make_plane(double domain_max)
 {
@@ -277,6 +303,10 @@ main(int argc, char **argv)
     bu_setprogname(argv[0]);
     if (argc != 1)
 	return 1;
+    if (!check_segment_endpoints()) {
+	bu_log("Incorrect native interval for a linked section\n");
+	return 1;
+    }
     if (!check_section_corner()) {
 	bu_log("Incorrect separation of a section corner from a straight trim\n");
 	return 1;

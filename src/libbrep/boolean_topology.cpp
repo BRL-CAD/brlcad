@@ -245,7 +245,7 @@ boolean_record_trim(ON_BrepTrim &trim, const BooleanTrimOrigin &origin,
     if (parent) {
 	const auto previous = brep_boolean_trim_origin(*parent);
 	if (retained.boundary && retained.boundary == previous.boundary && previous.trace_span.IsValid())
-	    retained.trace_span = previous.trace_span.ParameterAt(span);
+	    retained.trace_span = boolean_subdomain(previous.trace_span, span);
     }
     data->Record(trim, retained);
     if (!parent)

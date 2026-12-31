@@ -16,6 +16,7 @@
 #include <utility>
 #include "brep.h"
 #include "bg/bezier.h"
+#include "boolean_topology.h"
 
 namespace conic_contacts {
 inline bool
@@ -62,8 +63,8 @@ intersect(const ON_Curve &a, const ON_Curve &b, double tolerance, ON_SimpleArray
     for (size_t i = 0; i < contacts.count; ++i) {
 	ON_X_EVENT event;
 	event.m_type = ON_X_EVENT::ccx_point;
-	event.m_a[0] = event.m_a[1] = a.Domain().ParameterAt(contacts.parameters[i][0]);
-	event.m_b[0] = event.m_b[1] = b.Domain().ParameterAt(contacts.parameters[i][1]);
+	event.m_a[0] = event.m_a[1] = boolean_span_parameter(a.Domain(), contacts.parameters[i][0]);
+	event.m_b[0] = event.m_b[1] = boolean_span_parameter(b.Domain(), contacts.parameters[i][1]);
 	event.m_A[0] = event.m_A[1] = a.PointAt(event.m_a[0]);
 	event.m_B[0] = event.m_B[1] = b.PointAt(event.m_b[0]);
 	if (!event.m_A[0].IsValid() || !event.m_B[0].IsValid() ||
@@ -156,7 +157,7 @@ intersect(const ON_Curve &a,
 	if (!(divisor > 0.0L) || !std::isfinite(divisor))
 	    return false;
 	const long double native = fraction * weights[side][0] / divisor;
-	const double result = curves[side]->Domain().ParameterAt(static_cast<double>(native));
+	const double result = boolean_span_parameter(curves[side]->Domain(), static_cast<double>(native));
 	if (!std::isfinite(result))
 	    return false;
 	value = std::clamp(result, ranges[side].Min(), ranges[side].Max());

@@ -644,7 +644,7 @@ brep_boolean_boundary_endpoint(const ON_Curve &curve, double parameter,
 		for (int i = 0; i < poly->Count(); ++i) {
 		    const ON_Curve *part = poly->SegmentCurve(i);
 		    if (part)
-			self(self, *part, outer.ParameterAt(poly->Domain().NormalizedParameterAt(
+			self(self, *part, boolean_subdomain(outer, poly->Domain().NormalizedParameterAt(
 			    poly->SegmentDomain(i))), index);
 		}
 	    }
@@ -654,7 +654,7 @@ brep_boolean_boundary_endpoint(const ON_Curve &curve, double parameter,
 	    !record->boundary->traces[record->boundary_side] || !record->span.IsValid())
 	    return;
 	const auto &reference = *record->boundary->traces[record->boundary_side];
-	const ON_Interval native = reference.Domain().ParameterAt(record->span);
+	const ON_Interval native = boolean_subdomain(reference.Domain(), record->span);
 	if (native.IsSingleton())
 	    return;
 	for (const auto &root : record->boundary->junctions) {
@@ -664,10 +664,10 @@ brep_boolean_boundary_endpoint(const ON_Curve &curve, double parameter,
 	    if (fraction < -BOOLEAN_SPAN_ROUNDOFF || fraction > 1.0 + BOOLEAN_SPAN_ROUNDOFF)
 		continue;
 	    const double bounded = std::max(0.0, std::min(1.0, fraction));
-	    const double t = use.Domain().ParameterAt(bounded);
+	    const double t = boolean_span_parameter(use.Domain(), bounded);
 	    if (!agrees(use, *record, t) || use.PointAt(t).DistanceTo(endpoint) > tolerance)
 		continue;
-	    candidates.push_back({index, outer.ParameterAt(bounded)});
+	    candidates.push_back({index, boolean_span_parameter(outer, bounded)});
 	}
     };
     for (int i = 0; i < boundary.Count(); ++i) {
@@ -722,7 +722,7 @@ boolean_trim_with_provenance(const ON_Curve *curve, ON_Curve *interval)
     if (piece && data) {
 	const ON_Interval part = curve->Domain().NormalizedParameterAt(piece->Domain());
 	BooleanSectionData::Set(*piece, data->index,
-	    data->span.ParameterAt(part), data->source, data->boundary, data->boundary_side, data->m_userdata_xform);
+	    boolean_subdomain(data->span, part), data->source, data->boundary, data->boundary_side, data->m_userdata_xform);
     }
     return piece.release();
 }
@@ -1197,11 +1197,9 @@ public:
 		    discard_pieces();
 		    return false;
 		}
-		const double segment_start = polycurve_segment_domain.
-		    TransformParameterTo(segment_domain, overlap.Min());
-		const double segment_end = polycurve_segment_domain.
-		    TransformParameterTo(segment_domain, overlap.Max());
-		if (!std::isfinite(segment_start) || !std::isfinite(segment_end)) {
+		const ON_Interval mapped = boolean_segment_interval(polycurve_segment_domain,
+		    segment_domain, overlap);
+		if (!mapped.IsValid()) {
 		    discard_pieces();
 		    return false;
 		}
@@ -1215,7 +1213,7 @@ public:
 		    const auto *section = refine ? BooleanSectionData::Get(*segment) : nullptr;
 		    const double limit = section && section->index >= 0 ? point_tolerance : ON_DBL_MAX;
 		    const auto *path = boundary_hits ? ON_PolylineCurve::Cast(segment) : nullptr;
-		    ON_Interval part(segment_start, segment_end);
+		    ON_Interval part = mapped;
 		    if (path && part != segment_domain)
 			part = boolean_linked_polyline_span(*path, part, boundary_hits, point_tolerance);
 		    ON_Curve *piece = boolean_trim_with_provenance(segment,
@@ -1229,15 +1227,14 @@ public:
 		} catch (InvalidInterval &e) {
 		    // Only an end fragment touching another retained piece
 		    // can disappear into its joint. Never drop a whole cut.
-		    const ON_Interval part(segment_start, segment_end);
 		    if (requested_domain.Min() > polycurve_segment_domain.Min() &&
 			requested_domain.Max() > polycurve_segment_domain.Max() &&
-			boolean_section_at_joint(*segment, part, segment->PointAtEnd(),
+			boolean_section_at_joint(*segment, mapped, segment->PointAtEnd(),
 			    boundary_hits, point_tolerance))
 			continue;
 		    if (requested_domain.Max() < polycurve_segment_domain.Max() &&
 			requested_domain.Min() < polycurve_segment_domain.Min() &&
-			boolean_section_at_joint(*segment, part, segment->PointAtStart(),
+			boolean_section_at_joint(*segment, mapped, segment->PointAtStart(),
 			    boundary_hits ? boundary_hits + 1 : nullptr, point_tolerance))
 			continue;
 		    bu_log("%s", e.what());
@@ -1316,20 +1313,15 @@ public:
 	    if (!source_domain.IsIncreasing()) {
 		return false;
 	    }
-	    const double segment_start = whole_segment_domain.TransformParameterTo(
-		source_domain, overlap.Min());
-	    const double segment_end = whole_segment_domain.TransformParameterTo(
-		source_domain, overlap.Max());
-	    if (!std::isfinite(segment_start) || !std::isfinite(segment_end) ||
-		!(segment_end > segment_start))
-	    {
+	    const ON_Interval mapped = boolean_segment_interval(whole_segment_domain,
+		source_domain, overlap);
+	    if (!mapped.IsIncreasing()) {
 		return false;
 	    }
 
 	    ON_Curve *piece = NULL;
 	    try {
-		piece = boolean_trim_interval(source_segment.m_curve, segment_start,
-		    segment_end);
+		piece = boolean_trim_interval(source_segment.m_curve, mapped.Min(), mapped.Max());
 	    } catch (InvalidInterval &) {
 		return false;
 	    }
@@ -4369,9 +4361,9 @@ map_normalized_interval(
 	return false;
     }
 
-    double minimum_fraction = (interval.Min() - source_domain.Min()) /
+    const double minimum_fraction = (interval.Min() - source_domain.Min()) /
 	source_span;
-    double maximum_fraction = (interval.Max() - source_domain.Min()) /
+    const double maximum_fraction = (interval.Max() - source_domain.Min()) /
 	source_span;
     const double fraction_tolerance = source_tolerance / source_span;
     if (!std::isfinite(minimum_fraction) || !std::isfinite(maximum_fraction) ||
@@ -4381,10 +4373,8 @@ map_normalized_interval(
 	return false;
     }
 
-    minimum_fraction = std::max(0.0, std::min(1.0, minimum_fraction));
-    maximum_fraction = std::max(0.0, std::min(1.0, maximum_fraction));
-    mapped_interval.Set(target_domain.ParameterAt(minimum_fraction),
-	target_domain.ParameterAt(maximum_fraction));
+    mapped_interval.Set(target_domain.ClampedParameterAt(minimum_fraction),
+	target_domain.ClampedParameterAt(maximum_fraction));
     mapped_interval.MakeIncreasing();
     return mapped_interval.IsValid();
 }
@@ -5846,7 +5836,7 @@ parameter_curve_lift_maximum_error(
     }
 
     ON_Interval parameter_domain = parameter_curve->Domain();
-    ON_Interval model_domain = model_curve->Domain().ParameterAt(span);
+    ON_Interval model_domain = boolean_subdomain(model_curve->Domain(), span);
     parameter_domain.MakeIncreasing();
     model_domain.MakeIncreasing();
     if (!parameter_domain.IsIncreasing() || !model_domain.IsIncreasing()) {
@@ -15973,7 +15963,7 @@ propagate_source_trim_cuts(const ON_CurveArray &first_loop,
 		!(fabs(origin->span.Length()) > 0.0) ||
 		!curve->Domain().IsIncreasing() || !curve->Domain().Includes(point.curve_t))
 		continue;
-	    const double parameter = origin->span.ParameterAt(
+	    const double parameter = boolean_span_parameter(origin->span,
 		curve->Domain().NormalizedParameterAt(point.curve_t));
 	    if (std::isfinite(parameter))
 		cuts[origin->source].push_back({curve, origin, point, parameter});
@@ -15998,7 +15988,7 @@ propagate_source_trim_cuts(const ON_CurveArray &first_loop,
 		    continue;
 		const double parameter = curve->Domain() == cut.curve->Domain() &&
 		    origin->span == cut.origin->span ? cut.point.curve_t :
-		    curve->Domain().ParameterAt(origin->span.NormalizedParameterAt(cut.parameter));
+		    boolean_span_parameter(curve->Domain(), origin->span.NormalizedParameterAt(cut.parameter));
 		if (!curve->Domain().Includes(parameter))
 		    continue;
 		const auto a = curve->PointAt(parameter);
@@ -22794,7 +22784,7 @@ split_face_into_loops(
 		    } else if (section >= 0 || source) {
 			for (ON_Curve *part : {portion_before_ipt, remainder}) {
 			    const auto range = domain.NormalizedParameterAt(part->Domain());
-			    BooleanSectionData::Set(*part, section, span.ParameterAt(range), source,
+			    BooleanSectionData::Set(*part, section, boolean_subdomain(span, range), source,
 				boundary, boundary_side, chart);
 			}
 		    }
@@ -24461,7 +24451,7 @@ brep_boolean_retained_curve(const ON_Surface &surface, const ON_Curve &parameter
 
     const ON_Interval model_span = source.m_bRev3d ?
 	ON_Interval(1.0 - span[0], 1.0 - span[1]) : span;
-    ON_Interval range = edge->Domain().ParameterAt(model_span);
+    ON_Interval range = boolean_subdomain(edge->Domain(), model_span);
     const bool reverse = range.IsDecreasing();
     range.MakeIncreasing();
     std::unique_ptr<ON_Curve> model(boolean_trim_exact_domain(*edge, range));
@@ -24805,7 +24795,7 @@ private:
 	const bool at_start = missing_start == data.span.IsIncreasing();
 	const int j = (trim.index + (at_start ? loop.Count() - 1 : 1)) % loop.Count();
 	const auto *adjacent = loop[j] ? BooleanSectionData::Get(*loop[j]) : nullptr;
-	ends.push_back({mate, parameter, cut, corner, edge.Domain().ParameterAt(overlap),
+	ends.push_back({mate, parameter, cut, corner, boolean_subdomain(edge.Domain(), overlap),
 	    adjacent ? adjacent->index : -1});
     }
 
@@ -24863,7 +24853,7 @@ public:
 	BooleanTrimOrigin origin;
 	if (!match.IsSet() && data && data->source) {
 	    origin = brep_boolean_trim_origin(*data->source);
-	    origin.span = origin.span.ParameterAt(data->span);
+	    origin.span = boolean_subdomain(origin.span, data->span);
 	    const ON_BrepEdge *edge = data->source->Edge();
 	    origin.input_edge = edge ? edge->m_edge_user.j[1] : 0;
 	    origin.input_span = data->source->m_bRev3d ?
@@ -24871,9 +24861,10 @@ public:
 	    if (data->boundary && data->boundary_side >= 0 && data->boundary_side < 2) {
 		origin.boundary = data->boundary;
 		origin.boundary_side = data->boundary_side;
-		origin.trace_span = origin.boundary->traces[origin.boundary_side]->Domain().ParameterAt(data->span);
+		origin.trace_span = boolean_subdomain(
+		    origin.boundary->traces[origin.boundary_side]->Domain(), data->span);
 	    } else if (origin.boundary && origin.trace_span.IsValid()) {
-		origin.trace_span = origin.trace_span.ParameterAt(data->span);
+		origin.trace_span = boolean_subdomain(origin.trace_span, data->span);
 	    }
 	    return origin;
 	}
@@ -24896,7 +24887,7 @@ public:
 	origin.boundary_side = m_shared_curves[index].m_face_index[0] == source_face_index ? 0 : 1;
 	if (origin.boundary && origin.boundary->traces[origin.boundary_side]) {
 	    const ON_Interval span = data && data->index == index ? data->span : origin.span;
-	    origin.trace_span = origin.boundary->traces[origin.boundary_side]->Domain().ParameterAt(span);
+	    origin.trace_span = boolean_subdomain(origin.boundary->traces[origin.boundary_side]->Domain(), span);
 	}
 	if (match.m_reversed)
 	    origin.span.Swap();
@@ -25210,7 +25201,7 @@ public:
 	}
 
 	const ON_Interval domain = shared_curve.m_curve->Domain();
-	const ON_Interval retained = domain.ParameterAt(match.m_span);
+	const ON_Interval retained = boolean_subdomain(domain, match.m_span);
 	ON_Curve *curve = shared_curve.m_curve->Duplicate();
 	if (curve == NULL || (domain != retained && !curve->Trim(retained)) ||
 	    (match.m_reversed && !curve->Reverse()) ||
@@ -25667,7 +25658,7 @@ public:
 		    return false;
 		}
 
-		const ON_Interval range = shared_curve.m_curve->Domain().ParameterAt(
+		const ON_Interval range = boolean_subdomain(shared_curve.m_curve->Domain(),
 		    output.m_match.m_span);
 		const ON_3dPoint shared_start = shared_curve.m_curve->PointAt(range.Min());
 		const ON_3dPoint shared_end = shared_curve.m_curve->PointAt(range.Max());
@@ -25778,7 +25769,7 @@ private:
 	const ON_Interval domain = curve->Domain();
 	for (size_t i = 1; i < cuts.size(); ++i) {
 	    const ON_Interval span(cuts[i - 1], cuts[i]);
-	    const ON_Interval part = domain.ParameterAt(range.NormalizedParameterAt(span));
+	    const ON_Interval part = boolean_subdomain(domain, range.NormalizedParameterAt(span));
 	    std::unique_ptr<ON_Curve> piece;
 	    try {
 		piece.reset(sub_curve(curve, part[0], part[1]));
@@ -37050,7 +37041,7 @@ boolean_clip_at_rim(SharedSSICurve &clipped, const SharedSSICurve &section,
 	const ON_Surface *surface = (side == curved_side ? face : peer).SurfaceOf();
 	if (!trace || !surface)
 	    return false;
-	uv[side] = trace->PointAt(trace->Domain().ParameterAt(fraction));
+	uv[side] = trace->PointAt(boolean_span_parameter(trace->Domain(), fraction));
 	if (boolean_parameter_point_is_on_closed_surface_seam(surface, uv[side], ON_ZERO_TOLERANCE) ||
 	    boolean_surface_point_at(surface, uv[side]).DistanceTo(point) > roundoff)
 	    return false;
@@ -37068,7 +37059,7 @@ boolean_clip_at_rim(SharedSSICurve &clipped, const SharedSSICurve &section,
 	if (!part)
 	    return false;
 	ON_Interval span = part->Domain();
-	span[end] = span.ParameterAt(fraction);
+	span[end] = boolean_span_parameter(span, fraction);
 	if (!part->Trim(span) || !part->IsValid())
 	    return false;
     }
@@ -37696,7 +37687,7 @@ split_opposed_cap_sections(const CoplanarFacePair &pair,
 	    const auto *other = BooleanSectionData::Get(*wall[j].m_curve);
 	    if (!other || other->index != data->index)
 		continue;
-	    const ON_Interval gap(domain.ParameterAt(end), domain.ParameterAt(other->span.Min()));
+	    const ON_Interval gap = boolean_subdomain(domain, ON_Interval(end, other->span.Min()));
 	    end = other->span.Max();
 	    if (!gap.IsIncreasing() || !domain.Includes(gap.Min(), true))
 		continue;
@@ -38685,8 +38676,7 @@ closed_trim_vertex_seam(
     if (trim.m_bRev3d) {
 	normalized_parameter = 1.0 - normalized_parameter;
     }
-    const double trim_parameter = trim_proxy_domain.ParameterAt(
-	normalized_parameter);
+    const double trim_parameter = boolean_span_parameter(trim_proxy_domain, normalized_parameter);
     seam_parameter = trim.RealCurveParameter(trim_parameter);
     if (!std::isfinite(seam_parameter) || !trim_domain.Includes(
 	seam_parameter))
@@ -40538,8 +40528,8 @@ record_boolean_trim_piece(ON_BrepTrim &piece, const ON_BrepTrim &parent,
     if (!origin.source)
 	return;
     const ON_Interval span = parent.Domain().NormalizedParameterAt(range);
-    origin.span = origin.span.ParameterAt(span);
-    origin.input_span = origin.input_span.ParameterAt(span);
+    origin.span = boolean_subdomain(origin.span, span);
+    origin.input_span = boolean_subdomain(origin.input_span, span);
     boolean_record_trim(piece, origin, &parent, span);
 }
 
@@ -50343,7 +50333,7 @@ replace_boolean_line_trim(ON_Brep &trial, const ON_BrepTrim &trim,
 	    return false;
 	piece->m_tolerance[0] = trim.m_tolerance[0];
 	piece->m_tolerance[1] = trim.m_tolerance[1];
-	const double next_t = trim.Domain().ParameterAt(flip ? 1.0 - span.end : span.end);
+	const double next_t = boolean_span_parameter(trim.Domain(), flip ? 1.0 - span.end : span.end);
 	record_boolean_trim_piece(*piece, trim,
 	    flip ? ON_Interval(next_t, previous_t) : ON_Interval(previous_t, next_t));
 	previous_t = next_t;
@@ -50449,7 +50439,7 @@ trim_boolean_cap_corner(ON_Brep &trial, const ON_BrepTrim &rim, bool end,
     if (!line.ClosestPointTo(corner, &fraction))
 	return false;
     record_boolean_trim_half(trial.m_T[index], side,
-	side.Domain().ParameterAt(std::clamp(fraction, 0.0, 1.0)), end);
+	side.Domain().ClampedParameterAt(fraction), end);
 
     const double gap = edge->PointAt(edge->Domain()[last]).DistanceTo(corner);
     if (gap <= BOOLEAN_REFINED_TRIM_TOL)
@@ -52171,7 +52161,7 @@ boolean_restrict_corner(ON_Brep &brep, ON_BrepVertex &vertex,
     if (rim.TrimCount() == 1 && !removed->IsLinear(BOOLEAN_REFINED_TRIM_TOL))
 	return false;
     model_domain[end] = t;
-    parameter_domain[last] = parameter_domain.ParameterAt(
+    parameter_domain[last] = boolean_span_parameter(parameter_domain,
 	arc.m_bRev3d ? 1.0 - fraction : fraction);
     std::unique_ptr<ON_Curve> model(rim.DuplicateCurve());
     std::unique_ptr<ON_Curve> parameter(arc.DuplicateCurve());
@@ -52256,7 +52246,7 @@ match_trimmed_corners(ON_Brep &brep, double tolerance)
 	    const auto use = brep_boolean_trim_origin(peer);
 	    const double cut_fraction = origin.input_span.NormalizedParameterAt(
 		use.input_span[peer.m_vi[1] == joint]);
-	    const double t = parent.Domain().ParameterAt(cut_fraction);
+	    const double t = boolean_span_parameter(parent.Domain(), cut_fraction);
 	    const ON_3dPoint uv = parent.PointAt(t);
 	    if (parent.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(target) > BOOLEAN_REFINED_TRIM_TOL)
 		return false;

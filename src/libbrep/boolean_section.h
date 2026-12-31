@@ -31,6 +31,21 @@
 #include "nurbs_overlap.h"
 
 
+// The overlap is an increasing intersection with the parent segment.
+// TransformParameterTo can round a full segment end outside its native
+// domain. Keep the stored bounds and transform only the interior cuts.
+inline ON_Interval
+boolean_segment_interval(const ON_Interval &parent, const ON_Interval &native,
+    const ON_Interval &overlap)
+{
+    const auto endpoint = [&](int i) {
+	return std::fpclassify(overlap[i] - parent[i]) == FP_ZERO ? native[i] :
+	    parent.TransformParameterTo(native, overlap[i]);
+    };
+    return ON_Interval(endpoint(0), endpoint(1));
+}
+
+
 // Shortening a ruling interpolates the end profiles in homogeneous
 // coordinates. Rounding even a constant component can turn a parallel
 // extrusion into a slightly twisted surface at the next intersection.
@@ -2057,11 +2072,11 @@ boolean_polyline_trim_overlap(const ON_PolylineCurve &a, const ON_Interval &firs
     const auto agrees = [&](const ON_PolylineCurve &curve, const ON_Interval &span) {
 	const ON_Interval domain = curve.Domain();
 	for (int i = 0; i < curve.m_t.Count(); ++i) {
-	    const double t = span.ParameterAt(domain.NormalizedParameterAt(curve.m_t[i]));
+	    const double t = boolean_span_parameter(span, domain.NormalizedParameterAt(curve.m_t[i]));
 	    if (!overlap.Includes(t))
 		continue;
-	    const ON_3dPoint p = a.PointAt(da.ParameterAt(first.NormalizedParameterAt(t)));
-	    const ON_3dPoint q = b.PointAt(db.ParameterAt(second.NormalizedParameterAt(t)));
+	    const ON_3dPoint p = a.PointAt(boolean_span_parameter(da, first.NormalizedParameterAt(t)));
+	    const ON_3dPoint q = b.PointAt(boolean_span_parameter(db, second.NormalizedParameterAt(t)));
 	    if (!p.IsValid() || !q.IsValid() || p.DistanceTo(q) > tolerance)
 		return false;
 	}
@@ -2073,8 +2088,8 @@ boolean_polyline_trim_overlap(const ON_PolylineCurve &a, const ON_Interval &firs
     event.m_type = ON_X_EVENT::ccx_overlap;
     for (int end = 0; end < 2; ++end) {
 	const double t = overlap[first.IsIncreasing() ? end : 1 - end];
-	event.m_a[end] = da.ParameterAt(first.NormalizedParameterAt(t));
-	event.m_b[end] = db.ParameterAt(second.NormalizedParameterAt(t));
+	event.m_a[end] = boolean_span_parameter(da, first.NormalizedParameterAt(t));
+	event.m_b[end] = boolean_span_parameter(db, second.NormalizedParameterAt(t));
 	event.m_A[end] = a.PointAt(event.m_a[end]);
 	event.m_B[end] = b.PointAt(event.m_b[end]);
     }
@@ -2108,7 +2123,7 @@ boolean_trim_follows_source(const ON_Curve &curve, const ON_Curve &original,
     }
 
     for (int end : {0, 1}) {
-	const double t = original.Domain().ParameterAt(span[end]);
+	const double t = boolean_span_parameter(original.Domain(), span[end]);
 	const ON_3dPoint point = curve.PointAt(curve.Domain()[end]);
 	if (!(point.DistanceTo(original.PointAt(t)) <= roundoff))
 	    return false;
