@@ -36,6 +36,10 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <type_traits>
+
+#include <Mathematics/BSNumber.h>
+#include <Mathematics/UIntegerAP32.h>
 
 #include "vmath.h"
 
@@ -2481,8 +2485,9 @@ spans(const ON_Curve &curve, const ON_Interval &domain, std::vector<Span> &out)
 }
 
 
-static Interval
-determinant(const Vector &a, const Vector &b, const Vector &c)
+template <typename T>
+static T
+determinant(const std::array<T, 3> &a, const std::array<T, 3> &b, const std::array<T, 3> &c)
 {
     return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
         + a[2] * (b[0] * c[1] - b[1] * c[0]);
@@ -2640,40 +2645,110 @@ isolate(Polynomial p, Scalar lo, Scalar hi, std::vector<Root> &out, Intersection
 }
 
 
-static bool
-pair(Span a, Span b, double tolerance, std::vector<std::pair<double, double>> &out,
-    IntersectionBudgetScope &budget)
-{
-    // A common projective translation preserves the conics while
-    // keeping large model offsets out of the determinants.
-    Scalar x = a.x(0), y = a.y(0);
-    for (Span *s : {&a, &b})
-	for (auto &h : s->h) {
-	    h[0] = h[0] - Interval(x) * h[2];
-	    h[1] = h[1] - Interval(y) * h[2];
+using Dyadic = gte::BSNumber<gte::UIntegerAP32>;
+
+template <typename T>
+struct Equation {
+    using Control = std::array<T, 3>;
+    Control coordinates[3];
+    std::array<T, 5> polynomial{};
+
+    static T weight(int i, int j)
+    {
+	constexpr int basis[] = {1, 2, 1}, binomial[] = {1, 4, 6, 4, 1};
+	if constexpr (std::is_same_v<T, Interval>) {
+	    return T(basis[i]) * T(basis[j]) / T(binomial[i + j]);
+	} else {
+	    // The common multiple clears all Bernstein divisors without
+	    // introducing a non-dyadic quotient or changing any roots.
+	    constexpr int common = 12;
+	    return T(basis[i] * basis[j] * (common / binomial[i + j]));
 	}
-    Interval det = determinant(a.h[0], a.h[1], a.h[2]);
-    if (!det.sign())
-	return false;
+    }
+
     // Cramer's numerators give homogeneous barycentric coordinates.
     // The determinant's common scale cancels from y^2 - 4xz.
-    Vector c[3];
-    for (int i = 0; i < 3; ++i) {
-	c[i][0] = determinant(b.h[i], a.h[1], a.h[2]);
-	c[i][1] = determinant(a.h[0], b.h[i], a.h[2]);
-	c[i][2] = determinant(a.h[0], a.h[1], b.h[i]);
-	if (det.sign() < 0)
-	    for (auto &v : c[i])
-		v = Interval(-1) * v;
+    void build(const Control (&a)[3], const Control (&b)[3], int orientation)
+    {
+	for (int i = 0; i < 3; ++i) {
+	    coordinates[i][0] = determinant(b[i], a[1], a[2]);
+	    coordinates[i][1] = determinant(a[0], b[i], a[2]);
+	    coordinates[i][2] = determinant(a[0], a[1], b[i]);
+	    if (orientation < 0)
+		for (auto &v : coordinates[i])
+		    v = T(-1) * v;
+	}
+	for (int i = 0; i < 3; ++i) {
+	    const auto &u = coordinates[i];
+	    for (int j = 0; j < 3; ++j) {
+		const auto &v = coordinates[j];
+		polynomial[i + j] = polynomial[i + j] + weight(i, j) *
+		    (u[1] * v[1] - T(2) * (u[0] * v[2] + u[2] * v[0]));
+	    }
+	}
     }
-    Polynomial p = {};
-    // Bernstein products of degree two have degree four.
-    const Scalar basis[] = {1, 2, 1}, binomial[] = {1, 4, 6, 4, 1};
+};
+
+
+// Each homogeneous coordinate triple and the quartic must retain their
+// relative scales across the whole span. Normalize each set by a common
+// power of two before converting even very large determinants to double.
+static Interval
+enclose(const Dyadic &value, int exponent)
+{
+    if (!value.GetSign())
+	return Interval(0);
+    const double d = static_cast<double>(std::ldexp(value, -exponent));
+    // BSNumber rounds to binary64. Take adjacent doubles even on hosts
+    // where Scalar has more precision than double.
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    return {d, std::nextafter(d, -infinity), std::nextafter(d, infinity)};
+}
+
+
+static bool
+exact_equation(const Span &first, const Span &second, Equation<Interval> &result)
+{
+    // The original span controls are stored doubles. Reconstructing from
+    // the translated interval centers would preserve cancellation error.
+    Equation<Dyadic>::Control a[3], b[3];
+    for (int i = 0; i < 3; ++i)
+	for (int j = 0; j < 3; ++j) {
+	    a[i][j] = Dyadic(static_cast<double>(first.h[i][j].value));
+	    b[i][j] = Dyadic(static_cast<double>(second.h[i][j].value));
+	}
+    const int orientation = determinant(a[0], a[1], a[2]).GetSign();
+    if (!orientation)
+	return false;
+    Equation<Dyadic> exact;
+    exact.build(a, b, orientation);
+    if (!exact.polynomial.front().GetSign() || !exact.polynomial.back().GetSign())
+	return false;
+
+    const auto max_exponent = [](const auto &values) {
+	int exponent = std::numeric_limits<int>::lowest();
+	for (const auto &v : values)
+	    if (v.GetSign())
+		exponent = std::max(exponent, v.GetExponent());
+	return exponent;
+    };
+    const int scale = max_exponent(exact.polynomial);
+    for (size_t i = 0; i < exact.polynomial.size(); ++i)
+	result.polynomial[i] = enclose(exact.polynomial[i], scale);
+    const int frame = std::max({max_exponent(exact.coordinates[0]),
+	max_exponent(exact.coordinates[1]), max_exponent(exact.coordinates[2])});
     for (int i = 0; i < 3; ++i)
 	for (int j = 0; j < 3; ++j)
-	    p[i + j] = p[i + j]
-	        + (Interval(basis[i]) * Interval(basis[j]) / Interval(binomial[i + j]))
-	            * (c[i][1] * c[j][1] - Interval(2) * (c[i][0] * c[j][2] + c[i][2] * c[j][0]));
+	    result.coordinates[i][j] = enclose(exact.coordinates[i][j], frame);
+    return true;
+}
+
+
+static bool
+solve(const Equation<Interval> &equation, const Span &a, const Span &b, double tolerance,
+    std::vector<std::pair<double, double>> &out, IntersectionBudgetScope &budget)
+{
+    const auto &p = equation.polynomial;
     if (!p[0].sign() || !p[4].sign())
 	return false;
     std::vector<Root> roots;
@@ -2681,7 +2756,7 @@ pair(Span a, Span b, double tolerance, std::vector<std::pair<double, double>> &o
 	return false;
     for (auto r : roots) {
 	Interval t(r.parameter, r.lo, r.hi);
-	Vector q = point(c, t);
+	Vector q = point(equation.coordinates, t);
 	if (q[0].hi < 0 || q[1].hi < 0 || q[2].hi < 0)
 	    continue;
 	if (q[0].lo <= 0 || q[1].lo <= 0 || q[2].lo <= 0)
@@ -2699,6 +2774,34 @@ pair(Span a, Span b, double tolerance, std::vector<std::pair<double, double>> &o
 	    b.domain.ParameterAt(static_cast<double>(r.parameter)));
     }
     return true;
+}
+
+
+static bool
+pair(const Span &first, const Span &second, double tolerance,
+    std::vector<std::pair<double, double>> &out, IntersectionBudgetScope &budget)
+{
+    // A common projective translation preserves the conics while
+    // keeping large model offsets out of the determinants.
+    Span a = first, b = second;
+    Scalar x = a.x(0), y = a.y(0);
+    for (Span *s : {&a, &b})
+	for (auto &h : s->h) {
+	    h[0] = h[0] - Interval(x) * h[2];
+	    h[1] = h[1] - Interval(y) * h[2];
+	}
+    Equation<Interval> equation;
+    const int orientation = determinant(a.h[0], a.h[1], a.h[2]).sign();
+    if (orientation) {
+	equation.build(a.h, b.h, orientation);
+	const size_t previous = out.size();
+	if (solve(equation, a, b, tolerance, out, budget))
+	    return true;
+	// A later root can be uncertain even after earlier roots passed.
+	out.resize(previous);
+    }
+    return budget.ConsumeCandidatePair() && exact_equation(first, second, equation) &&
+	solve(equation, a, b, tolerance, out, budget);
 }
 
 
@@ -2751,6 +2854,15 @@ intersect(const ON_Curve &a, const ON_Curve &b, double tolerance,
 	const auto pa = a.PointAt(p.first), pb = b.PointAt(p.second);
 	if (!pa.IsValid() || !pb.IsValid() || pa.DistanceTo(pb) > tolerance * ROOT_ERROR_FRACTION)
 	    return -1;
+	// A lone crossing within the endpoint tolerance can describe the
+	// same join as a proximity contact. Let subdivision classify that
+	// join, but preserve distinct crossings even near a common end.
+	if (hits.size() == 1) {
+	    for (int end : {0, 1})
+		if (pa.DistanceTo(a.PointAt(a.Domain()[end])) <= tolerance
+		    || pb.DistanceTo(b.PointAt(b.Domain()[end])) <= tolerance)
+		    return -1;
+	}
     }
     const auto append = [&](double u, double v) {
 	const auto pa = a.PointAt(u), pb = b.PointAt(v);

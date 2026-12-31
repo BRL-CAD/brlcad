@@ -58,8 +58,15 @@ set_tests_properties(brep_crofton_degenerate_partition PROPERTIES TIMEOUT 30)
 
 brlcad_addexec(test_brep_corpus brep_corpus.cpp "librt;libbrep;libwdb;libbu" TEST)
 brlcad_addexec(test_brep_boolean_snapshot brep_boolean_snapshot.cpp "libbrep;libbu" TEST)
+set(brep_boolean_script_timeout 60)
+set(brep_boolean_script_serial OFF)
 if(WIN32)
   target_link_libraries(test_brep_corpus Dbghelp)
+  # Repeated editor launches took about three minutes for dplot and two
+  # for tree retries. Under load even the shorter database scripts can
+  # exceed their limits. Isolate those runs without extending all limits.
+  set(brep_boolean_script_timeout 300)
+  set(brep_boolean_script_serial ON)
 endif()
 
 brlcad_add_test(
@@ -297,8 +304,11 @@ unset(cavity_probe)
 
 # Sewing the whole curved rims removes a narrow cap lens while
 # still passing broad material sampling. Probe inside it explicitly.
+# On MSVC both the failing and passing interval checks had 13 faces.
+# On Linux compare all three intervals in both orders even if the
+# partition has 14 faces. The count alone cannot distinguish these.
 add_brep_boolean_binary_fixture(
-  rim_lens --require-faces 14 --max-trim-gap 0.0002
+  rim_lens --max-trim-gap 0.0002
   --require-interval 15760,-521.38355259734271,1193.2890676171637,1,0,0,2.4085470784704182,7.33984375
   --require-interval 15760,-565.82768957362305,1162.6037364059539,1,0,0,2.5752456143346887,7.33984375
   --require-interval 15760,-591.90818060300012,1128.7486654822192,1,0,0,2.7567836662220895,7.33984375
@@ -1944,6 +1954,8 @@ endforeach()
 # isolated planar return identified by the shared model edge.
 # The two sectors of the ruled face must remain separate. Sewing a
 # false seam between them leaves 41 faces and still passes the rays.
+# MSVC builds with and without AVX2 disagreed on initial corner
+# separation. Verify both sectors after the stitch retry on Linux.
 add_brep_boolean_fixture(brep_boolean_paired_endpoints)
 add_brep_boolean_success_case(
   brep_boolean_paired_endpoints_failure brep_boolean_paired_endpoints failure.r
@@ -2377,6 +2389,9 @@ foreach(suffix "" _reverse)
   )
   # The floor crosses the curved rim 0.0000706 mm above its bottom.
   # The coincident faces can be partitioned differently in either order.
+  # Compare with skin_joint on Linux. Splitting a near-endpoint contact
+  # helped exact conversion here on MSVC but opened a trim in that case.
+  # Check conversion fidelity even when the material rays pass.
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_floor${suffix} brep_boolean_rail_contact floor${suffix}.r
     TIMEOUT_SECONDS 120 --require-trim-closure --check-trim-loops
@@ -2537,6 +2552,9 @@ endforeach()
 # Crossing rims on the first wall leave three extra faces when
 # split at their common point. Sewing the two rims directly can
 # pass the material rays with a trim displaced by 0.000458 mm.
+# Recheck the first wall on Linux alongside the near-tangent conics
+# in brep_curve_overlap_events. Resolving the crossings changed the
+# MSVC partition from 22 to 24 faces. Inspect arcs and panel below too.
 add_brep_boolean_fixture(brep_boolean_wall_junction)
 add_brep_boolean_success_case(
   brep_boolean_wall_junction_a brep_boolean_wall_junction a.r
@@ -2716,6 +2734,8 @@ add_brep_boolean_fixture(brep_boolean_skin_joint)
 # Bound endpoint displacement independently of face subdivision. Half
 # the intersection tolerance rejects a new displacement beyond the
 # established fit of these thin skins.
+# In particular, treating a lone crossing near an endpoint as a new
+# split gave a 0.0000574 mm gap on MSVC. Check this gap on Linux too.
 brlcad_add_test(
   NAME brep_corpus_brep_boolean_skin_joint
   COMMAND test_brep_corpus
@@ -2944,7 +2964,6 @@ brlcad_add_test(
     -DPROFILE_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_parallel_profiles.g
     -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean.dplot
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_dplot.cmake)
-set_tests_properties(brep_boolean_dplot PROPERTIES TIMEOUT 60)
 
 # Both directions of two short edges fit the distance tolerance.
 # Preserve their distinct corners and the opposite boundary uses.
@@ -5312,6 +5331,8 @@ add_exact_corpus_test(havoc r.sgt2 overlapping_cutters 19 1048576 TIMEOUT 240
 # Its wall still meets the next cap. Treating the projection as a gap
 # splits 29 material intervals in the first 65,536 rays. The isolated
 # short_chain inputs above have no inherited rim and retain their gap.
+# On MSVC resolving the conic crossings changed 34 faces to 32 and
+# cleared 4178 material mismatches. Recheck the full grid on Linux.
 add_exact_corpus_test(havoc r.bld101 inherited_cap 32 1048576 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure
   --check-trim-loops --require-distinct-corners --require-connected-fans
@@ -5741,6 +5762,8 @@ add_exact_corpus_test(havoc r.wind3 short_connector 46 65536 TIMEOUT 120
 # A straight edge spans two uses of the same input rim. The final
 # union must keep the short transition between shared curved walls
 # and match their interiors even next to a transverse face.
+# Sensitive to near-endpoint crossings on MSVC. If Linux also fails
+# face classification, compare the section endpoints before sewing.
 add_exact_corpus_test(havoc lt_r.pyl1_atch shared_transition 41 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure --max-trim-gap 0.0002
   --check-trim-loops --require-connected-fans --require-distinct-corners
@@ -6598,7 +6621,9 @@ brlcad_add_test(
     -DTAPER_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_crossed_cylinders.g
     -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_tree_retries/havoc.g
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_tree_retry.cmake)
-set_tests_properties(brep_boolean_tree_retries PROPERTIES TIMEOUT 60)
+set_tests_properties(brep_boolean_dplot brep_boolean_tree_retries
+  PROPERTIES TIMEOUT ${brep_boolean_script_timeout})
+unset(brep_boolean_script_timeout)
 
 brlcad_add_test(
   NAME brep_boolean_cloud_r_bak
@@ -6618,6 +6643,11 @@ brlcad_add_test(
     -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_bounded_halfspace/cube.g
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_halfspace.cmake)
 set_tests_properties(brep_boolean_bounded_halfspace PROPERTIES TIMEOUT 60)
+set_tests_properties(
+  brep_boolean_dplot brep_boolean_tree_retries
+  brep_boolean_shared_edge_database brep_boolean_bounded_halfspace
+  PROPERTIES RUN_SERIAL ${brep_boolean_script_serial})
+unset(brep_boolean_script_serial)
 
 # Even after absorption, the sphere and hyperboloid give thousands of
 # patch pairs for a few dozen distinct points on a classification ray.

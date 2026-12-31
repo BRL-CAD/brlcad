@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 
 #include "bu/app.h"
@@ -608,8 +609,11 @@ check_shallow_conics(double start, double middle, double end,
 // Two nearly tangent quarter conics, each with a short terminal span.
 // Their stored homogeneous controls have two simple interior crossings;
 // a smaller distance tolerance must not create extra interior contacts.
+// MSVC and Intel returned nine contacts at 1e-6 before the exact retry.
+// On Linux, wider long double may certify the unscaled case on the first
+// pass. Check all three scales against the same reference positions.
 static int
-check_near_tangent_conic_crossings()
+check_near_tangent_conic_crossings(int exponent)
 {
     const ON_4dPoint controls[][5]
         = {{ON_4dPoint(-1.822778585847118e-05, 713.2436323067717, 0.0, 1.000000000000039),
@@ -625,11 +629,14 @@ check_near_tangent_conic_crossings()
     const double knots[][6] = {{0.0, 0.0, 0.9999999562910352, 0.9999999562910352, 1.0, 1.0},
         {-0.5000000151173726, -0.5000000151173726, -0.5, -0.5, -0.2499999999999834,
             -0.2499999999999834}};
+    const double scale = std::ldexp(1.0, exponent);
     ON_NurbsCurve curves[] = {ON_NurbsCurve(2, true, 3, 5), ON_NurbsCurve(2, true, 3, 5)};
     for (int i : {0, 1}) {
-	for (int j = 0; j < curves[i].CVCount(); ++j)
-	    if (!curves[i].SetCV(j, controls[i][j]))
+	for (int j = 0; j < curves[i].CVCount(); ++j) {
+	    const auto &p = controls[i][j];
+	    if (!curves[i].SetCV(j, ON_4dPoint(p.x * scale, p.y * scale, p.z * scale, p.w * scale)))
 		return 1;
+	}
 	for (int j = 0; j < curves[i].KnotCount(); ++j)
 	    if (!curves[i].SetKnot(j, knots[i][j]))
 		return 1;
@@ -653,8 +660,8 @@ check_near_tangent_conic_crossings()
 		    // Two crossings plus one endpoint proximity contact.
 		    if (count != 3 || events.Count() != count) {
 			bu_log("Near tangent conics returned %d contacts at %g "
-			       "(reparameterize %d, reverse %d, swap %d)\n",
-			    count, tolerance, reparameterize, reverse, swap);
+			       "(exponent %d, reparameterize %d, reverse %d, swap %d)\n",
+			       count, tolerance, exponent, reparameterize, reverse, swap);
 			return 1;
 		    }
 		    bool found[] = {false, false};
@@ -1174,6 +1181,9 @@ check_trim_end(bool reverse)
 int
 main(int, char *argv[])
 {
+    // Power-of-two rescaling preserves the conics exactly. The cubic
+    // determinants fit in double, but their products overflow or underflow.
+    constexpr int large_exponent = std::numeric_limits<double>::max_exponent / 4;
     bu_setprogname(argv[0]);
     // Keep the rise fixed while reducing the angle until the usual
     // line-line normal equations lose precision or become singular.
@@ -1207,7 +1217,9 @@ main(int, char *argv[])
 	check_shallow_conics(-4.0, 0.0, 4.0, {0.5}) +
 	check_shallow_conics(-0.75, 0.0, 0.75, {0.0, 0.5, 1.0}) +
 	check_shallow_conics(3.0, -5.0, 3.0, {0.25, 0.75}) +
-	check_near_tangent_conic_crossings() +
+	check_near_tangent_conic_crossings(0) +
+	check_near_tangent_conic_crossings(large_exponent) +
+	check_near_tangent_conic_crossings(-large_exponent) +
 	check_conic_endpoint_interiors() +
 	// A shared tangent at the first knot, then a shared endpoint
 	// with a second intersection in the interior of the span.

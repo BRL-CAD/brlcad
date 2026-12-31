@@ -142,6 +142,9 @@ check_rectangular_through_cut()
 // The shelf intersects a cylinder along two generators. Depending on
 // face order the far arc can arrive after both generators were visited.
 // Both orders must leave the same bore through the step and its base.
+// The Intel Windows build rejected the nonplanar-partition run before
+// and after the conic change. On Linux watch for a sub-curve interval
+// outside its domain followed by a valid but open shell.
 static int
 check_stepped_bore()
 {
