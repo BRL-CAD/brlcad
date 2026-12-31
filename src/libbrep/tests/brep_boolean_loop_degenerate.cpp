@@ -763,17 +763,17 @@ check_isolated_overlap_contact()
     // after lifting to a chart with a large scale.
     constexpr double model_scale = 1.0e8;
     const double endpoint_shift = 64.0 * ON_EPSILON;
-    ON_NurbsCurve near(rim);
+    ON_NurbsCurve shifted_rim(rim);
     ON_PlaneSurface stretched(ON_xy_plane);
-    if (!near.Translate(ON_3dVector(0.0, -endpoint_shift, 0.0)) ||
+    if (!shifted_rim.Translate(ON_3dVector(0.0, -endpoint_shift, 0.0)) ||
 	!stretched.SetDomain(0, -1.0, 1.0) || !stretched.SetDomain(1, -1.0, 1.0) ||
 	!stretched.SetExtents(0, ON_Interval(-model_scale, model_scale), false) ||
 	!stretched.SetExtents(1, ON_Interval(-model_scale, model_scale), false))
 	return 1;
-    const auto event = overlap(near, cut, false, false, false, 0.25);
-    if (!boolean_isolated_overlap_contact(near, cut, event, nullptr,
+    const auto event = overlap(shifted_rim, cut, false, false, false, 0.25);
+    if (!boolean_isolated_overlap_contact(shifted_rim, cut, event, nullptr,
 	    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u) ||
-	boolean_isolated_overlap_contact(near, cut, event, &stretched,
+	boolean_isolated_overlap_contact(shifted_rim, cut, event, &stretched,
 	    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u))
     {
 	bu_log("A UV endpoint certificate hid a model-space gap\n");

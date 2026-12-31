@@ -46,14 +46,14 @@ struct RimSeparator {
 	    const int index = end ? last - i : i;
 	    return surface.GetCV(ruling ? index : rail, ruling ? rail : index, p) && p.IsValid();
 	};
-	ON_3dPoint other, adjacent, far;
+	ON_3dPoint other, adjacent, third_point;
 	if (!point(0, 0, origin) || !point(0, 1, other) ||
-	    !point(1, 0, adjacent) || !point(2, 0, far))
+	    !point(1, 0, adjacent) || !point(2, 0, third_point))
 	    return false;
 	const ON_3dVector axis = other - origin;
 	inward = ON_CrossProduct(adjacent - origin, axis);
 	tangent = ON_CrossProduct(axis, inward);
-	if (inward * (far - origin) < 0.0)
+	if (inward * (third_point - origin) < 0.0)
 	    inward.Reverse();
 	return tangent.Unitize() && inward.Unitize();
     }
@@ -72,7 +72,7 @@ struct RimSeparator {
     // The first strip has y > 0. A peer control with negative depth
     // may be harmless if its influence is confined near a negative y
     // endpoint. Measure t from that end and put z = (1-t)/t. Then
-    // Y/t^2 <= y[end]*z^2 + y[1]*z + y[far]. For z >= 1, Y > 0
+    // Y/t^2 <= y[end]*z^2 + y[1]*z + y[opposite_end]. For z >= 1, Y > 0
     // bounds z by the sum of the positive coefficients over -y[end].
     // Charge the worst negative terms of X/t^2 to its constant term.
     static bool bound_reachable_depth(double x[3], const double y[3])
@@ -80,16 +80,16 @@ struct RimSeparator {
 	if (x[0] >= 0.0 && x[1] >= 0.0 && x[2] >= 0.0)
 	    return true;
 	for (int end : {0, 2}) {
-	    const int far = 2 - end;
-	    if (!(y[end] < 0.0 && x[far] > 0.0))
+	    const int opposite_end = 2 - end;
+	    if (!(y[end] < 0.0 && x[opposite_end] > 0.0))
 		continue;
-	    const double positive = std::max(0.0, y[1]) + std::max(0.0, y[far]);
+	    const double positive = std::max(0.0, y[1]) + std::max(0.0, y[opposite_end]);
 	    const double z = std::max(1.0, positive / -y[end]);
 	    const double loss = z * (std::max(0.0, -x[1]) + z * std::max(0.0, -x[end]));
 	    const double margin = loss * (1.0 + ON_SQRT_EPSILON);
-	    if (!(x[far] > margin))
+	    if (!(x[opposite_end] > margin))
 		continue;
-	    x[far] -= margin;
+	    x[opposite_end] -= margin;
 	    x[end] = x[1] = 0.0;
 	    return true;
 	}

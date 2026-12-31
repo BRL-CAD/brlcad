@@ -504,7 +504,6 @@ check_spherical_shell_cut()
 	!ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, inner), &cavity))
 	return 1;
     cavity.Flip();
-    shell.Append(cavity);
     std::unique_ptr<ON_Brep> box(make_box(cut, -outer, -outer, extent, outer, outer));
     if (!box)
 	return 1;
@@ -514,25 +513,57 @@ check_spherical_shell_cut()
     const struct {
 	op_type op;
 	bool swap;
+	bool outward_cavity;
     } cases[] = {
-	{BOOLEAN_DIFF, false},
-	{BOOLEAN_INTERSECT, false},
-	{BOOLEAN_INTERSECT, true}
+	{BOOLEAN_DIFF, false, false},
+	{BOOLEAN_INTERSECT, false, false},
+	{BOOLEAN_INTERSECT, true, false},
+	{BOOLEAN_INTERSECT, false, true},
+	{BOOLEAN_INTERSECT, true, true}
     };
     for (const auto &test : cases) {
+	// Independently fitted shells can both point outward. Put
+	// the cavity first so the first face cannot seed orientation.
+	ON_Brep body(test.outward_cavity ? cavity : shell);
+	if (test.outward_cavity)
+	    body.Flip();
+	body.Append(test.outward_cavity ? shell : cavity);
 	const bool subtract = test.op == BOOLEAN_DIFF;
 	ON_Brep result;
-	if (ON_Boolean(&result, test.swap ? box.get() : &shell,
-		test.swap ? &shell : box.get(), test.op)
+	if (ON_Boolean(&result, test.swap ? box.get() : &body,
+		test.swap ? &body : box.get(), test.op)
 		!= BREP_BOOLEAN_SUCCESS ||
 	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
-	    result.m_F.Count() != 3 || single_curve_inner_loop_count(result) != 1 ||
+	    result.m_F.Count() != 3 ||
 	    !ON_BrepPointInside(subtract ? negative : positive, &result) ||
 	    ON_BrepPointInside(subtract ? positive : negative, &result) ||
 	    ON_BrepPointInside(ON_3dPoint::Origin, &result)) {
-	    bu_log("Invalid spherical shell cut (op %d, swapped %d)\n", test.op, test.swap);
+	    bu_log("Invalid spherical shell cut (op %d, swapped %d, outward cavity %d)\n",
+		test.op, test.swap, test.outward_cavity);
 	    return 1;
 	}
+	// Without a pre-oriented cavity the general intersection can
+	// partition each rim into several arcs. Check the cap normal
+	// independently of how those arcs are divided.
+	if (test.outward_cavity) {
+	    int caps = 0;
+	    for (int i = 0; i < result.m_F.Count(); ++i) {
+		const auto &face = result.m_F[i];
+		ON_Plane plane;
+		if (!face.IsPlanar(&plane))
+		    continue;
+		const auto normal = face.m_bRev ? -plane.zaxis : plane.zaxis;
+		if (face.LoopCount() != 2 || normal.x >= 0.0 ||
+		    !NEAR_EQUAL(plane.origin.x, cut, ON_ZERO_TOLERANCE))
+		    return 1;
+		++caps;
+	    }
+	    if (caps != 1)
+		return 1;
+	    continue;
+	}
+	if (single_curve_inner_loop_count(result) != 1)
+	    return 1;
 	int rims = 0;
 	for (int i = 0; i < result.m_E.Count(); ++i) {
 	    const ON_BrepEdge &edge = result.m_E[i];

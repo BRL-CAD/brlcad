@@ -7399,9 +7399,20 @@ append_affine_planar_ssi_event(
     ON_Plane planeA, planeB;
     double errorA, errorB;
     const double allowance = std::max(ON_ZERO_TOLERANCE, isect_tol);
-    if (!affine_planar_surface_mapping(surfA, affineA, allowance, &errorA) ||
-	!affine_planar_surface_mapping(surfB, affineB, allowance, &errorB) ||
-	!surfA->IsPlanar(&planeA) || !surfB->IsPlanar(&planeB))
+    const auto frame = [allowance](const ON_Surface *surface, AffinePlanarSurface &map,
+	    double &error, ON_Plane &plane) {
+	if (!affine_planar_surface_mapping(surface, map, allowance, &error))
+	    return false;
+	if (surface->IsPlanar(&plane))
+	    return true;
+	// A translated parallelogram may fail the sampled planarity
+	// test. Its two independent sides still define the plane.
+	if (error > ON_ZERO_TOLERANCE)
+	    return false;
+	plane = map.SupportingPlane();
+	return plane.IsValid();
+    };
+    if (!frame(surfA, affineA, errorA, planeA) || !frame(surfB, affineB, errorB, planeB))
     {
 	return false;
     }
@@ -7588,6 +7599,16 @@ homogeneous_plane_roundoff(const ON_Plane &plane, const ON_4dPoint &p)
 enum class PlaneRuledSection { Unresolved, Disjoint, Isocurve };
 
 
+static constexpr int cubic_degree = 3;
+
+static bool
+polynomial_bicubic(const ON_NurbsSurface &surface)
+{
+    return !surface.IsRational() && surface.Degree(0) == cubic_degree &&
+	surface.Degree(1) == cubic_degree;
+}
+
+
 /* A plane can cut across the rulings or contain an entire ruling.  In
  * either case the plane equation restricted to the surface is a scalar
  * spline in homogeneous coordinates.  Strictly ordered coefficients
@@ -7603,7 +7624,8 @@ plane_ruled_isocurve(const ON_Plane &plane,
     const int count = surface.CVCount(direction);
     const bool linear = surface.Degree(direction) == 1 && count == 2;
     if (surface.IsClosed(direction) ||
-	(!linear && (surface.Degree(other) != 1 || surface.CVCount(other) != 2)))
+	(!linear && !polynomial_bicubic(surface) &&
+	    (surface.Degree(other) != 1 || surface.CVCount(other) != 2)))
 	return PlaneRuledSection::Unresolved;
 
     int first_nonpositive = count, last_nonpositive = -1;
@@ -7672,8 +7694,8 @@ plane_ruled_isocurve(const ON_Plane &plane,
 	    return PlaneRuledSection::Unresolved;
 	parameter = domain.ParameterAt(std::max(0.0, std::min(1.0, fraction)));
     } else {
-	// A curved profile needs only one bracketed root.  Bisect a middle
-	// section, then verify the resulting ruling at both ends below.
+	// Bisect a middle section, then verify every control of the
+	// resulting isocurve. The profile need not be a straight ruling.
 	const double middle = surface.Domain(other).Mid();
 	ON_Interval bracket = domain;
 	for (;;) {
@@ -13578,8 +13600,8 @@ struct MeridianWall {
 	}
 	end = rails[0].center.DistanceTo(center) <= tol ? 0 : 1;
 	rim = rails[end];
-	const Rail &far = rails[1 - end];
-	axis = far.center - rim.center;
+	const Rail &opposite_rail = rails[1 - end];
+	axis = opposite_rail.center - rim.center;
 	const auto loss = [tol](const ON_3dVector &a, const ON_3dVector &b, double &value) {
 	    if (std::min(a.Length(), b.Length()) <= tol || a * b <= 0.0)
 		return false;
@@ -13587,7 +13609,7 @@ struct MeridianWall {
 	    return ((1.0 - value) * a - b).Length() <= tol;
 	};
 	return rim.center.DistanceTo(center) <= tol &&
-	    loss(rim.a, far.a, loss_a) && loss(rim.b, far.b, loss_b);
+	    loss(rim.a, opposite_rail.a, loss_a) && loss(rim.b, opposite_rail.b, loss_b);
     }
 
     // Both rational quadrants must use the same parameter. Verify
@@ -13906,6 +13928,8 @@ struct Sample {
 };
 
 struct SectionFit {
+    static constexpr size_t max_segments = 4096;
+    static constexpr int max_depth = 22;
     const ON_Surface &first, &second;
     double tolerance, first_lift, second_lift;
 
@@ -13919,8 +13943,6 @@ struct SectionFit {
     {
 	// Bound subdivision as for the other analytic sections. No
 	// events are published if any branch fails to resolve.
-	constexpr size_t max_segments = 4096;
-	constexpr int max_depth = 22;
 	if (depth > max_depth || segments.size() >= max_segments)
 	    return false;
 	const Sample a = sample(span.Min());
@@ -15659,12 +15681,12 @@ taper_torus(const ON_Surface &a, const ON_Surface &b,
     }) : 0.0;
     const SectionFit fit(a, b, tolerance);
     ON_ClassArray<ON_SSX_EVENT> pending;
-    for (bool far : {false, true}) {
-	if (!far && !partial && left < 0.0)
+    for (bool upper_bracket : {false, true}) {
+	if (!upper_bracket && !partial && left < 0.0)
 	    continue;
-	const ON_Interval bracket = far ? ON_Interval(split, limit) : ON_Interval(0.0, split);
-	const double lo = !far && partial && left < 0.0 ? angle : 0.0;
-	const double hi = !far && partial && left > 0.0 ? angle : ON_PI;
+	const ON_Interval bracket = upper_bracket ? ON_Interval(split, limit) : ON_Interval(0.0, split);
+	const double lo = !upper_bracket && partial && left < 0.0 ? angle : 0.0;
+	const double hi = !upper_bracket && partial && left > 0.0 ? angle : ON_PI;
 	// Opposite seams split the section at pi. If both surfaces
 	// start together, keep a continuous arc across that meridian.
 	const bool joined = p.a > 0.0 && EQUAL(hi, ON_PI);
@@ -15674,7 +15696,7 @@ taper_torus(const ON_Surface &a, const ON_Surface &b,
 	    const auto sample = [&](double t) -> Sample {
 		const double c = std::cos(t), s = std::sin(t);
 		const double f = section_transition(bracket, [&](double v) {
-		    return far ? residual(c, s, v) < 0.0 : residual(c, s, v) > 0.0;
+		    return upper_bracket ? residual(c, s, v) < 0.0 : residual(c, s, v) > 0.0;
 		});
 		const ON_3dPoint base = start.position(t);
 		const ON_3dPoint point = base + f * (end.position(t) - base);
@@ -16491,6 +16513,168 @@ aligned_spheroid_sections(const ON_Surface *surface, const ON_Surface *other,
 
 
 } // namespace elliptical_sections
+
+
+// A plane cuts a polynomial patch along the zero set of its signed
+// height. Isolate regular arcs in individual Bezier spans so a bend
+// at a multiple knot cannot be smoothed away by the section fit.
+struct BicubicSection {
+    const ON_NurbsSurface &surface;
+    const AffinePlanarSurface &mapping;
+    ON_Plane plane;
+    bool plane_first;
+    elliptical_sections::SectionFit fit;
+    double roundoff;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    // Bound the entire patch walk as well as each individual fit.
+    size_t visited = 0;
+
+    using Box = std::array<ON_Interval, 2>;
+
+    ON_2dPoint root(int dir, const ON_Interval &span, double fixed) const
+    {
+	const auto uv = [&](double t) {
+	    return dir ? ON_2dPoint(fixed, t) : ON_2dPoint(t, fixed);
+	};
+	const auto negative = [&](double t) {
+	    const auto p = uv(t);
+	    return plane.DistanceTo(surface.PointAt(p.x, p.y)) < 0.0;
+	};
+	const bool start = negative(span.Min());
+	return uv(elliptical_sections::section_transition(span,
+	    [&](double t) { return negative(t) == start; }));
+    }
+
+    bool trace(const ON_BezierSurface &patch, const Box &box, int depth)
+    {
+	if (++visited > fit.max_segments)
+	    return false;
+	constexpr int degree = cubic_degree;
+	double height[degree + 1][degree + 1];
+	bool positive = true, negative = true;
+	for (int i = 0; i <= degree; ++i) {
+	    for (int j = 0; j <= degree; ++j) {
+		ON_3dPoint point;
+		if (!patch.GetCV(i, j, point))
+		    return false;
+		const double h = plane.DistanceTo(point);
+		height[i][j] = h;
+		positive = positive && h > roundoff;
+		negative = negative && h < -roundoff;
+	    }
+	}
+	if (positive || negative)
+	    return true;
+
+	// A strict derivative sign makes each line in that direction
+	// meet the plane at most once. Prefer the better conditioned
+	// coordinate if both partials are bounded away from zero.
+	int solve = -1;
+	double best = roundoff;
+	ON_2dPoint ends[2];
+	int hits = 0;
+	for (int dir : {0, 1}) {
+	    const auto value = [&](int i, int j) {
+		return dir ? height[j][i] : height[i][j];
+	    };
+	    double increasing = ON_DBL_MAX, decreasing = ON_DBL_MAX;
+	    for (int j = 0; j <= degree; ++j) {
+		int changes = 0;
+		for (int i = 0; i < degree; ++i) {
+		    const double a = value(i, j), b = value(i + 1, j);
+		    increasing = std::min(increasing, b - a);
+		    decreasing = std::min(decreasing, a - b);
+		    if ((a < 0.0) != (b < 0.0))
+			++changes;
+		}
+		if (j && j != degree)
+		    continue;
+		// Bernstein sign variation bounds the number of edge
+		// roots. Subdivide if the edge may hide a second hit.
+		// A corner on the plane survives every subdivision.
+		// Leave vertex contacts to the general evaluator.
+		if (std::fabs(value(0, j)) <= roundoff || std::fabs(value(degree, j)) <= roundoff)
+		    return false;
+		if (changes > 1 || (changes && hits == 2))
+		    return split(patch, box, depth);
+		if (changes)
+		    ends[hits++] = root(dir, box[dir], box[1 - dir][j ? 1 : 0]);
+	    }
+	    const double slope = std::max(increasing, decreasing);
+	    if (slope > best) {
+		solve = dir;
+		best = slope;
+	    }
+	}
+	if (solve >= 0 && !hits)
+	    return true;
+	if (solve < 0 || hits != 2)
+	    return split(patch, box, depth);
+
+	const int along = 1 - solve;
+	if (ends[0][along] > ends[1][along])
+	    std::swap(ends[0], ends[1]);
+	const ON_Interval span(ends[0][along], ends[1][along]);
+	const auto sample = [&](double t) -> elliptical_sections::Sample {
+	    const ON_2dPoint uv = t <= span.Min() ? ends[0] :
+		t >= span.Max() ? ends[1] : root(solve, box[solve], t);
+	    const ON_3dPoint point = surface.PointAt(uv.x, uv.y);
+	    ON_2dPoint st;
+	    if (!mapping.ParametersAt(point, st))
+		return {ON_3dPoint::UnsetPoint, {}, {}};
+	    return {point, plane_first ? st : uv, plane_first ? uv : st};
+	};
+	return span.IsIncreasing() && fit.append(pending, span, sample, 0.5);
+    }
+
+    bool split(const ON_BezierSurface &patch, Box box, int depth)
+    {
+	const int dir = depth % 2;
+	ON_BezierSurface left, right;
+	if (depth >= fit.max_depth || !patch.Split(dir, 0.5, left, right))
+	    return false;
+	const ON_Interval span = box[dir];
+	box[dir][1] = span.Mid();
+	if (!trace(left, box, depth + 1))
+	    return false;
+	box[dir] = ON_Interval(span.Mid(), span.Max());
+	return trace(right, box, depth + 1);
+    }
+};
+
+
+static bool
+bicubic_plane_sections(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
+    const ON_Surface *flat = plane_first ? first : second;
+    const auto *s = ON_NurbsSurface::Cast(plane_first ? second : first);
+    AffinePlanarSurface mapping;
+    if (!s || !polynomial_bicubic(*s) ||
+	!affine_planar_surface_mapping(flat, mapping) || s->IsPlanar())
+	return false;
+    const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*s), tolerance);
+    BicubicSection cut{*s, mapping, mapping.SupportingPlane(), plane_first,
+	elliptical_sections::SectionFit(*first, *second, tolerance), roundoff, {}};
+    if (!cut.plane.IsValid())
+	return false;
+    const auto span = [&](int dir, int index) {
+	const int knot = index + s->Degree(dir) - 1;
+	return ON_Interval(s->Knot(dir, knot), s->Knot(dir, knot + 1));
+    };
+    for (int i = 0; i < s->CVCount(0) - s->Degree(0); ++i) {
+	for (int j = 0; j < s->CVCount(1) - s->Degree(1); ++j) {
+	    const BicubicSection::Box box{span(0, i), span(1, j)};
+	    if (!box[0].IsIncreasing() || !box[1].IsIncreasing())
+		continue;
+	    ON_BezierSurface patch;
+	    if (!s->ConvertSpanToBezier(i, j, patch) || !cut.trace(patch, box, 0))
+		return false;
+	}
+    }
+    return append_section_events(events, cut.pending);
+}
 
 
 // The wall and cap cuts meet at the two crossings of the rim and
@@ -17535,6 +17719,7 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 		wall_first ? second : first, tolerance))
 	    return true;
 	return supporting_plane_sections(first, second, events, tolerance, &face_a, &face_b) ||
+	    bicubic_plane_sections(first, second, events, tolerance) ||
 	    elliptical_sections::plane_ellipsoid(first, second, events, tolerance);
     }
 

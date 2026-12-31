@@ -8050,13 +8050,13 @@ get_subcurves_inside_faces(
 	    if (merged_common_intervals.size() < 2)
 		return false;
 	    const double radius = boolean_model_repair_tolerance(subcurve_3d->BoundingBox());
-	    const auto near = [&](double a, double b) {
+	    const auto close_parameters = [&](double a, double b) {
 		return event->m_curve3d->PointAt(a).DistanceTo(event->m_curve3d->PointAt(b)) <= radius;
 	    };
 	    return (interval_index > 0 &&
-		near(merged_common_intervals[interval_index - 1].Max(), common_interval.Min())) ||
+		close_parameters(merged_common_intervals[interval_index - 1].Max(), common_interval.Min())) ||
 		(interval_index + 1 < merged_common_intervals.size() &&
-		near(common_interval.Max(), merged_common_intervals[interval_index + 1].Min()));
+		close_parameters(common_interval.Max(), merged_common_intervals[interval_index + 1].Min()));
 	};
 	// Snapping a clipped section to a second nearby trim can erase the
 	// strip at the end of a ruled surface.  On refinement keep the paired
@@ -8547,14 +8547,14 @@ boolean_clipped_rim_hits(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &
 	arm.m_boundary_parameter = u;
 	arm.m_curve_parameter = t;
 	arm.m_point = side->PointAt(u);
-	const auto near = [&](const ON_3dPoint &uv) {
+	const auto near_endpoint = [&](const ON_3dPoint &uv) {
 	    const auto end = boolean_surface_point_at(&surface, uv);
 	    return end.IsValid() && point.DistanceTo(end) <= BOOLEAN_REFINED_TRIM_TOL;
 	};
 	if (!boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff))
 	    return 0;
-	const bool at_start = near(cut.PointAtStart());
-	const bool at_end = near(cut.PointAtEnd());
+	const bool at_start = near_endpoint(cut.PointAtStart());
+	const bool at_end = near_endpoint(cut.PointAtEnd());
 	if (at_start == at_end || (count && at_start == first_at_start))
 	    return 0;
 	first_at_start = at_start;
@@ -53353,12 +53353,12 @@ struct BooleanStripEnd {
 
     int Orientation(const BooleanStripEnd &other) const
     {
-	const auto near = [](const ON_3dPoint &p, const ON_3dPoint &q) {
+	const auto near_point = [](const ON_3dPoint &p, const ON_3dPoint &q) {
 	    return p.DistanceTo(q) <= BOOLEAN_REFINED_TRIM_TOL;
 	};
-	if (near(a, other.a) && near(b, other.b))
+	if (near_point(a, other.a) && near_point(b, other.b))
 	    return 1;
-	if (near(a, other.b) && near(b, other.a))
+	if (near_point(a, other.b) && near_point(b, other.a))
 	    return -1;
 	return 0;
     }
@@ -55707,6 +55707,64 @@ BooleanAssembly::Assemble(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 }
 
 
+// An input may contain independently oriented closed shells. After
+// a cut, the cap's inner loop tells us which shell bounds a cavity.
+// Only reverse whole source components, and only if that resolves
+// every edge without changing the cap or its outer boundary.
+static void
+orient_cut_cavities(ON_Brep &result, const ON_Brep &first, const ON_Brep &second)
+{
+    const int offset = first.m_F.Count();
+    const ON_Brep *body = nullptr;
+    std::set<int> walls;
+    for (int i = 0; i < result.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = result.m_E[i];
+	if (edge.TrimCount() != 2)
+	    return;
+	const ON_BrepTrim *cap = edge.Trim(0), *wall = edge.Trim(1);
+	if ((cap->m_bRev3d != cap->Face()->m_bRev) !=
+		(wall->m_bRev3d != wall->Face()->m_bRev))
+	    continue;
+	const auto on_cap = [](const ON_BrepTrim *trim) {
+	    return trim->Loop()->m_type == ON_BrepLoop::inner && trim->Face()->IsPlanar();
+	};
+	if (on_cap(wall))
+	    std::swap(cap, wall);
+	if (!on_cap(cap) || on_cap(wall))
+	    return;
+	const int a = cap->Face()->m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+	const int b = wall->Face()->m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+	if (a < 0 || b < 0 || (a < offset) == (b < offset))
+	    return;
+	const ON_Brep *source = b < offset ? &first : &second;
+	if (body && body != source)
+	    return;
+	body = source;
+	walls.insert(b);
+    }
+    std::vector<ON_BoundingBox> boxes;
+    std::vector<std::vector<int>> shells;
+    if (!body || !boolean_brep_component_bounding_boxes(body, boxes, &shells) || shells.size() < 2)
+	return;
+
+    const int base = body == &first ? 0 : offset;
+    std::set<int> reverse;
+    for (const auto &shell : shells) {
+	if (std::none_of(shell.begin(), shell.end(), [&](int f) { return walls.count(base + f); }))
+	    continue;
+	reverse.insert(shell.begin(), shell.end());
+    }
+    ON_Brep trial(result);
+    for (int i = 0; i < trial.m_F.Count(); ++i) {
+	auto &face = trial.m_F[i];
+	if (reverse.count(face.m_face_user.i - FACE_SOURCE_TAG_OFFSET - base))
+	    trial.FlipFace(face);
+    }
+    if (trial.IsSolid())
+	result = trial;
+}
+
+
 int
 BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     BooleanSharedTopology &shared_topology, BooleanEvaluationEvidence *evidence,
@@ -56176,6 +56234,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
 
+    if (operation == BOOLEAN_INTERSECT && !evaluated_brep->IsSolid())
+	orient_cut_cavities(*evaluated_brep, *brep1, *brep2);
     if (operation == BOOLEAN_INTERSECT && evaluated_brep->IsSolid())
 	restore_boolean_tip(*evaluated_brep, *brep1, *brep2, shared_topology);
 
@@ -56563,9 +56623,8 @@ static int
 evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
     const ON_Brep &second, op_type operation, double scale = BOOLEAN_PROJECTION_REFINEMENT)
 {
-    ON_Xform enlarge, restore;
-    enlarge.Scale(ON_3dPoint::Origin, scale);
-    restore.Scale(ON_3dPoint::Origin, 1.0 / scale);
+    const auto enlarge = ON_Xform::ScaleTransformation(ON_3dPoint::Origin, scale);
+    const auto restore = ON_Xform::ScaleTransformation(ON_3dPoint::Origin, 1.0 / scale);
     ON_Brep left(first), right(second);
     if (!left.Transform(enlarge) || !right.Transform(enlarge) ||
 	    !left.IsValid() || !right.IsValid())
@@ -57210,8 +57269,12 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	    // If the new cut still has no mate, assembly may have
 	    // moved its end back onto the other rim at a shared vertex.
+	    // The first stitch need not have put those ends on one
+	    // vertex. Competing matches after separating a contact
+	    // also warrant trying the finer edge tolerance.
 	    if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
-		!rim_pair && open_section && evidence.separated_corner &&
+		!rim_pair && open_section &&
+		(evidence.separated_corner || (reclip_contact && failure->ambiguous_edge_matches)) &&
 		failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE) {
 		initialize_boolean_failure_info(failure);
 		status = reclip(BOOLEAN_REFINED_TRIM_TOL);
@@ -57481,7 +57544,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // even if it cannot improve a gap elsewhere in the solid.
 	    bool pinched = rejoin && boolean_pinched_planar_loop(*evaluated_brep);
 	    if (error > limit || projected || split || folded || lost_tip || rejoin) {
-		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
+		enum class Trial { SECTION, ARCS, RIMS, PROJECTED_PLANES, SPLIT };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
 		    brep_boolean_failure_info diagnostic;
@@ -57493,7 +57556,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    try {
 			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation,
 			    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr,
-			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr,
+			    trial == Trial::PROJECTED_PLANES ? &evidence.projected_planes : nullptr,
 			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
 			    if ((operation == BOOLEAN_UNION || trial == Trial::ARCS) &&
@@ -57511,7 +57574,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 				return BREP_BOOLEAN_FAILURE_REASON_NONE;
 			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    const bool tied = gap >= error && gap <= error + roundoff;
-			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
+			    const bool prefer_planes = tied && trial == Trial::PROJECTED_PLANES && gap <= limit;
 			    // An inherited maximum can hide removal of a smaller
 			    // new gap. Diverging caps also need their shorter
 			    // displacements distinguished before choosing a result.
@@ -57555,7 +57618,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// Prefer the actual crossing at equal accuracy. Keep every
 		// unrelated pair at its usual intersection tolerance.
 		if (projected)
-		    refine(INTERSECTION_TOL, Trial::PLANES);
+		    refine(INTERSECTION_TOL, Trial::PROJECTED_PLANES);
 		// Resolve the short return through assembly. Tightening just
 		// the section still lets the stitch merge its two endpoints.
 		if (rejoin && status == BREP_BOOLEAN_SUCCESS)

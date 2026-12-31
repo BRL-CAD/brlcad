@@ -2190,8 +2190,7 @@ check_retained_unlifted_curve()
     const double working_scale = 16.0;
     for (double scale : {1.0, working_scale}) {
 	ON_Brep enlarged(brep);
-	ON_Xform transform;
-	transform.Scale(ON_3dPoint::Origin, scale);
+	const auto transform = ON_Xform::ScaleTransformation(ON_3dPoint::Origin, scale);
 	if (!enlarged.Transform(transform) || !enlarged.IsValid())
 	    return 1;
 	ON_BrepTrim &source = enlarged.m_T[trim.m_trim_index];

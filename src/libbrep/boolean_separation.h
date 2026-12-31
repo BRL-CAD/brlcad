@@ -255,9 +255,9 @@ class BooleanBoundarySeparation {
 
 	bool outside(const Patch &patch) const
 	{
-	    size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+	    size_t loop_budget = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
 	    return trimmed && loop.outside(patch.surface.Domain(0),
-		patch.surface.Domain(1), remaining);
+		patch.surface.Domain(1), loop_budget);
 	}
     };
 

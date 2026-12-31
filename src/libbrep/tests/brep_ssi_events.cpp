@@ -184,6 +184,47 @@ make_affine_planar_surface(
 }
 
 
+// Each span crosses the plane once. The transverse tilt makes both
+// roots move across the strip, so neither section is an isocurve.
+static int
+check_bicubic_plane_sections()
+{
+    const double heights[] = {6, 4, 2, -3, -2, 2, 5};
+    constexpr int order = 4;
+    ON_NurbsSurface strip(3, false, order, order, 7, order), plane;
+    if (!make_affine_planar_surface(plane, ON_3dPoint(-1, -1, 0),
+	    ON_3dVector(8, 0, 0), ON_3dVector(0, 5, 0)))
+	return 1;
+    for (int dir : {0, 1})
+	for (int i = 0; i < strip.KnotCount(dir); ++i)
+	    strip.SetKnot(dir, i, i / (order - 1));
+    for (int i = 0; i < strip.CVCount(0); ++i)
+	for (int j = 0; j < strip.CVCount(1); ++j)
+	    strip.SetCV(i, j, ON_3dPoint(i, j, heights[i] + j / 3.0));
+
+    ON_Brep wall, cap;
+    if (!wall.NewFace(strip) || !cap.NewFace(plane))
+	return 1;
+    for (bool reverse : {false, true}) {
+	const auto &a = reverse ? cap.m_F[0] : wall.m_F[0];
+	const auto &b = reverse ? wall.m_F[0] : cap.m_F[0];
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!brep_boolean_supporting_sections(a, b, events, SSI_INTERSECTION_TOLERANCE) ||
+	    events.Count() != 2)
+	    return 1;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const auto &event = events[i];
+	    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		!coherent_ssi_event(event, &a, &b) || !oriented_ssi_event(event, &a, &b, 0.5) ||
+		!NEAR_EQUAL(std::fabs(event.m_curve3d->PointAtStart().y -
+			event.m_curve3d->PointAtEnd().y), 3.0, ON_ZERO_TOLERANCE))
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 // The plane z=0 cuts the extrusion y=x^2 in a parabola. The two
 // surfaces have different parameterizations of the same section.
 static int
@@ -1096,7 +1137,7 @@ check_shared_ruling()
 		bu_log("Unexpected shared ruling count %d in order %d\n", count, order);
 		return 1;
 	    }
-	    bool common = false, far = false;
+	    bool common = false, opposite_edge = false;
 	    for (int k = 0; k < count; ++k) {
 		const ON_SSX_EVENT &event = events[k];
 		const auto expected = contact == Transverse ?
@@ -1121,9 +1162,9 @@ check_shared_ruling()
 			end.DistanceTo(p) <= ON_ZERO_TOLERANCE);
 		};
 		common |= spans(seam);
-		far |= spans(0.0);
+		opposite_edge |= spans(0.0);
 	    }
-	    if (!common || far != two_edges) {
+	    if (!common || opposite_edge != two_edges) {
 		bu_log("Missing or extra shared ruling in order %d\n", order);
 		return 1;
 	    }
@@ -1815,7 +1856,7 @@ check_large_latitude()
 {
     const double km = 1.0e6;
     const double radius = 1210.0 * km;
-    std::unique_ptr<ON_RevSurface> sphere(ON_Sphere(ON_3dPoint::Origin, radius).RevSurfaceForm());
+    std::unique_ptr<ON_RevSurface> sphere(ON_Sphere(ON_3dPoint::Origin, radius).RevSurfaceForm(false));
     std::unique_ptr<ON_NurbsCurve> meridian(ON_NurbsCurve::New());
     if (!sphere || !sphere->m_curve || !sphere->m_curve->GetNurbForm(*meridian))
 	return 1;
@@ -2974,7 +3015,7 @@ check_trimmed_ellipsoid_sections()
     const double x = 600.0, y = 500.0, z = 400.0;
     const ON_Sphere unit(center, 1.0);
     ON_NurbsSurface shell, wall;
-    ON_NurbsCurve rim, far;
+    ON_NurbsCurve rim, opposite_rim;
     const ON_Plane frame(center + y * ON_3dVector::YAxis,
 	ON_3dVector::XAxis, ON_3dVector::ZAxis);
     const double radius = 350.0;
@@ -2982,8 +3023,8 @@ check_trimmed_ellipsoid_sections()
 	!shell.Transform(ON_Xform::ScaleTransformation(unit.plane, x, y, z)) ||
 	!ON_Ellipse(frame, radius, radius).GetNurbForm(rim))
 	return 1;
-    far = rim;
-    if (!far.Translate(-2.0 * y * ON_3dVector::YAxis) || !wall.CreateRuledSurface(rim, far))
+    opposite_rim = rim;
+    if (!opposite_rim.Translate(-2.0 * y * ON_3dVector::YAxis) || !wall.CreateRuledSurface(rim, opposite_rim))
 	return 1;
 
     const double width = 4.0 * SSI_INTERSECTION_TOLERANCE;
@@ -3148,14 +3189,14 @@ check_tangent_meridians()
     const double x = 2.0, y = 3.0, z = 5.0;
     const ON_Sphere unit(center, 1.0);
     ON_NurbsSurface shell, wall;
-    ON_NurbsCurve rim, far;
+    ON_NurbsCurve rim, opposite_rim;
     const ON_Plane frame(center, ON_3dVector::XAxis, ON_3dVector::ZAxis);
     if (!unit.GetNurbForm(shell) ||
 	!shell.Transform(ON_Xform::ScaleTransformation(unit.plane, x, y, z)) ||
 	!ON_Ellipse(frame, x, z).GetNurbForm(rim))
 	return 1;
-    far = rim;
-    if (!far.Translate(y * ON_3dVector::YAxis) || !wall.CreateRuledSurface(rim, far))
+    opposite_rim = rim;
+    if (!opposite_rim.Translate(y * ON_3dVector::YAxis) || !wall.CreateRuledSurface(rim, opposite_rim))
 	return 1;
 
     const ON_Interval u = wall.Domain(0);
@@ -4575,7 +4616,7 @@ check_taper_torus(bool shortened)
 static std::unique_ptr<ON_RevSurface>
 sphere_with_nurbs_meridian(const ON_Sphere &ball)
 {
-    std::unique_ptr<ON_RevSurface> sphere(ball.RevSurfaceForm());
+    std::unique_ptr<ON_RevSurface> sphere(ball.RevSurfaceForm(false));
     std::unique_ptr<ON_NurbsCurve> profile(ON_NurbsCurve::New());
     if (!sphere || !sphere->m_curve || !profile || !sphere->m_curve->GetNurbForm(*profile))
 	return nullptr;
@@ -4600,15 +4641,15 @@ check_wall_meridians()
 	return 1;
 
     const ON_2dVector radii(radius, radius);
-    const ON_3dPoint far = center + SSI_CYLINDER_HEIGHT * ON_3dVector::XAxis;
+    const ON_3dPoint opposite_center = center + SSI_CYLINDER_HEIGHT * ON_3dVector::XAxis;
     for (bool top : {false, true}) {
 	for (bool pole : {false, true}) {
 	    const auto &x = pole ? ON_3dVector::ZAxis : ON_3dVector::YAxis;
 	    const auto &y = pole ? ON_3dVector::YAxis : ON_3dVector::ZAxis;
 	    ON_Brep brep;
 	    ON_NurbsSurface wall;
-	    if (!make_elliptical_wall(wall, top ? far : center, radii,
-		    top ? center : far, radii, x, y))
+	    if (!make_elliptical_wall(wall, top ? opposite_center : center, radii,
+		    top ? center : opposite_center, radii, x, y))
 		return 1;
 	    const auto *side = brep.NewFace(wall);
 	    if (!side)
@@ -5770,7 +5811,7 @@ main(int, char *argv[])
     const double end_offset = 0.005;
     const ON_3dPoint rim_offset(0.000148, 0.002028, -0.000643);
     const double refinement_scale = 16.0;
-    return check_sample_order() + check_sampled_section() +
+    return check_sample_order() + check_sampled_section() + check_bicubic_plane_sections() +
 	check_section_knot(false) + check_section_knot(true) +
 	check_short_open_section() + check_curved_common_rim() +
 	check_affine_planar_events() + check_short_plane_section() +
