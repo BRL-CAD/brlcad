@@ -216,6 +216,9 @@ static int
 roundtrip_test(void)
 {
     struct gcv_context source, imported;
+    const unsigned char bitmap[] = {1, 0, 0, 1};
+    mat_t ebm_mat;
+    const struct rt_ebm_internal *ebm;
     char path[MAXPATHLEN] = {0};
     const char *name = "odd{sphere}\"\\$[*]";
     const char *key = "odd{key}\"\\$[*]";
@@ -281,6 +284,12 @@ roundtrip_test(void)
 	    goto done;
 	}
     }
+    MAT_IDN(ebm_mat);
+    if (mk_binunif(writer, "bitmap data", bitmap, WDB_BINUNIF_UINT8, 4) < 0 ||
+	mk_ebm_obj(writer, "bitmap.s", "bitmap data", 2, 2, 1, ebm_mat) < 0) {
+	failures = 1;
+	goto done;
+    }
     if (asc_operation(&source, GCV_FILTER_WRITE, path) != 1 ||
 	asc_operation(&imported, GCV_FILTER_READ, path) != 1 ||
 	!BU_STR_EQUAL(imported.dbip->dbi_title, title) || !EQUAL(imported.dbip->dbi_local2base, scale) ||
@@ -318,6 +327,19 @@ roundtrip_test(void)
 	}
 	rt_db_free_internal(&object);
     }
+    entry = db_lookup(imported.dbip, "bitmap.s", LOOKUP_QUIET);
+    if (!entry || rt_db_get_internal(&object, entry, imported.dbip, NULL) != ID_EBM) {
+	bu_log("ASC round trip lost the database-backed EBM\n");
+	failures = 1;
+	goto done;
+    }
+    ebm = (const struct rt_ebm_internal *)object.idb_ptr;
+    if (ebm->datasrc != RT_EBM_SRC_OBJ || !BU_STR_EQUAL(ebm->name, "bitmap data") ||
+	ebm->xdim != 2 || ebm->ydim != 2 || !EQUAL(ebm->tallness, 1)) {
+	bu_log("ASC round trip changed the EBM data source\n");
+	failures = 1;
+    }
+    rt_db_free_internal(&object);
     entry = db_lookup(imported.dbip, "grouped", LOOKUP_QUIET);
     if (!entry || !(entry->d_flags & RT_DIR_REGION)) {
 	bu_log("ASC round trip lost a region\n");

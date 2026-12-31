@@ -1810,7 +1810,8 @@ fail:
  * Routine to format the parameters of an EBM for "db get"
  *
  * Legal requested parameters are:
- * "F" or "file" - bitmap file to extrude
+ * "src" - bitmap source: file (f) or database object (o)
+ * "F" or "file" - bitmap name
  * "W" - number of cells in X direction
  * "N" - number of cells in Y direction
  * "H" - height of each cell (mm)
@@ -1827,13 +1828,18 @@ rt_ebm_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const cha
     RT_EBM_CK_MAGIC(ebm);
 
     if (attr == (char *)NULL) {
+	struct bu_vls name = BU_VLS_INIT_ZERO;
 	bu_vls_strcpy(logstr, "ebm");
-	bu_vls_printf(logstr, " F %s W %u N %u H %.25g",
-		      ebm->name, ebm->xdim, ebm->ydim, ebm->tallness);
+	bu_vls_encode(&name, ebm->name);
+	bu_vls_printf(logstr, " src %c F %s W %u N %u H %.25g",
+		      ebm->datasrc, bu_vls_cstr(&name), ebm->xdim, ebm->ydim, ebm->tallness);
+	bu_vls_free(&name);
 	bu_vls_printf(logstr, " M {");
 	for (i = 0; i < 16; i++)
 	    bu_vls_printf(logstr, " %.25g", ebm->mat[i]);
 	bu_vls_printf(logstr, " }");
+    } else if (BU_STR_EQUAL(attr, "src")) {
+	bu_vls_printf(logstr, "%c", ebm->datasrc);
     } else if (BU_STR_EQUAL(attr, "F") || BU_STR_EQUAL(attr, "file")) {
 	bu_vls_printf(logstr, "%s", ebm->name);
     } else if (BU_STR_EQUAL(attr, "W")) {
@@ -1846,7 +1852,7 @@ rt_ebm_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const cha
 	for (i = 0; i < 16; i++)
 	    bu_vls_printf(logstr, "%.25g ", ebm->mat[i]);
     } else {
-	bu_vls_printf(logstr, "ERROR: Unknown attribute, choices are F, W, N, or H\n");
+	bu_vls_printf(logstr, "ERROR: Unknown attribute, choices are src, F, W, N, H, or M\n");
 	return BRLCAD_ERROR;
     }
 
@@ -1858,7 +1864,8 @@ rt_ebm_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const cha
  * Routine to adjust the parameters of an EBM
  *
  * Legal parameters are:
- * "F" or "file" - bitmap file to extrude
+ * "src" - bitmap source: file (f) or database object (o)
+ * "F" or "file" - bitmap name
  * "W" - number of cells in X direction
  * "N" - number of cells in Y direction
  * "H" - height of each cell (mm)
@@ -1874,21 +1881,31 @@ rt_ebm_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
     ebm = (struct rt_ebm_internal *)intern->idb_ptr;
     RT_EBM_CK_MAGIC(ebm);
 
+    if (argc % 2) {
+	bu_vls_printf(logstr, "ERROR: expected parameter/value pairs\n");
+	return BRLCAD_ERROR;
+    }
+
     while (argc >= 2) {
-	if (BU_STR_EQUAL(argv[0], "F") || BU_STR_EQUAL(argv[0], "file")) {
+	if (BU_STR_EQUAL(argv[0], "src")) {
+	    if (strlen(argv[1]) != 1 ||
+		    (argv[1][0] != RT_EBM_SRC_FILE && argv[1][0] != RT_EBM_SRC_OBJ)) {
+		bu_vls_printf(logstr, "ERROR: src must be f or o\n");
+		return BRLCAD_ERROR;
+	    }
+	    ebm->datasrc = argv[1][0];
+	} else if (BU_STR_EQUAL(argv[0], "F") || BU_STR_EQUAL(argv[0], "file")) {
 	    if (strlen(argv[1]) >= RT_EBM_NAME_LEN) {
 		bu_vls_printf(logstr, "ERROR: File name too long");
 		return BRLCAD_ERROR;
 	    }
 	    bu_strlcpy(ebm->name, argv[1], RT_EBM_NAME_LEN);
-	    /* ebm->datasrc = 'f'; */
 	} else if (BU_STR_EQUAL(argv[0], "O") || BU_STR_EQUAL(argv[0], "object")) {
 	    if (strlen(argv[1]) >= RT_EBM_NAME_LEN) {
 		bu_vls_printf(logstr, "ERROR: Object name too long");
 		return BRLCAD_ERROR;
 	    }
 	    bu_strlcpy(ebm->name, argv[1], RT_EBM_NAME_LEN);
-	    /* ebm->datasrc = 'o'; */
 	} else if (BU_STR_EQUAL(argv[0], "W")) {
 	    ebm->xdim = atoi(argv[1]);
 	} else if (BU_STR_EQUAL(argv[0], "N")) {
@@ -1906,7 +1923,7 @@ rt_ebm_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 	    }
 	    MAT_COPY(ebm->mat, array);
 	} else {
-	    bu_vls_printf(logstr, "ERROR: illegal argument, choices are F, W, N, or H\n");
+	    bu_vls_printf(logstr, "ERROR: illegal argument, choices are src, F, W, N, H, or M\n");
 	    return BRLCAD_ERROR;
 	}
 	argc -= 2;
@@ -1921,7 +1938,7 @@ rt_ebm_form(struct bu_vls *logstr, const struct rt_functab *ftp)
 {
     RT_CK_FUNCTAB(ftp);
 
-    bu_vls_printf(logstr, "F %%s W %%d N %%d H %%f M { %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f }");
+    bu_vls_printf(logstr, "src %%c F %%s W %%d N %%d H %%f M { %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f %%f }");
 
     return BRLCAD_OK;
 
