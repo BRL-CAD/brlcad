@@ -199,6 +199,9 @@ brlcad_addexec(rt_bv_poly_sketch bv_poly_sketch.c "librt;libbv;${M_LIBRARY}" TES
 brlcad_addexec(rt_arb8 arb8_tests.c "librt;libwdb;libbg;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_arb8_tests COMMAND rt_arb8)
 
+brlcad_addexec(rt_db_submodel_refs db_submodel_refs.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_submodel_refs COMMAND rt_db_submodel_refs)
+
 brlcad_addexec(rt_db_visibility db_visibility.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_db_visibility COMMAND rt_db_visibility)
 
