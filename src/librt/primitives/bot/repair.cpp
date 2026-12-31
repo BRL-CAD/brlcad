@@ -964,17 +964,24 @@ rt_bot_dup(const struct rt_bot_internal *obot)
     bot->orientation = obot->orientation;
     bot->bot_flags = obot->bot_flags;
 
+    /* An adjust operation can start with an empty or vertex-only BoT. */
     bot->num_faces = obot->num_faces;
-    bot->faces = (int *)bu_malloc(obot->num_faces * sizeof(int)*3, "bot faces");
-    memcpy(bot->faces, obot->faces, obot->num_faces * sizeof(int)*3);
-
+    if (obot->num_faces) {
+	size_t bytes = obot->num_faces * 3 * sizeof(int);
+	bot->faces = (int *)bu_malloc(bytes, "bot faces");
+	memcpy(bot->faces, obot->faces, bytes);
+    }
     bot->num_vertices = obot->num_vertices;
-    bot->vertices = (fastf_t*)bu_malloc(obot->num_vertices * sizeof(fastf_t)*3, "bot verts");
-    memcpy(bot->vertices, obot->vertices, obot->num_vertices * sizeof(fastf_t)*3);
+    if (obot->num_vertices) {
+	size_t bytes = obot->num_vertices * 3 * sizeof(fastf_t);
+	bot->vertices = (fastf_t *)bu_malloc(bytes, "bot verts");
+	memcpy(bot->vertices, obot->vertices, bytes);
+    }
 
-    if (obot->thickness) {
-	bot->thickness = (fastf_t*)bu_malloc(obot->num_faces * sizeof(fastf_t), "bot thicknesses");
-	memcpy(bot->thickness, obot->thickness, obot->num_faces * sizeof(fastf_t));
+    if (obot->num_faces && obot->thickness) {
+	size_t bytes = obot->num_faces * sizeof(fastf_t);
+	bot->thickness = (fastf_t *)bu_malloc(bytes, "bot thicknesses");
+	memcpy(bot->thickness, obot->thickness, bytes);
     }
 
     if (obot->face_mode) {

@@ -222,6 +222,26 @@ roundtrip_test(void)
     const char *value = "quote \" slash \\ newline\nsecond line\t$[command] {unclosed";
     const char *title = "Title with \" { } \\ $[text]\nnext line";
     const double scale = 3.7;
+    const fastf_t vertices[] = {0,0,0, 1,0,0, 1,1,0, 0,1,0};
+    const int faces[] = {0,1,2, 0,2,3};
+    fastf_t normals[] = {0,0,1, 0,1,0};
+    int fn[] = {0,1,0, 1,0,1};
+    /* Vertex zero has a different texture coordinate on each face. */
+    fastf_t uv[] = {0,0,0, 1,0,0, 1,1,0, 0,1,0, -0.125,1.25,0.375};
+    int fuv[] = {0,1,2, 4,2,3};
+    const struct {
+	const char *name;
+	unsigned char mode, orientation, flags;
+    } meshes[] = {
+	{"texture.s", RT_BOT_SURFACE, RT_BOT_CCW, RT_BOT_HAS_TEXTURE_UVS},
+	{"solid.s", RT_BOT_SOLID, RT_BOT_UNORIENTED, 0},
+	{"plate.s", RT_BOT_PLATE, RT_BOT_CW, RT_BOT_HAS_SURFACE_NORMALS | RT_BOT_USE_FLOATS},
+	{"nocos.s", RT_BOT_PLATE_NOCOS, RT_BOT_CCW, RT_BOT_HAS_TEXTURE_UVS |
+	    RT_BOT_HAS_SURFACE_NORMALS | RT_BOT_USE_NORMALS | RT_BOT_USE_FLOATS}
+    };
+    const fastf_t thickness[] = {0.125, 1.25};
+    struct bu_bitv *mode = bu_bitv_new(2);
+    BU_BITSET(mode, 1);
     point_t center = {1, 2, 3};
     struct rt_wdb *writer;
     struct directory *entry;
@@ -251,6 +271,16 @@ roundtrip_test(void)
 	failures = 1;
 	goto done;
     }
+    for (size_t i = 0; i < sizeof(meshes)/sizeof(meshes[0]); ++i) {
+	unsigned char flags = meshes[i].flags;
+	if (mk_bot_w_normals_and_uvs(writer, meshes[i].name, meshes[i].mode, meshes[i].orientation,
+		flags, 4, 2, vertices, faces, thickness, mode,
+		(flags & RT_BOT_HAS_SURFACE_NORMALS) ? 2 : 0, normals, fn,
+		(flags & RT_BOT_HAS_TEXTURE_UVS) ? 5 : 0, uv, fuv) < 0) {
+	    failures = 1;
+	    goto done;
+	}
+    }
     if (asc_operation(&source, GCV_FILTER_WRITE, path) != 1 ||
 	asc_operation(&imported, GCV_FILTER_READ, path) != 1 ||
 	!BU_STR_EQUAL(imported.dbip->dbi_title, title) || !EQUAL(imported.dbip->dbi_local2base, scale) ||
@@ -260,6 +290,33 @@ roundtrip_test(void)
 	bu_log("ASC round trip changed literal names, metadata or units\n");
 	failures = 1;
 	goto done;
+    }
+    for (size_t i = 0; i < sizeof(meshes)/sizeof(meshes[0]); ++i) {
+	entry = db_lookup(imported.dbip, meshes[i].name, LOOKUP_QUIET);
+	if (!entry || rt_db_get_internal(&object, entry, imported.dbip, NULL) < 0) {
+	    bu_log("ASC round trip lost %s\n", meshes[i].name);
+	    failures = 1;
+	    goto done;
+	}
+	const struct rt_bot_internal *bot = (const struct rt_bot_internal *)object.idb_ptr;
+	unsigned char flags = meshes[i].flags;
+	if (object.idb_type != ID_BOT || bot->bot_flags != flags ||
+		bot->mode != meshes[i].mode || bot->orientation != meshes[i].orientation ||
+		bot->num_vertices != 4 || bot->num_faces != 2 ||
+		memcmp(vertices, bot->vertices, sizeof(vertices)) || memcmp(faces, bot->faces, sizeof(faces)) ||
+		((flags & RT_BOT_HAS_TEXTURE_UVS) &&
+		 (bot->num_uvs != 5 || bot->num_face_uvs != 2 || !bot->uvs || !bot->face_uvs ||
+		  memcmp(bot->uvs, uv, sizeof(uv)) || memcmp(bot->face_uvs, fuv, sizeof(fuv)))) ||
+		((flags & RT_BOT_HAS_SURFACE_NORMALS) &&
+		 (bot->num_normals != 2 || bot->num_face_normals != 2 || !bot->normals || !bot->face_normals ||
+		  memcmp(bot->normals, normals, sizeof(normals)) || memcmp(bot->face_normals, fn, sizeof(fn)))) ||
+		((bot->mode == RT_BOT_PLATE || bot->mode == RT_BOT_PLATE_NOCOS) &&
+		 (!bot->face_mode || !bot->thickness || BU_BITTEST(bot->face_mode, 0) ||
+		  !BU_BITTEST(bot->face_mode, 1) || memcmp(bot->thickness, thickness, sizeof(thickness))))) {
+	    bu_log("ASC round trip changed %s\n", meshes[i].name);
+	    failures = 1;
+	}
+	rt_db_free_internal(&object);
     }
     entry = db_lookup(imported.dbip, "grouped", LOOKUP_QUIET);
     if (!entry || !(entry->d_flags & RT_DIR_REGION)) {
@@ -291,6 +348,7 @@ roundtrip_test(void)
 	failures = 1;
     }
 done:
+    bu_bitv_free(mode);
     if (path[0]) bu_file_delete(path);
     gcv_context_destroy(&imported);
     gcv_context_destroy(&source);

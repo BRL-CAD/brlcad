@@ -27,6 +27,10 @@
 
 #include "common.h"
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h> // needed for memset, memcpy, and strlen
 #include <ctype.h> // needed for isdigit() and isspace() in rt_bot_adjust
 
@@ -3325,6 +3329,65 @@ static const char *los[]={
 };
 
 
+static const struct {
+    const char *name;
+    unsigned char bit;
+} bot_flag_names[] = {
+    {"has_normals", RT_BOT_HAS_SURFACE_NORMALS},
+    {"use_normals", RT_BOT_USE_NORMALS},
+    {"use_floats", RT_BOT_USE_FLOATS},
+    {"has_uvs", RT_BOT_HAS_TEXTURE_UVS}
+};
+
+static void
+bot_get_flags(struct bu_vls *out, unsigned char flags)
+{
+    bu_vls_strcat(out, "{");
+    for (size_t i = 0; i < sizeof(bot_flag_names)/sizeof(bot_flag_names[0]); ++i)
+	if (flags & bot_flag_names[i].bit)
+	    bu_vls_printf(out, " %s", bot_flag_names[i].name);
+    bu_vls_strcat(out, "}");
+}
+
+static int
+bot_field_index(struct bu_vls *out, const char *suffix, size_t count, size_t *index)
+{
+    char *end;
+    errno = 0;
+    unsigned long n = strtoul(suffix, &end, 10);
+    if (!isdigit((unsigned char)*suffix) || *end || errno || n >= count) {
+	bu_vls_printf(out, "Invalid BoT field index '%s'", suffix);
+	return BRLCAD_ERROR;
+    }
+    *index = n;
+    return BRLCAD_OK;
+}
+
+static int
+bot_get_uv(struct bu_vls *out, const struct rt_bot_internal *bot, const char *key)
+{
+    int face = key[0] == 'f';
+    const char *suffix = key + (face ? 3 : 2);
+    size_t count = face ? bot->num_face_uvs : bot->num_uvs;
+    size_t i;
+    if (*suffix) {
+	if (bot_field_index(out, suffix, count, &i) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+	if (face)
+	    bu_vls_printf(out, "%d %d %d", V3ARGS(&bot->face_uvs[3*i]));
+	else
+	    bu_vls_printf(out, "%.25G %.25G %.25G", V3ARGS(&bot->uvs[3*i]));
+    } else {
+	for (i = 0; i < count; ++i) {
+	    if (face)
+		bu_vls_printf(out, " { %d %d %d }", V3ARGS(&bot->face_uvs[3*i]));
+	    else
+		bu_vls_printf(out, " { %.25G %.25G %.25G }", V3ARGS(&bot->uvs[3*i]));
+	}
+    }
+    return BRLCAD_OK;
+}
+
 /**
  * Examples -
  * db get name fm	get los facemode bit vector
@@ -3341,11 +3404,13 @@ static const char *los[]={
  * db get name N#	get coords for normal #
  * db get name fn	get list indices into normal vectors for all faces
  * db get name fn#	get list indices into normal vectors for face #
+ * db get name UV, UV#, nuv  get texture triples, one triple or the count
+ * db get name fuv, fuv#, nfuv  get corner indices, one face or the count
  * db get name nv	get num_vertices
  * db get name nt	get num_faces
  * db get name nn	get num_normals
  * db get name nfn	get num_face_normals
- * db get name mode	get mode (surf, volume, plate, plane_nocos)
+ * db get name mode	get mode (surf, volume, plate, plate_nocos)
  * db get name orient	get orientation (no, rh, lh)
  * db get name flags	get BOT flags
  */
@@ -3363,17 +3428,9 @@ rt_bot_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const cha
 	bu_vls_strcpy(logstr, "bot");
 	bu_vls_printf(logstr, " mode %s orient %s",
 		      modes[bot->mode], orientation[bot->orientation]);
-	bu_vls_printf(logstr, " flags {");
-	if (bot->bot_flags & RT_BOT_HAS_SURFACE_NORMALS) {
-	    bu_vls_printf(logstr, " has_normals");
-	}
-	if (bot->bot_flags & RT_BOT_USE_NORMALS) {
-	    bu_vls_printf(logstr, " use_normals");
-	}
-	if (bot->bot_flags & RT_BOT_USE_FLOATS) {
-	    bu_vls_printf(logstr, " use_floats");
-	}
-	bu_vls_printf(logstr, "} V {");
+	bu_vls_strcat(logstr, " flags ");
+	bot_get_flags(logstr, bot->bot_flags);
+	bu_vls_strcat(logstr, " V {");
 	for (i = 0; i < bot->num_vertices; i++)
 	    bu_vls_printf(logstr, " { %.25G %.25G %.25G }",
 			  V3ARGS(&bot->vertices[i*3]));
@@ -3400,9 +3457,21 @@ rt_bot_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const cha
 	    }
 	    bu_vls_printf(logstr, "}");
 	}
+	if (bot->bot_flags & RT_BOT_HAS_TEXTURE_UVS) {
+	    bu_vls_strcat(logstr, " UV {");
+	    bot_get_uv(logstr, bot, "UV");
+	    bu_vls_strcat(logstr, "} fuv {");
+	    bot_get_uv(logstr, bot, "fuv");
+	    bu_vls_strcat(logstr, "}");
+	}
 	status = BRLCAD_OK;
     } else {
-	if (attr[0] == 'N') {
+	if (!bu_strncmp(attr, "UV", 2) || !bu_strncmp(attr, "fuv", 3)) {
+	    return bot_get_uv(logstr, bot, attr);
+	} else if (BU_STR_EQUAL(attr, "nuv") || BU_STR_EQUAL(attr, "nfuv")) {
+	    bu_vls_printf(logstr, "%zu", BU_STR_EQUAL(attr, "nuv") ? bot->num_uvs : bot->num_face_uvs);
+	    status = BRLCAD_OK;
+	} else if (attr[0] == 'N') {
 	    if (attr[1] == '\0') {
 		if (!(bot->bot_flags & RT_BOT_HAS_SURFACE_NORMALS) || bot->num_normals < 1) {
 		    bu_vls_strcat(logstr, "{}");
@@ -3508,17 +3577,7 @@ rt_bot_get(struct bu_vls *logstr, const struct rt_db_internal *intern, const cha
 		}
 	    }
 	} else if (BU_STR_EQUAL(attr, "flags")) {
-	    bu_vls_printf(logstr, "{");
-	    if (bot->bot_flags & RT_BOT_HAS_SURFACE_NORMALS) {
-		bu_vls_printf(logstr, " has_normals");
-	    }
-	    if (bot->bot_flags & RT_BOT_USE_NORMALS) {
-		bu_vls_printf(logstr, " use_normals");
-	    }
-	    if (bot->bot_flags & RT_BOT_USE_FLOATS) {
-		bu_vls_printf(logstr, " use_floats");
-	    }
-	    bu_vls_printf(logstr, "}");
+	    bot_get_flags(logstr, bot->bot_flags);
 	    status = BRLCAD_OK;
 	} else if (attr[0] == 'f') {
 	    size_t indx;
@@ -3627,510 +3686,191 @@ bot_check_vertex_indices(struct bu_vls *logstr, struct rt_bot_internal *bot)
 }
 
 
-/**
- * Examples -
- * db adjust name fm		set los facemode bit vector
- * db adjust name fm#		set los face mode of face # (center, append)
- * db adjust name V		set coords for all vertices
- * db adjust name V#		set coords for vertex #
- * db adjust name F		set vertex indices for all faces
- * db adjust name F#		set vertex indices for face #
- * db adjust name T		set thickness for all faces
- * db adjust name T#		set thickness for face #
- * db adjust name N		set list of normals
- * db adjust name N#		set coords for normal #
- * db adjust name fn		set list indices into normal vectors for all faces
- * db adjust name fn#		set list indices into normal vectors for face #
- * db adjust name nn		set num_normals
- * db adjust name mode		set mode (surf, volume, plate, plane_nocos)
- * db adjust name orient	set orientation (no, rh, lh)
- * db adjust name flags		set flags
- */
-C_DECL int
-rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, const char **argv)
+/* Vertex, normal and UV tables use the same triples. Each index table
+ * addresses its own coordinates, so shared vertices can have seams. */
+static int
+bot_set_triples(struct bu_vls *out, const char *key, const char *suffix, const char *value,
+	size_t *count, fastf_t **coords, int **indices, int allow_empty)
 {
-    struct rt_bot_internal *bot;
+    const char **rows = NULL;
+    int len = 1;
+    size_t first = 0;
+    if (*suffix) {
+	if (bot_field_index(out, suffix, *count, &first) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+    } else {
+	if (bu_argv_from_tcl_list(value, &len, &rows) || len < 0 || (!len && !allow_empty)) {
+	    bu_vls_printf(out, "Expected a list of %s triples", key);
+	    bu_free((void *)rows, "BoT rows");
+	    return BRLCAD_ERROR;
+	}
+	*count = (size_t)len;
+	if (indices) {
+	    bu_free(*indices, "BoT indices");
+	    *indices = len ? (int *)bu_calloc(len, 3 * sizeof(int), "BoT indices") : NULL;
+	} else {
+	    bu_free(*coords, "BoT coordinates");
+	    *coords = len ? (fastf_t *)bu_calloc(len, 3 * sizeof(fastf_t), "BoT coordinates") : NULL;
+	}
+    }
+    for (int i = 0; i < len; ++i) {
+	const char *p = rows ? rows[i] : value;
+	for (size_t j = 0; j < 3; ++j) {
+	    size_t k = 3 * (first + i) + j;
+	    char *end;
+	    if (indices) {
+		errno = 0;
+		long index = strtol(p, &end, 10);
+		if (errno || index < 0 || index > INT_MAX)
+		    goto invalid;
+		(*indices)[k] = (int)index;
+	    } else {
+		double coord = strtod(p, &end);
+		if (!isfinite(coord))
+		    goto invalid;
+		(*coords)[k] = coord;
+	    }
+	    if (p == end || (*end && !isspace((unsigned char)*end)))
+		goto invalid;
+	    p = end;
+	}
+	while (isspace((unsigned char)*p)) ++p;
+	if (*p)
+	    goto invalid;
+    }
+    bu_free((void *)rows, "BoT rows");
+    return BRLCAD_OK;
+invalid:
+    bu_vls_printf(out, "Invalid %s triple", key);
+    bu_free((void *)rows, "BoT rows");
+    return BRLCAD_ERROR;
+}
+
+static void
+bot_resize_plate(struct rt_bot_internal *bot, size_t previous)
+{
+    if (bot->thickness) {
+	bot->thickness = (fastf_t *)bu_realloc(bot->thickness,
+		bot->num_faces * sizeof(fastf_t), "BoT thickness");
+	for (size_t i = previous; i < bot->num_faces; ++i)
+	    bot->thickness[i] = 0;
+    }
+    if (bot->face_mode) {
+	struct bu_bitv *mode = bu_bitv_new(bot->num_faces);
+	for (size_t i = 0; i < previous && i < bot->num_faces; ++i)
+	    if (BU_BITTEST(bot->face_mode, i))
+		BU_BITSET(mode, i);
+	bu_bitv_free(bot->face_mode);
+	bot->face_mode = mode;
+    }
+}
+
+static int
+bot_adjust_fields(struct bu_vls *logstr, struct rt_bot_internal *bot, int argc, const char **argv)
+{
     int len;
     size_t i;
-    long li;
-
-    RT_CK_DB_INTERNAL(intern);
-    bot = (struct rt_bot_internal *)intern->idb_ptr;
-    RT_BOT_CK_MAGIC(bot);
+    int uv_edit = 0;
 
     while (argc >= 2) {
-	if (!bu_strncmp(argv[0], "fm", 2)) {
+	if (!bu_strncmp(argv[0], "UV", 2)) {
+	    if (bot_set_triples(logstr, argv[0], argv[0]+2, argv[1], &bot->num_uvs, &bot->uvs, NULL, 0))
+		return BRLCAD_ERROR;
+	    uv_edit = 1;
+	} else if (!bu_strncmp(argv[0], "fuv", 3)) {
+	    if (bot_set_triples(logstr, argv[0], argv[0]+3, argv[1], &bot->num_face_uvs, NULL, &bot->face_uvs, 0))
+		return BRLCAD_ERROR;
+	    uv_edit = 1;
+	} else if (!bu_strncmp(argv[0], "fn", 2)) {
+	    if (bot_set_triples(logstr, argv[0], argv[0]+2, argv[1], &bot->num_face_normals, NULL, &bot->face_normals, 1))
+		return BRLCAD_ERROR;
+	    bot->bot_flags |= RT_BOT_HAS_SURFACE_NORMALS;
+	} else if (argv[0][0] == 'N') {
+	    if (bot_set_triples(logstr, argv[0], argv[0]+1, argv[1], &bot->num_normals, &bot->normals, NULL, 1))
+		return BRLCAD_ERROR;
+	    bot->bot_flags |= RT_BOT_HAS_SURFACE_NORMALS;
+	} else if (argv[0][0] == 'V') {
+	    if (bot_set_triples(logstr, argv[0], argv[0]+1, argv[1], &bot->num_vertices, &bot->vertices, NULL, 0))
+		return BRLCAD_ERROR;
+	} else if (argv[0][0] == 'F') {
+	    size_t previous = bot->num_faces;
+	    if (bot_set_triples(logstr, argv[0], argv[0]+1, argv[1], &bot->num_faces, NULL, &bot->faces, 0))
+		return BRLCAD_ERROR;
+	    if (previous != bot->num_faces)
+		bot_resize_plate(bot, previous);
+	} else if (!bu_strncmp(argv[0], "fm", 2)) {
 	    if (argv[0][2] == '\0') {
-		if (bot->face_mode)
-		    bu_free(bot->face_mode, "bot->face_mode");
-		bot->face_mode = bu_hex_to_bitv(argv[1]);
-	    } else {
-		li = atol(&(argv[0][2]));
-		if (li < 0 || (size_t)li >= bot->num_faces) {
-		    bu_vls_printf(logstr, "face number [%ld] out of range (0..%zu)", li, bot->num_faces-1);
+		struct bu_bitv *mode = bu_hex_to_bitv(argv[1]);
+		if (!mode || mode->nbits < bot->num_faces) {
+		    if (mode)
+			bu_bitv_free(mode);
+		    bu_vls_strcat(logstr, "Invalid BoT face mode vector");
 		    return BRLCAD_ERROR;
 		}
-
+		if (bot->face_mode)
+		    bu_bitv_free(bot->face_mode);
+		bot->face_mode = mode;
+	    } else {
+		if (bot_field_index(logstr, argv[0]+2, bot->num_faces, &i))
+		    return BRLCAD_ERROR;
+		if (!bot->face_mode)
+		    bot->face_mode = bu_bitv_new(bot->num_faces);
 		if (isdigit((int)*argv[1])) {
 		    if (atol(argv[1]) == 0)
-			BU_BITCLR(bot->face_mode, li);
+			BU_BITCLR(bot->face_mode, i);
 		    else
-			BU_BITSET(bot->face_mode, li);
+			BU_BITSET(bot->face_mode, i);
 		} else if (BU_STR_EQUAL(argv[1], "append"))
-		    BU_BITSET(bot->face_mode, li);
+		    BU_BITSET(bot->face_mode, i);
 		else
-		    BU_BITCLR(bot->face_mode, li);
+		    BU_BITCLR(bot->face_mode, i);
 	    }
 	} else if (BU_STR_EQUAL(argv[0], "nn")) {
-	    long new_num = 0;
-	    size_t old_num = bot->num_normals;
-
-	    new_num = atol(argv[1]);
-	    if (new_num < 0) {
-		bu_vls_printf(logstr, "Number of normals [%ld] may not be less than 0", new_num);
+	    char *end;
+	    errno = 0;
+	    long n = strtol(argv[1], &end, 10);
+	    if (errno || end == argv[1] || *end || n < 0 || n > INT_MAX ||
+		    (size_t)n > SIZE_MAX / (3 * sizeof(fastf_t))) {
+		bu_vls_strcat(logstr, "Invalid BoT normal count");
 		return BRLCAD_ERROR;
 	    }
-
-	    if (new_num == 0) {
-		bot->num_normals = 0;
-		if (bot->normals) {
-		    bu_free(bot->normals, "BOT normals");
-		    bot->normals = (fastf_t *)NULL;
-		}
-		bot->num_normals = 0;
-	    } else {
-		if ((size_t)new_num != old_num) {
-		    bot->num_normals = (size_t)new_num;
-		    if (bot->normals) {
-			bot->normals = (fastf_t *)bu_realloc((char *)bot->normals, bot->num_normals * 3 * sizeof(fastf_t), "BOT normals");
-		    } else {
-			bot->normals = (fastf_t *)bu_calloc(bot->num_normals * 3, sizeof(fastf_t), "BOT normals");
-		    }
-
-		    if ((size_t)new_num > old_num) {
-			for (i = old_num; i < (size_t)new_num; i++) {
-			    VSET(&bot->normals[i*3], 0, 0, 0);
-			}
-		    }
-		}
-
+	    if (!n) {
+		bu_free(bot->normals, "BoT normals");
+		bot->normals = NULL;
+	    } else if ((size_t)n != bot->num_normals) {
+		bot->normals = (fastf_t *)bu_realloc(bot->normals,
+			(size_t)n * 3 * sizeof(fastf_t), "BoT normals");
+		for (i = bot->num_normals; i < (size_t)n; ++i)
+		    VSETALL(&bot->normals[i*3], 0);
 	    }
-
-	} else if (!bu_strncmp(argv[0], "fn", 2)) {
-	    char *f_str;
-
-	    if (argv[0][2] == '\0') {
-		const char **obj_array = NULL;
-		if (bu_argv_from_tcl_list(argv[1], &len, (const char ***)&obj_array) != 0) {
-		    bu_vls_printf(logstr, "tcl list parse error: %d.", len);
+	    bot->num_normals = n;
+	} else if (argv[0][0] == 'T') {
+	    const char **values = NULL;
+	    size_t first = 0;
+	    len = 1;
+	    if (argv[0][1]) {
+		if (bot_field_index(logstr, argv[0]+1, bot->num_faces, &first))
 		    return BRLCAD_ERROR;
-		}
-		if ((size_t)len != bot->num_faces || len <= 0) {
-		    bu_vls_printf(logstr, "Only %d face normals? Must provide normals for all faces.", len);
-		    if (obj_array) bu_free((char *)obj_array, "obj_array");
-		    return BRLCAD_ERROR;
-		}
-		if (bot->face_normals)
-		    bu_free(bot->face_normals, "BOT face_normals");
-		bot->face_normals = (int *)bu_calloc(len*3, sizeof(int), "BOT face_normals");
-		bot->num_face_normals = len;
-		for (i = 0; i < (size_t)len; i++) {
-		    f_str = (char *)obj_array[i];
-		    while (isspace((int)*f_str)) f_str++;
-
-		    if (*f_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of face_normals");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    /* normal [X, y, z] */
-		    li = atol(f_str);
-		    if (li < 0) {
-			bu_vls_printf(logstr, "invalid face normal index [%ld]", li);
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->face_normals[i*3+0] = (size_t)li;
-
-		    f_str = bu_next_token(f_str);
-		    if (*f_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of face_normals");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    /* normal [x, Y, z] */
-		    li = atol(f_str);
-		    if (li < 0) {
-			bu_vls_printf(logstr, "invalid face normal index [%ld]", li);
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    bot->face_normals[i*3+1] = li;
-		    f_str = bu_next_token(f_str);
-		    if (*f_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of face_normals");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    /* normal [x, y, Z] */
-		    li = atol(f_str);
-		    if (li < 0) {
-			bu_vls_printf(logstr, "invalid face normal index [%ld]", li);
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->face_normals[i*3+2] = li;
-		}
-		bu_free((char *)obj_array, "obj_array");
-		bot->bot_flags |= RT_BOT_HAS_SURFACE_NORMALS;
-	    } else {
-		li = atol(&argv[0][2]);
-		if (li < 0 || (size_t)li >= bot->num_faces) {
-		    bu_vls_printf(logstr, "face_normal number [%ld] out of range!!!", li);
-		    return BRLCAD_ERROR;
-		}
-		i = (size_t)li;
-		f_str = (char *)argv[1];
-		while (isspace((int)*f_str)) f_str++;
-
-		li = atol(f_str);
-		if (li < 0) {
-		    bu_vls_printf(logstr, "invalid face normal index [%ld]", li);
-		    return BRLCAD_ERROR;
-		}
-		bot->face_normals[i*3+0] = li;
-		f_str = bu_next_token(f_str);
-		if (*f_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete vertex");
-		    return BRLCAD_ERROR;
-		}
-
-		li = atol(f_str);
-		if (li < 0) {
-		    bu_vls_printf(logstr, "invalid face normal index [%ld]", li);
-		    return BRLCAD_ERROR;
-		}
-		bot->face_normals[i*3+1] = li;
-		f_str = bu_next_token(f_str);
-		if (*f_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete vertex");
-		    return BRLCAD_ERROR;
-		}
-
-		li = atol(f_str);
-		if (li < 0) {
-		    bu_vls_printf(logstr, "invalid face normal index [%ld]", li);
-		    return BRLCAD_ERROR;
-		}
-		bot->face_normals[i*3+2] = li;
+	    } else if (bu_argv_from_tcl_list(argv[1], &len, &values) ||
+		    len <= 0 || (size_t)len > bot->num_faces) {
+		bu_free((void *)values, "BoT thickness list");
+		bu_vls_strcat(logstr, "Invalid BoT thickness list");
+		return BRLCAD_ERROR;
 	    }
-	} else if (argv[0][0] == 'N') {
-	    char *v_str;
-
-	    if (argv[0][1] == '\0') {
-		const char **obj_array = NULL;
-		if (bu_argv_from_tcl_list(argv[1], &len, (const char ***)&obj_array) != 0) {
-		    bu_vls_printf(logstr, "tcl list parse error: %d.", len);
+	    if (!bot->thickness)
+		bot->thickness = (fastf_t *)bu_calloc(bot->num_faces, sizeof(fastf_t), "BoT thickness");
+	    for (i = 0; i < (size_t)len; ++i) {
+		const char *p = values ? values[i] : argv[1];
+		char *end;
+		double t = strtod(p, &end);
+		if (p == end || *end || !isfinite(t)) {
+		    bu_free((void *)values, "BoT thickness list");
+		    bu_vls_strcat(logstr, "Invalid BoT thickness");
 		    return BRLCAD_ERROR;
 		}
-		if (len <= 0) {
-		    bu_vls_printf(logstr, "Must provide at least one normal.");
-		    if (obj_array) bu_free((char *)obj_array, "obj_array");
-		    return BRLCAD_ERROR;
-		}
-		bot->num_normals = len;
-		if (bot->normals) {
-		    bu_free(bot->normals, "BOT normals");
-		    bot->normals = (fastf_t *)NULL;
-		}
-		bot->num_normals = 0;
-		bot->normals = (fastf_t *)bu_calloc(len*3, sizeof(fastf_t), "BOT normals");
-		for (i = 0; i < (size_t)len; i++) {
-		    v_str = (char *)obj_array[i];
-		    while (isspace((int)*v_str)) v_str++;
-		    if (*v_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of normals");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->normals[i*3+0] = atof(v_str);
-		    v_str = bu_next_token(v_str);
-		    if (*v_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of normals");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->normals[i*3+1] = atof(v_str);
-		    v_str = bu_next_token(v_str);
-		    if (*v_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of normals");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->normals[i*3+2] = atof(v_str);
-		}
-		bu_free((char *)obj_array, "obj_array");
-		bot->bot_flags |= RT_BOT_HAS_SURFACE_NORMALS;
-	    } else {
-		li = atol(&argv[0][1]);
-		if (li < 0 || (size_t)li >= bot->num_normals) {
-		    bu_vls_printf(logstr, "normal number [%ld] out of range!!!", li);
-		    return BRLCAD_ERROR;
-		}
-		i = (size_t)li;
-		v_str = (char *)argv[1];
-		while (isspace((int)*v_str)) v_str++;
-
-		bot->normals[i*3+0] = atof(v_str);
-		v_str = bu_next_token(v_str);
-		if (*v_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete normal");
-		    return BRLCAD_ERROR;
-		}
-		bot->normals[i*3+1] = atof(v_str);
-		v_str = bu_next_token(v_str);
-		if (*v_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete normal");
-		    return BRLCAD_ERROR;
-		}
-		bot->normals[i*3+2] = atof(v_str);
+		bot->thickness[first+i] = t;
 	    }
-	} else if (argv[0][0] == 'V') {
-	    char *v_str;
-
-	    if (argv[0][1] == '\0') {
-		const char **obj_array = NULL;
-		if (bu_argv_from_tcl_list(argv[1], &len, (const char ***)&obj_array) != 0) {
-		    bu_vls_printf(logstr, "tcl list parse error: %d.", len);
-		    return BRLCAD_ERROR;
-		}
-		if (len <= 0) {
-		    bu_vls_printf(logstr, "Must provide at least one vertex.");
-		    if (obj_array) bu_free((char *)obj_array, "obj_array");
-		    return BRLCAD_ERROR;
-		}
-		bot->num_vertices = len;
-		if (bot->vertices)
-		    bu_free(bot->vertices, "BOT vertices");
-		bot->vertices = (fastf_t *)bu_calloc(len*3, sizeof(fastf_t), "BOT vertices");
-		for (i = 0; i < (size_t)len; i++) {
-		    v_str = (char *)obj_array[i];
-		    while (isspace((int)*v_str)) v_str++;
-		    if (*v_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of vertices");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->vertices[i*3+0] = atof(v_str);
-		    v_str = bu_next_token(v_str);
-		    if (*v_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of vertices");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->vertices[i*3+1] = atof(v_str);
-		    v_str = bu_next_token(v_str);
-		    if (*v_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of vertices");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->vertices[i*3+2] = atof(v_str);
-		}
-		bu_free((char *)obj_array, "obj_array");
-	    } else {
-		li = atol(&argv[0][1]);
-		if (li < 0 || (size_t)li >= bot->num_vertices) {
-		    bu_vls_printf(logstr, "vertex number [%ld] out of range!!!", li);
-		    return BRLCAD_ERROR;
-		}
-		i = (size_t)li;
-		v_str = (char *)argv[1];
-		while (isspace((int)*v_str)) v_str++;
-
-		bot->vertices[i*3+0] = atof(v_str);
-		v_str = bu_next_token(v_str);
-		if (*v_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete vertex");
-		    return BRLCAD_ERROR;
-		}
-		bot->vertices[i*3+1] = atof(v_str);
-		v_str = bu_next_token(v_str);
-		if (*v_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete vertex");
-		    return BRLCAD_ERROR;
-		}
-		bot->vertices[i*3+2] = atof(v_str);
-	    }
-	} else if (argv[0][0] == 'F') {
-	    char *f_str;
-
-	    if (argv[0][1] == '\0') {
-		const char **obj_array = NULL;
-		if (bu_argv_from_tcl_list(argv[1], &len, (const char ***)&obj_array) != 0) {
-		    bu_vls_printf(logstr, "tcl list parse error: %d.", len);
-		    return BRLCAD_ERROR;
-		}
-		if (len <= 0) {
-		    bu_vls_printf(logstr, "Must provide at least one face.");
-		    if (obj_array) bu_free((char *)obj_array, "obj_array");
-		    return BRLCAD_ERROR;
-		}
-		bot->num_faces = len;
-		if (bot->faces)
-		    bu_free(bot->faces, "BOT faces");
-		bot->faces = (int *)bu_calloc(len*3, sizeof(int), "BOT faces");
-		if (bot->bot_flags & RT_BOT_HAS_SURFACE_NORMALS) {
-		    if (!bot->face_normals) {
-			bot->face_normals = (int *)bu_malloc(bot->num_faces * 3 * sizeof(int), "bot->face_normals");
-			bot->num_face_normals = bot->num_faces;
-			for (i = 0; i < bot->num_face_normals; i++) {
-			    VSETALL(&bot->face_normals[i*3], -1);
-			}
-		    } else if (bot->num_face_normals < bot->num_faces) {
-			bot->face_normals = (int *)bu_realloc(bot->face_normals, bot->num_faces * 3 * sizeof(int), "bot->face_normals");
-			for (i = bot->num_face_normals; i < bot->num_faces; i++) {
-			    VSETALL(&bot->face_normals[i*3], -1);
-			}
-			bot->num_face_normals = bot->num_faces;
-		    }
-		}
-		for (i = 0; i < (size_t)len; i++) {
-		    f_str = (char *)obj_array[i];
-		    while (isspace((int)*f_str)) f_str++;
-
-		    if (*f_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of faces");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    li = atol(f_str);
-		    if (li < 0) {
-			bu_vls_printf(logstr, "invalid face index [%ld]", li);
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->faces[i*3+0] = li;
-
-		    f_str = bu_next_token(f_str);
-		    if (*f_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of faces");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    li = atol(f_str);
-		    if (li < 0) {
-			bu_vls_printf(logstr, "invalid face index [%ld]", li);
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->faces[i*3+1] = li;
-
-		    f_str = bu_next_token(f_str);
-		    if (*f_str == '\0') {
-			bu_vls_printf(logstr, "incomplete list of faces");
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-
-		    li = atol(f_str);
-		    if (li < 0) {
-			bu_vls_printf(logstr, "invalid face index [%ld]", li);
-			bu_free((char *)obj_array, "obj_array");
-			return BRLCAD_ERROR;
-		    }
-		    bot->faces[i*3+2] = li;
-		}
-		bu_free((char *)obj_array, "obj_array");
-	    } else {
-		li = atol(&argv[0][1]);
-		if (li < 0 || (size_t)li >= bot->num_faces) {
-		    bu_vls_printf(logstr, "face number [%ld] out of range!!!", li);
-		    return BRLCAD_ERROR;
-		}
-		i = (size_t)li;
-		f_str = (char *)argv[1];
-		while (isspace((int)*f_str)) f_str++;
-
-		li = atol(f_str);
-		if (li < 0) {
-		    bu_vls_printf(logstr, "invalid face index [%ld]", li);
-		    return BRLCAD_ERROR;
-		}
-		bot->faces[i*3+0] = li;
-
-		f_str = bu_next_token(f_str);
-		if (*f_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete vertex");
-		    return BRLCAD_ERROR;
-		}
-
-		li = atol(f_str);
-		if (li < 0) {
-		    bu_vls_printf(logstr, "invalid face index [%ld]", li);
-		    return BRLCAD_ERROR;
-		}
-		bot->faces[i*3+1] = li;
-		f_str = bu_next_token(f_str);
-		if (*f_str == '\0') {
-		    bu_vls_printf(logstr, "incomplete vertex");
-		    return BRLCAD_ERROR;
-		}
-
-		li = atol(f_str);
-		if (li < 0) {
-		    bu_vls_printf(logstr, "invalid face index [%ld]", li);
-		    return BRLCAD_ERROR;
-		}
-		bot->faces[i*3+2] = li;
-	    }
-	    bot_check_vertex_indices(logstr, bot);
-	} else if (argv[0][0] ==  'T') {
-	    char *t_str;
-
-	    if (argv[0][1] == '\0') {
-		const char **obj_array = NULL;
-		if (bu_argv_from_tcl_list(argv[1], &len, (const char ***)&obj_array) != 0) {
-		    bu_vls_printf(logstr, "tcl list parse error: %d.", len);
-		    return BRLCAD_ERROR;
-		}
-		if (len <= 0) {
-		    bu_vls_printf(logstr, "Must provide at least one thickness.");
-		    if (obj_array) bu_free((char *)obj_array, "obj_array");
-		    return BRLCAD_ERROR;
-		}
-		if ((size_t)len > bot->num_faces) {
-		    bu_vls_printf(logstr, "Too many thicknesses (there are not that many faces)!!!");
-		    bu_free((char *)obj_array, "obj_array");
-		    return BRLCAD_ERROR;
-		}
-		if (!bot->thickness) {
-		    bot->thickness = (fastf_t *)bu_calloc(bot->num_faces, sizeof(fastf_t),
-							  "bot->thickness");
-		}
-		for (i = 0; i < (size_t)len; i++) {
-		    bot->thickness[i] = atof(obj_array[i]);
-		}
-		bu_free((char *)obj_array, "obj_array");
-	    } else {
-		li = atol(&argv[0][1]);
-		if (li < 0 || (size_t)li >= bot->num_faces) {
-		    bu_vls_printf(logstr, "face number [%ld] out of range!!!", li);
-		    return BRLCAD_ERROR;
-		}
-		if (!bot->thickness) {
-		    bot->thickness = (fastf_t *)bu_calloc(bot->num_faces, sizeof(fastf_t),
-							  "bot->thickness");
-		}
-		t_str = (char *)argv[1];
-		bot->thickness[li] = atof(t_str);
-	    }
+	    bu_free((void *)values, "BoT thickness list");
 	} else if (BU_STR_EQUAL(argv[0], "mode")) {
 	    char *m_str;
 
@@ -4191,17 +3931,15 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 	    }
 	    bot->bot_flags = 0;
 	    for (i = 0; i < (size_t)len; i++) {
-		char *str;
-
-		str = (char *)obj_array[i];
-		if (BU_STR_EQUAL(str, "has_normals")) {
-		    bot->bot_flags |= RT_BOT_HAS_SURFACE_NORMALS;
-		} else if (BU_STR_EQUAL(str, "use_normals")) {
-		    bot->bot_flags |= RT_BOT_USE_NORMALS;
-		} else if (BU_STR_EQUAL(str, "use_floats")) {
-		    bot->bot_flags |= RT_BOT_USE_FLOATS;
-		} else {
-		    bu_vls_printf(logstr, "unrecognized flag (must be \"has_normals\", \"use_normals\", or \"use_floats\"!!!");
+		size_t j;
+		for (j = 0; j < sizeof(bot_flag_names)/sizeof(bot_flag_names[0]); ++j) {
+		    if (BU_STR_EQUAL(obj_array[i], bot_flag_names[j].name)) {
+			bot->bot_flags |= bot_flag_names[j].bit;
+			break;
+		    }
+		}
+		if (j == sizeof(bot_flag_names)/sizeof(bot_flag_names[0])) {
+		    bu_vls_printf(logstr, "Unrecognized BoT flag '%s'", obj_array[i]);
 		    if (obj_array) bu_free((char *)obj_array, "obj_array");
 		    return BRLCAD_ERROR;
 		}
@@ -4214,7 +3952,7 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
     }
 
     if (bot->mode == RT_BOT_PLATE || bot->mode == RT_BOT_PLATE_NOCOS) {
-	if (!bot->thickness)
+	if (bot->num_faces && !bot->thickness)
 	    bot->thickness = (fastf_t *)bu_calloc(bot->num_faces, sizeof(fastf_t), "BOT thickness");
 	if (!bot->face_mode) {
 	    bot->face_mode = bu_bitv_new(bot->num_faces);
@@ -4230,7 +3968,81 @@ rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, co
 	}
     }
 
+    if (bot_check_vertex_indices(logstr, bot))
+	return BRLCAD_ERROR;
+    if (bot->num_face_normals && bot->num_face_normals != bot->num_faces) {
+	bu_vls_strcat(logstr, "Expected a normal index triple for every face");
+	return BRLCAD_ERROR;
+    }
+    for (i = 0; i < 3 * bot->num_face_normals; ++i) {
+	if (bot->face_normals[i] < 0 || (size_t)bot->face_normals[i] >= bot->num_normals) {
+	    bu_vls_strcat(logstr, "BoT normal index out of range");
+	    return BRLCAD_ERROR;
+	}
+    }
+    if (uv_edit)
+	bot->bot_flags |= RT_BOT_HAS_TEXTURE_UVS;
+    if (bot->bot_flags & RT_BOT_HAS_TEXTURE_UVS) {
+	if (!rt_bot_has_uvs(bot)) {
+	    bu_vls_strcat(logstr, "Expected valid UV triples and three UV indices per face");
+	    return BRLCAD_ERROR;
+	}
+    } else if (bot->uvs || bot->face_uvs) {
+	bu_free(bot->uvs, "BOT uvs");
+	bu_free(bot->face_uvs, "BOT face uvs");
+	bot->uvs = NULL;
+	bot->face_uvs = NULL;
+	bot->num_uvs = bot->num_face_uvs = 0;
+    }
     return BRLCAD_OK;
+}
+
+
+/**
+ * Examples -
+ * db adjust name fm		set los facemode bit vector
+ * db adjust name fm#		set los face mode of face # (center, append)
+ * db adjust name V		set coords for all vertices
+ * db adjust name V#		set coords for vertex #
+ * db adjust name F		set vertex indices for all faces
+ * db adjust name F#		set vertex indices for face #
+ * db adjust name T		set thickness for all faces
+ * db adjust name T#		set thickness for face #
+ * db adjust name N		set list of normals
+ * db adjust name N#		set coords for normal #
+ * db adjust name fn		set list indices into normal vectors for all faces
+ * db adjust name fn#		set list indices into normal vectors for face #
+ * db adjust name UV, UV#  set texture triples or one triple
+ * db adjust name fuv, fuv#  set all corner indices or one face
+ * db adjust name nn		set num_normals
+ * db adjust name mode		set mode (surf, volume, plate, plane_nocos)
+ * db adjust name orient	set orientation (no, rh, lh)
+ * db adjust name flags		set flags
+ */
+C_DECL int
+rt_bot_adjust(struct bu_vls *logstr, struct rt_db_internal *intern, int argc, const char **argv)
+{
+    RT_CK_DB_INTERNAL(intern);
+    struct rt_bot_internal *bot = (struct rt_bot_internal *)intern->idb_ptr;
+    RT_BOT_CK_MAGIC(bot);
+
+    /* Coordinate and index tables may arrive in any order. Validate the
+     * complete edit before replacing any part of the original mesh. */
+    if (argc % 2) {
+	bu_vls_strcat(logstr, "Expected BoT attribute/value pairs");
+	return BRLCAD_ERROR;
+    }
+
+    struct rt_bot_internal *edited = rt_bot_dup(bot);
+    int ret = bot_adjust_fields(logstr, edited, argc, argv);
+    if (ret == BRLCAD_OK) {
+	rt_bot_internal_free(bot);
+	*bot = *edited;
+    } else {
+	rt_bot_internal_free(edited);
+    }
+    BU_PUT(edited, struct rt_bot_internal);
+    return ret;
 }
 
 
@@ -4239,8 +4051,10 @@ rt_bot_form(struct bu_vls *logstr, const struct rt_functab *ftp)
 {
     RT_CK_FUNCTAB(ftp);
 
-    bu_vls_printf(logstr,
-		  "mode {%%s} orient {%%s} V { {%%f %%f %%f} {%%f %%f %%f} ...} F { {%%lu %%lu %%lu} {%%lu %%lu %%lu} ...} T { %%f %%f %%f ... } fm %%s");
+    bu_vls_strcat(logstr, "mode {%s} orient {%s} flags {%s ...} "
+	    "V { {%f %f %f} ...} F { {%lu %lu %lu} ...} T { %f ... } fm %s "
+	    "N { {%f %f %f} ...} fn { {%lu %lu %lu} ...} "
+	    "UV { {%f %f %f} ...} fuv { {%lu %lu %lu} ...}");
 
     return BRLCAD_OK;
 }

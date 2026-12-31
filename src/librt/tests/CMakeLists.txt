@@ -214,6 +214,9 @@ brlcad_addexec(rt_tess_timing tess_timing.c "librt;libnmg;libwdb;libbu;${M_LIBRA
 
 brlcad_addexec(bot_match bot_match.cpp "librt;libbg;${M_LIBRARY}" TEST)
 
+brlcad_addexec(rt_bot_adjust bot_adjust.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_bot_adjust COMMAND rt_bot_adjust)
+
 brlcad_addexec(rt_bot_split
   "bot_split.cpp;../primitives/bot/decimate_validate.cpp"
   "librt;libbg;${M_LIBRARY}"
@@ -304,6 +307,7 @@ set(
   ars_inside.c
   binary_attribute.c
   binunif.c
+  bot_adjust.c
   bound_internal.c
   brep_boolean_tests.g
   brep_import.c
