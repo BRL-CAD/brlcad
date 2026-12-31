@@ -178,6 +178,15 @@ main(int UNUSED(argc), const char *argv[])
     failures += check_case("coplanar shared vertex with zero offset",
 	planar_zero_offset, 5, vertex_faces, 2, 0, 0);
 
+    // Coplanar faces in the plane x = z, touching only at vertex 0.  Without
+    // FMA, this needs exact products split into two halves.
+    const point_t planar_split_product[] = {
+	{2.6, 4.3, 2.6}, {5.4, 5.8, 5.4}, {5.4, 6.6, 5.4},
+	{1.5, 2.8, 1.5}, {1.5, 2, 1.5}
+    };
+    failures += check_case("coplanar shared vertex with split product",
+	planar_split_product, 5, vertex_faces, 2, 0, 0);
+
     const point_t coincident[] = {
 	{0, 0, 0}, {1, 0, 0}, {0, 1, 0},
 	{0, 0, 0}, {1, 0, 0}, {0, 1, 0},
