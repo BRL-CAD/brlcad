@@ -822,7 +822,7 @@ db_diff3_dp(const struct db_i *left,
     }
 
     if (flags == DB_COMPARE_ALL || flags & DB_COMPARE_ATTRS) {
-	result->param_state |= db_avs_diff3(left_components.attrs, ancestor_components.attrs, right_components.attrs,
+	result->attr_state |= db_avs_diff3(left_components.attrs, ancestor_components.attrs, right_components.attrs,
 		diff3_tol, diff3_dp_attr_add, diff3_dp_attr_del, diff3_dp_attr_chgd, diff3_dp_attr_conflict,
 		diff3_dp_attr_unchgd, (void *)(result->attr_diffs));
     }

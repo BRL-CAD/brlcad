@@ -1,0 +1,51 @@
+# Exercise the actual writer and reopen its output.  Checking the printed
+# diff alone cannot detect duplicate objects or stale attributes.
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/merge-test")
+file(MAKE_DIRECTORY "${dir}")
+
+function(make_db name contents)
+  file(WRITE "${dir}/${name}.asc" "title {Merge test}\nunits mm\n${contents}\n")
+  file(REMOVE "${dir}/${name}.g")
+  execute_process(
+    COMMAND "${VEXEC}" "${dir}/${name}.asc" "${dir}/${name}.g"
+    RESULT_VARIABLE result
+  )
+  if(NOT "${result}" STREQUAL "0")
+    message(FATAL_ERROR "Cannot create ${name}.g (${result})")
+  endif()
+endfunction()
+
+function(check_merge label ancestor left right expected)
+  make_db(ancestor "${ancestor}")
+  make_db(left "${left}")
+  make_db(right "${right}")
+  make_db(expected "${expected}")
+  file(REMOVE "${dir}/merged.g")
+  execute_process(
+    COMMAND "${EXEC}" -M merged.g left.g ancestor.g right.g
+    WORKING_DIRECTORY "${dir}"
+    RESULT_VARIABLE status
+  )
+  # Differences produce a bitmask, including when a conflict is preserved.
+  if(NOT "${status}" MATCHES "^[0-9]+$" OR status GREATER 31 OR NOT EXISTS "${dir}/merged.g")
+    message(FATAL_ERROR "${label} merge failed (${status})")
+  endif()
+  # The new database has its own _GLOBAL metadata.
+  execute_process(
+    COMMAND "${EXEC}" -v -v -F "-type bot" expected.g merged.g
+    WORKING_DIRECTORY "${dir}"
+    RESULT_VARIABLE result
+  )
+  if(NOT "${result}" STREQUAL "0")
+    message(FATAL_ERROR "${label} merge output differs from expected.g")
+  endif()
+endfunction()
+
+set(triangle "bot mode surf orient rh flags {} V {{0 0 0} {10 0 0} {0 10 0}} F {{0 1 2}}")
+set(objects "put {edit.s} ${triangle}\nput {conflict.s} ${triangle}\n")
+set(ancestor "${objects}attr set {edit.s} keep same obsolete old\nattr set {conflict.s} revision base")
+set(left "${objects}attr set {edit.s} keep same obsolete old added new\nattr set {conflict.s} revision first")
+set(right "${objects}attr set {edit.s} keep same\nattr set {conflict.s} revision second")
+set(expected "${objects}attr set {edit.s} keep same added new\nattr set {conflict.s} revision base")
+string(APPEND expected " {CONFLICT(revision).ancestor} base {CONFLICT(revision).left} first {CONFLICT(revision).right} second")
+check_merge("Attributes" "${ancestor}" "${left}" "${right}" "${expected}")
