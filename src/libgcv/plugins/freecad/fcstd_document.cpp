@@ -498,8 +498,13 @@ read_document_xml(Document &document, Archive &archive, bool view, bool version_
 	    if (context.saw_doctype)
 		throw std::runtime_error("unexpected document type in FCStd XML");
 	    const char *detail = XML_ErrorString(XML_GetErrorCode(parser.get()));
+#ifdef GCV_FREECAD_EXPAT_LINE_NUMBER64
+	    const auto line_number = XML_GetCurrentLineNumber64(parser.get());
+#else
+	    const auto line_number = XML_GetCurrentLineNumber(parser.get());
+#endif
 	    throw std::runtime_error("malformed FCStd XML at line " +
-		std::to_string(XML_GetCurrentLineNumber(parser.get())) + ": " + detail);
+		std::to_string(line_number) + ": " + detail);
 	}
 	if (count == 0)
 	    return;

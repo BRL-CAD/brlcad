@@ -23,11 +23,21 @@ else()
   set(freecad_expat EXPAT::EXPAT)
 endif()
 
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES ${freecad_expat})
+unset(FREECAD_EXPAT_LINE_NUMBER64 CACHE)
+check_cxx_source_compiles([=[
+#include <expat.h>
+int main() { return XML_GetCurrentLineNumber64(nullptr) != 0; }
+]=] FREECAD_EXPAT_LINE_NUMBER64)
+cmake_pop_check_state()
+
 brlcad_find_package(minizip-ng CONFIG QUIET)
 if(TARGET MINIZIP::minizip-ng)
   # Some system builds omit the compatibility API used by the reader.
   include(CheckSymbolExists)
-  include(CMakePushCheckState)
   cmake_push_check_state(RESET)
   set(CMAKE_REQUIRED_LIBRARIES MINIZIP::minizip-ng)
   unset(FREECAD_MINIZIP_NG_COMPAT CACHE)
@@ -62,6 +72,9 @@ endif()
 gcv_plugin_library(gcv-freecad SHARED ${FREECAD_SRCS})
 target_include_directories(gcv-freecad SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
 target_compile_definitions(gcv-freecad PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+if(FREECAD_EXPAT_LINE_NUMBER64)
+  target_compile_definitions(gcv-freecad PRIVATE GCV_FREECAD_EXPAT_LINE_NUMBER64)
+endif()
 target_link_libraries(gcv-freecad
   libgcv
   libwdb
