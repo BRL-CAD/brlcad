@@ -73,7 +73,10 @@ else(USING_MATERIALX)
 endif(USING_MATERIALX)
 
 # diff testing
+brlcad_addexec(rt_diff_numeric diff_numeric.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_diff_numeric COMMAND rt_diff_numeric)
 brlcad_addexec(rt_diff diff.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_diff_values COMMAND rt_diff --values)
 
 brlcad_addexec(rt_default_object default_object.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_default_object COMMAND rt_default_object)

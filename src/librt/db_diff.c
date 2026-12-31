@@ -39,6 +39,7 @@
 #include "raytrace.h"
 #include "rt/db_diff.h"
 #include "./librt_private.h"
+#include "./diff_numeric.h"
 
 /* Exposed as private function to librt, but not (currently) beyond librt -
  * see librt_private.h */
@@ -187,47 +188,14 @@ diff_free_result(struct diff_result *result)
 static int
 avpp_val_compare(const char *val1, const char *val2, const struct bn_tol *diff_tol)
 {
-    /* We need to look for numbers to do tolerance based comparisons */
-    int num_compare = 1;
-    /*int color_compare = 1;*/
-    int pnt_compare = 1;
-    double dval1, dval2;
-    /*int c1val1, c1val2, c1val3;
-    int c2val1, c2val2, c2val3;*/
-    float p1val1, p1val2, p1val3;
-    float p2val1, p2val2, p2val3;
-    char *endptr;
+    if (!val1 || !val2)
+	return val1 == val2;
+    if (BU_STR_EQUAL(val1, val2))
+	return 1;
+    if (!diff_tol)
+	return 0;
 
-    /* Don't try a numerical comparison unless the strings differ -
-     * numerical attempts when they are not needed can introduce
-     * invalid changes */
-    int retval = BU_STR_EQUAL(val1, val2);
-
-    /* If we've got NULL values, use the string comparison . */
-    if (!val1 || !val2 || !diff_tol) return retval;
-
-    if (!retval) {
-	/* First, check for individual numbers */
-	errno = 0;
-	dval1 = strtod(val1, &endptr);
-	if (errno == EINVAL || *endptr != '\0') num_compare--;
-	errno = 0;
-	dval2 = strtod(val2, &endptr);
-	if (errno == EINVAL || *endptr != '\0') num_compare--;
-	if (num_compare == 1) {return NEAR_EQUAL(dval1, dval2, diff_tol->dist);}
-
-	/* If we didn't find numbers, try for points (3 floating point numbers) */
-	if (sscanf(val1, "%f %f %f", &p1val1, &p1val2, &p1val3) == 3) pnt_compare--;
-	if (sscanf(val2, "%f %f %f", &p2val1, &p2val2, &p2val3) == 3) pnt_compare--;
-
-	if (pnt_compare == -1) {
-	    vect_t v1, v2;
-	    VSET(v1, p1val1, p1val2, p1val3);
-	    VSET(v2, p2val1, p2val2, p2val3);
-	    return VNEAR_EQUAL(v1, v2, diff_tol->dist);
-	}
-    }
-    return retval;
+    return diff_numeric_equal(val1, val2, diff_tol);
 }
 
 int

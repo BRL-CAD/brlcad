@@ -124,6 +124,7 @@ set(
   db_anim.c
   db_corrupt.c
   db_diff.c
+  db_diff_numeric.cpp
   db_flags.c
   db_flip.c
   db_fullpath.cpp
@@ -331,6 +332,7 @@ set(
   librt_ignored_files
   cache.h
   cut_private.h
+  diff_numeric.h
   librt_private.h
   material/materialX.cpp
   material/materialX.h
