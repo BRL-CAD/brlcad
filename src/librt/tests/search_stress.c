@@ -221,6 +221,7 @@
 
 #include "common.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -379,6 +380,218 @@ test_plan_semantics(struct db_i *dbip)
     CHECK(cnt == 0, "a false -exec result is not counted as a match");
     CHECK(data.calls == 1, "false callback runs once");
     db_search_free(&results);
+
+    /* A unique result table still counts every path through a shared
+     * subtree. Include overlapping roots in the same traversal. */
+    struct directory *roots[] = {
+        db_lookup(dbip, "upper_a", LOOKUP_NOISY),
+        db_lookup(dbip, "upper_b", LOOKUP_NOISY)
+    };
+    cnt = db_search(&results, DB_SEARCH_RETURN_UNIQ_DP,
+                    "-type shape ! -name prim_plain.s",
+                    2, roots, dbip, NULL, NULL, NULL);
+    CHECK(cnt == 5 && BU_PTBL_LEN(&results) == 2,
+          "shared combinations retain path multiplicities");
+    db_search_free(&results);
+
+    /* Duplicate roots must also count every path while deduplicating dps. */
+    {
+        struct directory *dup_roots[] = { roots[0], roots[0] };
+        cnt = db_search(&results, DB_SEARCH_RETURN_UNIQ_DP,
+                        "-type shape ! -name prim_plain.s",
+                        2, dup_roots, dbip, NULL, NULL, NULL);
+        CHECK(cnt == 4 && BU_PTBL_LEN(&results) == 2,
+              "duplicate roots retain path multiplicities");
+        db_search_free(&results);
+    }
+
+    /* Input roots may alias the caller's result table buffer. Growing the
+     * table during traversal must not invalidate unread root entries. */
+    {
+        struct bu_ptbl aliased = BU_PTBL_INIT_ZERO;
+        bu_ptbl_init(&aliased, 2, "aliased roots");
+        bu_ptbl_ins(&aliased, (long *)roots[0]);
+        bu_ptbl_ins(&aliased, (long *)roots[1]);
+        cnt = db_search(&aliased, DB_SEARCH_RETURN_UNIQ_DP, "-type shape",
+                        2, (struct directory **)BU_PTBL_BASEADDR(&aliased),
+                        dbip, NULL, NULL, NULL);
+        CHECK(cnt == 9 && BU_PTBL_LEN(&aliased) == 5,
+              "aliased root array survives result table reallocation");
+        db_search_free(&aliased);
+    }
+
+    /* mid_b is reached first under upper_a. A cached negative match
+     * there must not hide a matching descendant under upper_b. */
+    cnt = db_search(&results, DB_SEARCH_RETURN_UNIQ_DP,
+                    "-name absent -or -path */upper_b/mid_b/leaf_s/prim_special.s",
+                    0, NULL, dbip, NULL, NULL, NULL);
+    CHECK(cnt == 1 && BU_PTBL_LEN(&results) == 1,
+          "path-dependent disjunction revisits a shared combination");
+    db_search_free(&results);
+
+    data.callback_result = 1;
+    data.calls = 0;
+    cnt = db_search(&results, DB_SEARCH_RETURN_UNIQ_DP,
+                    "-name prim_plain.s -exec count ;",
+                    0, NULL, dbip, mutation_callback, &data, NULL);
+    CHECK(cnt == 4 && data.calls == 4, "actions run for each matching path");
+    db_search_free(&results);
+
+    return failures;
+}
+
+
+/*
+ * Edge-case tests for object-only subtree reuse:
+ *   1. Cyclic graphs where a shared comb is entered through different
+ *      ancestors (truncation depth depends on the path).
+ *   2. Compact exponential DAGs whose path multiplicity exceeds INT_MAX.
+ */
+static int
+test_reuse_edge_cases(void)
+{
+    int failures = 0;
+    point_t center = VINIT_ZERO;
+    fastf_t radius = 1.0;
+
+    /* 1. Cyclic graph with shared acyclic and cyclic subtrees. */
+    {
+        struct db_i *dbip = db_open_inmem();
+        struct rt_wdb *wdbp = NULL;
+        struct wmember wm;
+        const char *filters[] = { "", "-type comb", "-type shape", NULL };
+        int fi;
+
+        CHECK(dbip != DBI_NULL, "cyclic reuse test db opens");
+        if (dbip != DBI_NULL) {
+            wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
+            CHECK(wdbp != NULL, "cyclic reuse test wdb opens");
+        }
+        if (wdbp) {
+            CHECK(mk_sph(wdbp, "cyc_leaf.s", center, radius) == 0, "create cyc_leaf.s");
+
+            BU_LIST_INIT(&wm.l);
+            mk_addmember("cyc_leaf.s", &wm.l, NULL, WMOP_UNION);
+            CHECK(mk_lcomb(wdbp, "cyc_acyc", &wm, 0, NULL, NULL, NULL, 0) == 0, "create cyc_acyc");
+
+            /* cyc_b -> { cyc_acyc, cyc_d }, cyc_c -> cyc_d,
+             * cyc_d -> cyc_e, cyc_e -> { cyc_acyc, cyc_b } */
+            BU_LIST_INIT(&wm.l);
+            mk_addmember("cyc_acyc", &wm.l, NULL, WMOP_UNION);
+            mk_addmember("cyc_d", &wm.l, NULL, WMOP_UNION);
+            CHECK(mk_lcomb(wdbp, "cyc_b", &wm, 0, NULL, NULL, NULL, 0) == 0, "create cyc_b");
+
+            BU_LIST_INIT(&wm.l);
+            mk_addmember("cyc_d", &wm.l, NULL, WMOP_UNION);
+            CHECK(mk_lcomb(wdbp, "cyc_c", &wm, 0, NULL, NULL, NULL, 0) == 0, "create cyc_c");
+
+            BU_LIST_INIT(&wm.l);
+            mk_addmember("cyc_e", &wm.l, NULL, WMOP_UNION);
+            CHECK(mk_lcomb(wdbp, "cyc_d", &wm, 0, NULL, NULL, NULL, 0) == 0, "create cyc_d");
+
+            BU_LIST_INIT(&wm.l);
+            mk_addmember("cyc_acyc", &wm.l, NULL, WMOP_UNION);
+            mk_addmember("cyc_b", &wm.l, NULL, WMOP_UNION);
+            CHECK(mk_lcomb(wdbp, "cyc_e", &wm, 0, NULL, NULL, NULL, 0) == 0, "create cyc_e");
+
+            BU_LIST_INIT(&wm.l);
+            mk_addmember("cyc_acyc", &wm.l, NULL, WMOP_UNION);
+            mk_addmember("cyc_b", &wm.l, NULL, WMOP_UNION);
+            mk_addmember("cyc_c", &wm.l, NULL, WMOP_UNION);
+            CHECK(mk_lcomb(wdbp, "cyc_top", &wm, 0, NULL, NULL, NULL, 0) == 0, "create cyc_top");
+
+            db_update_nref(dbip);
+
+            for (fi = 0; filters[fi] != NULL; fi++) {
+                struct bu_ptbl new_res = BU_PTBL_INIT_ZERO;
+                struct bu_ptbl old_res = BU_PTBL_INIT_ZERO;
+                struct db_search_context *ctx = db_search_context_create();
+                int new_cnt = db_search(&new_res, DB_SEARCH_RETURN_UNIQ_DP,
+                                        filters[fi], 0, NULL, dbip,
+                                        NULL, NULL, NULL);
+                int old_cnt = db_search_old(&old_res, DB_SEARCH_RETURN_UNIQ_DP,
+                                            filters[fi], 0, NULL, dbip, ctx);
+                CHECK(new_cnt == old_cnt && BU_PTBL_LEN(&new_res) == BU_PTBL_LEN(&old_res),
+                      "cyclic shared subtree matches reference unique search");
+                db_search_free(&new_res);
+                db_search_free(&old_res);
+                db_search_context_destroy(ctx);
+            }
+
+            {
+                struct directory *rev_roots[2];
+                struct bu_ptbl new_res = BU_PTBL_INIT_ZERO;
+                struct bu_ptbl old_res = BU_PTBL_INIT_ZERO;
+                struct db_search_context *ctx = db_search_context_create();
+                int new_cnt, old_cnt;
+
+                rev_roots[0] = db_lookup(dbip, "cyc_c", LOOKUP_NOISY);
+                rev_roots[1] = db_lookup(dbip, "cyc_b", LOOKUP_NOISY);
+                new_cnt = db_search(&new_res, DB_SEARCH_RETURN_UNIQ_DP,
+                                    "-type comb", 2, rev_roots, dbip,
+                                    NULL, NULL, NULL);
+                old_cnt = db_search_old(&old_res, DB_SEARCH_RETURN_UNIQ_DP,
+                                        "-type comb", 2, rev_roots, dbip, ctx);
+                CHECK(new_cnt == old_cnt && BU_PTBL_LEN(&new_res) == BU_PTBL_LEN(&old_res),
+                      "reversed cyclic entry order matches reference unique search");
+                db_search_free(&new_res);
+                db_search_free(&old_res);
+                db_search_context_destroy(ctx);
+            }
+
+            wdb_close(wdbp);
+        } else if (dbip != DBI_NULL) {
+            db_close(dbip);
+        }
+    }
+
+    /* 2. Exponential DAG: 2^35 paths to one leaf saturates at INT_MAX. */
+    {
+        const int levels = 35;
+        struct db_i *dbip = db_open_inmem();
+        struct rt_wdb *wdbp = NULL;
+        struct wmember wm;
+        struct bu_vls cname = BU_VLS_INIT_ZERO;
+        struct bu_vls pname = BU_VLS_INIT_ZERO;
+        int lvl;
+
+        CHECK(dbip != DBI_NULL, "saturation DAG db opens");
+        if (dbip != DBI_NULL) {
+            wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
+            CHECK(wdbp != NULL, "saturation DAG wdb opens");
+        }
+        if (wdbp) {
+            CHECK(mk_sph(wdbp, "sat_leaf.s", center, radius) == 0, "create sat_leaf.s");
+            bu_vls_strcpy(&cname, "sat_leaf.s");
+            for (lvl = 0; lvl < levels; lvl++) {
+                bu_vls_sprintf(&pname, "sat_lvl_%d", lvl);
+                BU_LIST_INIT(&wm.l);
+                mk_addmember(bu_vls_cstr(&cname), &wm.l, NULL, WMOP_UNION);
+                mk_addmember(bu_vls_cstr(&cname), &wm.l, NULL, WMOP_UNION);
+                CHECK(mk_lcomb(wdbp, bu_vls_cstr(&pname), &wm, 0, NULL, NULL, NULL, 0) == 0,
+                      "create saturation DAG level");
+                bu_vls_strcpy(&cname, bu_vls_cstr(&pname));
+            }
+
+            db_update_nref(dbip);
+
+            {
+                struct bu_ptbl res = BU_PTBL_INIT_ZERO;
+                int cnt = db_search(&res, DB_SEARCH_RETURN_UNIQ_DP,
+                                    "-name sat_leaf.s", 0, NULL, dbip,
+                                    NULL, NULL, NULL);
+                CHECK(cnt == INT_MAX && BU_PTBL_LEN(&res) == 1,
+                      "exponential DAG saturates path count at INT_MAX");
+                db_search_free(&res);
+            }
+
+            wdb_close(wdbp);
+        } else if (dbip != DBI_NULL) {
+            db_close(dbip);
+        }
+        bu_vls_free(&cname);
+        bu_vls_free(&pname);
+    }
 
     return failures;
 }
@@ -1506,6 +1719,13 @@ test_dag_cross_validation(struct db_i *dbip, int L, int M)
 	   new_cnt, (double)t_new/1e6, old_cnt, (double)t_old/1e6);
     CROSS_CHECK(new_cnt, old_cnt, "-name dag_target.s (dag)");
 
+    new_cnt = db_search(&new_results, DB_SEARCH_RETURN_UNIQ_DP,
+			"-name dag_target.s",
+			0, NULL, dbip, NULL, NULL, NULL);
+    CHECK(new_cnt == M * L && BU_PTBL_LEN(&new_results) == 1,
+	  "shared leaves keep every matching path and one directory entry");
+    db_search_free(&new_results);
+
     /* -type shape (non-above) */
     t_new = bu_gettime();
     new_cnt = db_search(&new_results, DB_SEARCH_TREE,
@@ -2288,6 +2508,9 @@ main(int argc, char *argv[])
 
     /* wdb_close also closes dbip via db_close */
     wdb_close(wdbp);
+
+    bu_log("Running subtree-reuse edge-case tests...\n");
+    failures += test_reuse_edge_cases();
 
     /* ---- Stress tests at increasing depths ---- */
     {

@@ -189,6 +189,7 @@ struct list_client_data_t {
 
 /* Traversal plan analysis */
 struct plan_analysis_t {
+    bool object_only;
     int has_above;
     int has_below;
     int has_maxdepth;
@@ -330,6 +331,7 @@ plan_analysis_init(struct plan_analysis_t *pa)
 {
     if (!pa)
 	return;
+    pa->object_only = true;
     pa->has_above = 0;
     pa->has_below = 0;
     pa->has_maxdepth = 0;
@@ -348,16 +350,19 @@ plan_analysis_update(const struct db_plan_t *plan, struct plan_analysis_t *pa)
     for (p = plan; p; p = p->next) {
 	switch (p->type) {
 	    case N_ABOVE:
+		pa->object_only = false;
 		pa->has_above = 1;
 		if (p->p_un._ab_data[0])
 		    plan_analysis_update(p->p_un._ab_data[0], pa);
 		break;
 	    case N_BELOW:
+		pa->object_only = false;
 		pa->has_below = 1;
 		if (p->p_un._bl_data[0])
 		    plan_analysis_update(p->p_un._bl_data[0], pa);
 		break;
 	    case N_MAXDEPTH:
+		pa->object_only = false;
 		/* Traversal pruning is computed separately.  Merely finding a
 		 * -maxdepth is not sufficient: it may be under -or, !, or
 		 * -below and therefore impose no bound on matching paths. */
@@ -373,7 +378,20 @@ plan_analysis_update(const struct db_plan_t *plan, struct plan_analysis_t *pa)
 		if (p->p_un._p_data[1])
 		    plan_analysis_update(p->p_un._p_data[1], pa);
 		break;
+	    case N_NAME:
+	    case N_INAME:
+	    case N_TYPE:
+	    case N_ATTR:
+	    case N_STDATTR:
+	    case N_PARAM:
+	    case N_NNODES:
+	    case N_SIZE:
+	    case N_PRINT:
+		break;
 	    default:
+		/* New predicates must opt in after checking that neither
+		 * their result nor any action depends on the path. */
+		pa->object_only = false;
 		break;
 	}
     }
@@ -795,29 +813,46 @@ evaluate_path(struct traversal_ctx_t *ctx, struct db_full_path *path, uint64_t b
     curr_node.below_cache_active = (ctx->below_nodes && !ctx->below_nodes->empty());
 
     find_execute_plans(ctx->dbip, ctx->results, &curr_node, ctx->plan);
-    ctx->result_cnt += curr_node.matched_filters;
+    if (ctx->result_cnt < INT_MAX)
+	ctx->result_cnt += curr_node.matched_filters;
 }
 
 
 static void
-traverse_paths(struct traversal_ctx_t *ctx, struct directory **paths, int path_cnt)
+traverse_paths(struct traversal_ctx_t *ctx, struct directory **paths, int path_cnt, bool reuse)
 {
-    int i = 0;
     std::deque<path_node_t> work;
 
     if (!ctx || !paths || path_cnt <= 0)
 	return;
 
-    for (i = 0; i < path_cnt; i++) {
-	/* Tree traversal uses a LIFO work list.  Push roots in reverse so
-	 * callback and traversal order follows the caller's input order. */
-	int path_i = (ctx->flags & DB_SEARCH_FLAT) ? i : path_cnt - i - 1;
-	struct directory *curr_dp = paths[path_i];
+    if (ctx->flags & DB_SEARCH_FLAT) {
+	/* Snapshot caller roots before evaluate_path() can grow ctx->results
+	 * in case paths aliases ctx->results->buffer. */
+	std::vector<struct directory *> flat_roots(paths, paths + path_cnt);
+	for (struct directory *curr_dp : flat_roots) {
+	    if (curr_dp == RT_DIR_NULL)
+		continue;
+
+	    if ((ctx->flags & DB_SEARCH_HIDDEN) || !(curr_dp->d_flags & RT_DIR_HIDDEN)) {
+		struct db_full_path start_path;
+		db_full_path_init(&start_path);
+		db_add_node_to_full_path(&start_path, curr_dp);
+		DB_FULL_PATH_SET_CUR_BOOL(&start_path, 2);
+
+		evaluate_path(ctx, &start_path, 0);
+		db_free_full_path(&start_path);
+	    }
+	}
+	return;
+    }
+
+    auto push_root = [&](struct directory *curr_dp) {
 	struct db_full_path *start_path = NULL;
 	struct path_node_t node;
 
 	if (curr_dp == RT_DIR_NULL)
-	    continue;
+	    return;
 
 	if ((ctx->flags & DB_SEARCH_HIDDEN) || !(curr_dp->d_flags & RT_DIR_HIDDEN)) {
 	    BU_ALLOC(start_path, struct db_full_path);
@@ -825,21 +860,47 @@ traverse_paths(struct traversal_ctx_t *ctx, struct directory **paths, int path_c
 	    db_add_node_to_full_path(start_path, curr_dp);
 	    DB_FULL_PATH_SET_CUR_BOOL(start_path, 2);
 
-	    if (ctx->flags & DB_SEARCH_FLAT) {
-		evaluate_path(ctx, start_path, 0);
-		db_free_full_path(start_path);
-		BU_PUT(start_path, struct db_full_path);
-	    } else {
-		node.path = start_path;
-		node.below_passes = 0;
-		node.depth = 0;
-		node.cyclic = 0;
-		work.push_back(node);
-	    }
+	    node.path = start_path;
+	    node.below_passes = 0;
+	    node.depth = 0;
+	    node.cyclic = 0;
+	    work.push_back(node);
 	}
+    };
+
+    /* Preserve the original root snapshot for actions that may edit the
+     * database. Read-only unique searches push one root at a time to avoid
+     * allocating full paths for every root upfront, while copying the root
+     * pointer array first in case paths aliases ctx->results->buffer. */
+    std::vector<struct directory *> root_snapshot;
+    size_t next_root = 0;
+    if (!reuse || path_cnt == 1) {
+	for (int i = path_cnt; i-- > 0;)
+	    push_root(paths[i]);
+    } else {
+	root_snapshot.assign(paths, paths + path_cnt);
     }
 
-    while (!work.empty()) {
+    /* Unique directory results still return a path count. Once a shared
+     * subtree has finished, later instances can add its count without
+     * repeating any of the already deduplicated result insertions. */
+    struct subtree {
+	struct directory *dp;
+	size_t remaining;
+	int start;
+    };
+    std::vector<subtree> pending;
+    std::unordered_map<struct directory *, int> counts;
+    while (!work.empty() || next_root < root_snapshot.size()) {
+	while (!pending.empty() && pending.back().remaining == work.size()) {
+	    const auto &done = pending.back();
+	    counts.emplace(done.dp, ctx->result_cnt - done.start);
+	    pending.pop_back();
+	}
+	if (work.empty()) {
+	    push_root(root_snapshot[next_root++]);
+	    continue;
+	}
 	struct path_node_t node;
 	struct db_full_path *path = NULL;
 	struct directory *dp = NULL;
@@ -850,6 +911,19 @@ traverse_paths(struct traversal_ctx_t *ctx, struct directory **paths, int path_c
 	path = node.path;
 	if (!path) {
 	    continue;
+	}
+
+	dp = DB_FULL_PATH_CUR_DIR(path);
+	if (reuse && dp && dp->d_nref > 1) {
+	    auto cached = counts.find(dp);
+	    if (cached != counts.end()) {
+		/* A compact DAG can represent more paths than fit in int. */
+		ctx->result_cnt += std::min(cached->second, INT_MAX - ctx->result_cnt);
+		db_free_full_path(path);
+		BU_PUT(path, struct db_full_path);
+		continue;
+	    }
+	    pending.push_back({dp, work.size(), ctx->result_cnt});
 	}
 
 	/*
@@ -870,7 +944,6 @@ traverse_paths(struct traversal_ctx_t *ctx, struct directory **paths, int path_c
 	uint64_t child_below_passes = node.below_passes;
 	int expand = 0;
 
-	dp = DB_FULL_PATH_CUR_DIR(path);
 	if (!node.cyclic &&
 	    !(ctx->has_maxdepth && node.depth >= ctx->maxdepth) &&
 	    dp && (dp->d_flags & RT_DIR_COMB)) {
@@ -937,6 +1010,10 @@ traverse_paths(struct traversal_ctx_t *ctx, struct directory **paths, int path_c
 		}
 
 		if (db_full_path_cyclic(child_path, NULL, 0)) {
+		    /* Truncation at a cycle depends on the current path. */
+		    reuse = false;
+		    pending.clear();
+		    counts.clear();
 		    char *path_string = db_path_to_string(child_path);
 		    bu_log("WARNING: not traversing cyclic path %s\n", path_string);
 		    bu_free(path_string, "free path str");
@@ -3917,7 +3994,9 @@ db_search(struct bu_ptbl *search_results,
 	    tctx.has_maxdepth = plan_analysis.has_maxdepth;
 	    tctx.maxdepth = plan_analysis.maxdepth;
 
-	    traverse_paths(&tctx, paths, path_cnt);
+	    bool reuse = plan_analysis.object_only && (search_flags & DB_SEARCH_RETURN_UNIQ_DP) &&
+		!(search_flags & DB_SEARCH_FLAT);
+	    traverse_paths(&tctx, paths, path_cnt, reuse);
 	    result_cnt = tctx.result_cnt;
 	}
     }
