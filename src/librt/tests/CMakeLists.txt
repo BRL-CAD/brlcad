@@ -197,6 +197,9 @@ brlcad_addexec(rt_bv_poly_sketch bv_poly_sketch.c "librt;libbv;${M_LIBRARY}" TES
 brlcad_addexec(rt_arb8 arb8_tests.c "librt;libwdb;libbg;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_arb8_tests COMMAND rt_arb8)
 
+brlcad_addexec(rt_db_visibility db_visibility.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_visibility COMMAND rt_db_visibility)
+
 # search stress and correctness testing
 brlcad_addexec(rt_search_stress search_stress.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_search_stress COMMAND rt_search_stress)
@@ -305,6 +308,7 @@ set(
   db_name.c
   db_paths.c
   db_timestamp.c
+  db_visibility.c
   db_version.c
   default_object.c
   dsp_raytrace_check.c

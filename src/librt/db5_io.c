@@ -631,14 +631,15 @@ db5_make_free_object(struct bu_external *ep, size_t length)
     *cp = DB5HDR_MAGIC2;
 }
 
-int
-rt_db_cvt_to_ext5(
+static int
+db5_export_internal(
     struct bu_external *ext,
     const char *name,
     const struct rt_db_internal *ip,
     double conv2mm,
     struct db_i *dbip,
-    const int major)
+    const int major,
+    int hidden)
 {
     struct bu_external attributes;
     struct bu_external body;
@@ -680,7 +681,7 @@ rt_db_cvt_to_ext5(
 
     /* serialize the object with attributes */
     db5_export_object3(ext, DB5HDR_HFLAGS_DLI_APPLICATION_DATA_OBJECT,
-		       name, 0, &attributes, &body,
+		       name, hidden, &attributes, &body,
 		       major, minor,
 		       DB5_ZZZ_UNCOMPRESSED, DB5_ZZZ_UNCOMPRESSED);
     BU_CK_EXTERNAL(ext);
@@ -690,6 +691,18 @@ rt_db_cvt_to_ext5(
     bu_free_external(&attributes);
 
     return 0;		/* OK */
+}
+
+int
+rt_db_cvt_to_ext5(
+    struct bu_external *ext,
+    const char *name,
+    const struct rt_db_internal *ip,
+    double conv2mm,
+    struct db_i *dbip,
+    const int major)
+{
+    return db5_export_internal(ext, name, ip, conv2mm, dbip, major, 0);
 }
 
 int
@@ -813,7 +826,7 @@ rt_db_put_internal_v5(
     BU_ASSERT(dbip->i->dbi_version == 5);
 
     BU_EXTERNAL_INIT(&ext);
-    if (rt_db_cvt_to_ext5(&ext, dp->d_namep, ip, 1.0, dbip, major) < 0) {
+    if (db5_export_internal(&ext, dp->d_namep, ip, 1.0, dbip, major, dp->d_flags & RT_DIR_HIDDEN) < 0) {
 	bu_log("rt_db_put_internal5(%s):  export failure\n",
 	       dp->d_namep);
 	goto fail;
