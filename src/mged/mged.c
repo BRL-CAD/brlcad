@@ -3380,16 +3380,14 @@ main(int argc, char *argv[])
 #endif
     } else {
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
-	int sout = fileno(stdout);
-	int serr = fileno(stderr);
 
 #ifdef HAVE_PIPE
 	/* stash stdout and stderr so we can restore them at exit */
-	stdfd[0] = dup(sout);
+	stdfd[0] = dup(fileno(stdout));
 	if (stdfd[0] == -1)
 	    perror("dup");
 
-	stdfd[1] = dup(serr);
+	stdfd[1] = dup(fileno(stderr));
 	if (stdfd[1] == -1)
 	    perror("dup");
 #endif
