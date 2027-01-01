@@ -34,6 +34,7 @@ mesh_import_test(csg csg-g g2asc)
 mesh_import_test(dxf dxf-g g2asc)
 mesh_import_test(enf enf-g g2asc)
 mesh_import_test(jack jack-g g2asc)
+mesh_import_test(off off-g g2asc)
 mesh_import_test(stl stl-g gcv gcv-stl g2asc)
 mesh_import_test(tgf tgf-g g2asc)
 mesh_import_test(vrml gcv gcv-vrml g2asc)
@@ -46,6 +47,7 @@ cmakefiles(
   enf.cmake
   jack.cmake
   mesh_import.cmake
+  off.cmake
   stl.cmake
   tgf.cmake
   vrml.cmake

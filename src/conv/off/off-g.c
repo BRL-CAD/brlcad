@@ -53,6 +53,7 @@ int read_faces(struct model *m, FILE *fgeom, struct bu_list *vlfree)
 {
     int nverts = -1, nfaces = -1, nedges = -1;
     int i, j, fail=0;
+    int nfaceuses = 0;
     fastf_t *pts;
     struct vertex 	 **verts;
     struct faceuse 	 **outfaceuses;
@@ -121,11 +122,16 @@ int read_faces(struct model *m, FILE *fgeom, struct bu_list *vlfree)
 	    vlist[j] = verts[pinds[j]-1];
 	}
 
-	outfaceuses[i] = nmg_cface(s, vlist, nedges);	/* Create face. */
-	NMG_CK_FACEUSE(outfaceuses[i]);
+	if (nedges < 3) {
+	    bu_log("Skipping face %d with fewer than 3 vertices (%d)\n", i+1, nedges);
+	} else {
+	    outfaceuses[nfaceuses] = nmg_cface(s, vlist, nedges);	/* Create face. */
+	    NMG_CK_FACEUSE(outfaceuses[nfaceuses]);
+	    nfaceuses++;
 
-	for (j = 0; j < nedges; j++)		/* Save (possibly) newly created vertex structs. */
-	    verts[pinds[j]-1] = vlist[j];
+	    for (j = 0; j < nedges; j++)		/* Save (possibly) newly created vertex structs. */
+		verts[pinds[j]-1] = vlist[j];
+	}
 
 	ret = fscanf(fgeom, "%*[^\n]");
 	if (ret > 0)
@@ -135,13 +141,16 @@ int read_faces(struct model *m, FILE *fgeom, struct bu_list *vlfree)
 	bu_free((char *)pinds, "point indices");
     }
 
+    if (nfaceuses == 0)
+	bu_exit(1, "No usable faces in geometry file.\n");
+
     for (i = 0; i < nverts; i++)
 	if (verts[i] != 0)
 	    nmg_vertex_gv(verts[i], &pts[3*i]);
 	else
 	    fprintf(stderr, "Warning: vertex %d unused.\n", i+1);
 
-    for (i = 0; i < nfaces; i++) {
+    for (i = 0; i < nfaceuses; i++) {
 	plane_t pl;
 
 	fprintf(stderr, "planeeqning face %d.\n", i);
@@ -154,7 +163,7 @@ int read_faces(struct model *m, FILE *fgeom, struct bu_list *vlfree)
 
     if (fail) return -1;
 
-    nmg_gluefaces(outfaceuses, nfaces, vlfree, &tol);
+    nmg_gluefaces(outfaceuses, nfaceuses, vlfree, &tol);
     nmg_region_a(r, &tol);
 
     bu_free((char *)pts, "points list");
