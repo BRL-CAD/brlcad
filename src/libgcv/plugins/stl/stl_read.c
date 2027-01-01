@@ -259,14 +259,16 @@ Convert_part_ascii(struct conversion_state *pstate, char line[MAX_LINE_SIZE])
 
 			bu_log("Non-triangular loop:\n");
 			for (n=0; n<3; n++)
-			    bu_log("\t(%g %g %g)\n", V3ARGS(&pstate->tree->the_array[tmp_face[n]]));
+			    bu_log("\t(%g %g %g)\n", V3ARGS(&pstate->tree->the_array[3*tmp_face[n]]));
 
 			bu_log("\t(%g %g %g)\n", x, y, z);
 		    }
-		    x *= pstate->gcv_options->scale_factor;
-		    y *= pstate->gcv_options->scale_factor;
-		    z *= pstate->gcv_options->scale_factor;
-		    tmp_face[vert_no++] = bg_vert_tree_add( pstate->tree,x, y, z, pstate->gcv_options->calculational_tolerance.dist_sq);
+		    if (vert_no < 3) {
+			x *= pstate->gcv_options->scale_factor;
+			y *= pstate->gcv_options->scale_factor;
+			z *= pstate->gcv_options->scale_factor;
+			tmp_face[vert_no++] = bg_vert_tree_add(pstate->tree, x, y, z, pstate->gcv_options->calculational_tolerance.dist_sq);
+		    }
 		} else {
 		    bu_log("Unrecognized line: %s\n", line1);
 		}

@@ -323,7 +323,7 @@ Convert_part_ascii(char line[MAX_LINE_SIZE])
 
 			bu_log("Non-triangular loop:\n");
 			for (n=0; n<3; n++)
-			    bu_log("\t(%g %g %g)\n", V3ARGS(&tree->the_array[tmp_face[n]]));
+			    bu_log("\t(%g %g %g)\n", V3ARGS(&tree->the_array[3*tmp_face[n]]));
 
 			bu_log("\t(%g %g %g)\n", x, y, z);
 		    }
@@ -331,9 +331,8 @@ Convert_part_ascii(char line[MAX_LINE_SIZE])
 			x *= conv_factor;
 			y *= conv_factor;
 			z *= conv_factor;
-			tmp_face[vert_no] = bg_vert_tree_add(tree, x, y, z, tol.dist_sq);
+			tmp_face[vert_no++] = bg_vert_tree_add(tree, x, y, z, tol.dist_sq);
 		    }
-		    vert_no++;
 		} else {
 		    bu_log("Unrecognized line: %s\n", line1);
 		}
