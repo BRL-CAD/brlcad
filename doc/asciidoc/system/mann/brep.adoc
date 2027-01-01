@@ -59,6 +59,54 @@ Visualize components and data associated with a BRep. See the brep_plot man page
 *repair EC* [_edge-index_ ...]::
 Check 3D edge curves against their associated 2D trims mapped onto their faces. Replace missing or mismatched curves in place with piecewise Bezier loft approximations of the mapped points. Omit indices to check all edges, or specify individual indices or ranges such as `0-3`. If a selected edge cannot be repaired, no changes are written. This does not repair trims, surfaces, or topology, and it does not certify the whole BRep.
 
+*repair PC* [_trim-index_ ...]::
+Rebuild missing or mismatched 2D trims by projecting the 3D edge onto its face. Existing loop joins that already meet the edge endpoints within edge tolerance stay fixed. If the projected trim cannot follow the edge with those joins fixed, the command fails without writing changes. Seam and singular trims are skipped.
+
+*repair VERTEX* [*-n*] [_vertex-index_ ...]::
+Check each selected vertex against every incident 3D edge endpoint and every trim endpoint mapped onto its face. Omit indices to check all vertices. Use *-n* for a read-only report showing which vertices could move, which have conflicting endpoints and which could not be resolved. Distances are in millimeters.
++
+The repair moves only misplaced vertices for which a single position satisfies all the endpoints at the stored vertex tolerance. A zero tolerance uses the OpenNURBS numerical zero threshold. Edges, trims, surfaces and tolerances stay fixed. If any selected vertex is conflicting or unresolved, no selected changes are written.
++
+The reported lower bound is a necessary tolerance with the current endpoints fixed. If the 3D edge ends alone conflict, the report gives a separate lower bound for them. Such a conflict cannot be resolved by changing only trims and the vertex. For some surfaces of revolution the report also identifies a gap between the supports themselves. A gap greater than twice the vertex tolerance rules out a common vertex even after retrimming within those surface domains. Absence of a reported gap does not prove the surfaces intersect.
+
+*repair GROUP* (*-n* | *-w*) [_vertex-index_ ...]::
+Inspect connected sets of conflicting vertices with *-n*. Use *-w* to reconstruct eligible through-hole walls. Give one or more seed vertices to select whole groups. With no seeds, check all groups. The input must pass OpenNURBS structural validation.
++
+This pass starts with vertices whose combined endpoints conflict in *VERTEX*. Vertices with a separate edge-only conflict or a proven gap between surfaces of revolution are left for other repairs. The remaining vertices form groups along shared 3D edges. Where possible, the report identifies an incident face whose entire support lies more than twice the vertex tolerance from a fixed edge endpoint. Moving the vertex and retrimming that face cannot resolve such a conflict. An inconclusive test leaves feasibility unknown.
++
+A wall candidate consists of two complete inner loops on parallel, outward-facing planar caps sewn to the same isolated cycle of edges. The projected edges must agree with the corresponding cap trims and form a simple rim. The repair splits the cycle into two rims and adds ruled faces sharing the connecting edges. It keeps the cap surfaces and trim curves. Conservative shape and clearance checks can skip usable holes.
++
+Use *-n* first to inspect skipped groups and check that a through hole is intended. Both modes construct and validate the proposed changes in memory. With *-w*, eligible groups are saved together. Skipped groups stay unchanged. A construction or validation failure prevents writing the entire edit.
+
+*repair GROUP* [*-n*] *-p* _limit-mm_ [_vertex-index_ ...]::
+Propagate a refit along shared edges while keeping the topology and supporting surfaces fixed. The positive distance limit in millimeters bounds the change allowed in vertex positions, edge curves and lifted trim paths. It does not relax stored tolerances. Use *-n* before *-p* to preview.
++
+Each seed with an endpoint outside its stored vertex tolerance selects a connected region. With no seeds, inspect all such regions. Include every edge incident on a vertex in the region. Continue through the other endpoint whenever any of its edge ends or lifted trim ends misses its stored position. Otherwise hold that vertex and the trim joins there fixed. Vertices on the same face need not move together. The report lists the region, its fixed boundary and any vertices where support bounds exclude a solution within the limit.
++
+For each region, solve the incident surface constraints at each corner and rebuild both uses of each affected edge. The current refit supports oppositely oriented mated edges with distinct endpoints. It tries straight paths in surface parameters and allows a planar mate to follow the projected curve. Use *VERTEX* for regions that only need vertex moves.
++
+A region is skipped as a unit if its fit, curve displacements, trim joins, loop winding or boundary constraints cannot be verified. Other selected regions may still succeed. A failed fit by itself does not prove that the surfaces are incompatible. Inspect the preview before writing. These local checks do not certify global freedom from self-intersections.
+
+*repair SEAM* [*-p*] [_face-index_ ...]::
+Move the angular seam of a full surface of revolution by half a turn when two circular boundaries take the long way around the seam and disagree with their 3D edges. Rebuild those arcs in parameter space and translate the other trims. The supporting surface keeps its shape and the 3D edges and vertices stay fixed.
++
+Omit the indices to scan all faces. The default repair handles a single outer loop spanning less than half a revolution after relocation. It skips faces with holes, explicit seam pairs or singular trims. The command checks loop closure, orientation, endpoint vertex tolerances and agreement with the 3D edges on both sides. It rejects replacement arcs whose interiors could overlap another trim at the same profile level. If a candidate fails validation, no selected changes are written.
++
+Use *-p* to repair paired spherical pole loops instead. Select both faces together or omit indices to search for pairs. Each face must have one outer loop with a private seam edge traversed twice and a singular trim between its uses. The faces must share two meridians meeting at a pole, with at least one mismatched meridian on each face. This mode supports full spherical surfaces of revolution with longitude in the first parameter.
++
+The repair moves the cuts outside the retained sectors, rebuilds the meridians, connects their longitudes at the shared pole and removes the redundant seam edges and private vertices. It checks both sectors together before writing. *Component indices can change.* Check neighboring loop orientations separately with *repair LOOPS* on the affected neighbors.
+
+*repair SNAP* [_edge-index_ ...]::
+Close gaps between two faces sharing an edge. Compare the 3D paths of the trims before fitting, so different parameter speeds alone do not cause a repair. The fit pairs points by approximate arc length, fixes the endpoints at the existing vertices and preserves rational weights. A side already matching the edge stays fixed. When both sides need adjustment, a joint fit penalizes changes in position, tangent and bending independently on each side. Sharp edges can remain sharp.
++
+SNAP changes surface geometry. Select individual edges first. The command checks adjacent boundaries and rejects an invalid result or loss of solidity. It can refuse a fit, for example if conversion to NURBS would change the surface parameters. For a uniformly shifted face the command first tries a translation and checks the other boundaries. The joint fit limits each control point displacement to twice the largest sampled gap. Inspect the result before further modeling.
+
+*repair FILL* [[*-s*] _edgeA_ _edgeB_]::
+Add a ruled strip across two naked edges. With no arguments, search for nearby pairs automatically. Use *-s* with two explicit edges to request a cubic bridge that approximates the tangent planes of both faces. The original faces stay fixed. The command checks sampled tangent planes and cross sections and rejects incompatible existing end edges. It does not test the bridge for intersections with distant faces or guarantee a closed solid.
+
+*repair ALL*::
+Try edge curve reconstruction (EC), trim pullback (PC), surface intersection (SSI) and loop repair (LOOPS). VERTEX, GROUP, SEAM, SNAP, FILL and face replacement (PATCH) require separate requests.
+
 *selection*::
 Manipulate elements of a BRep. See the brep_selection man page for more detail.
 

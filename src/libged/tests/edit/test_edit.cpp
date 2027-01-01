@@ -24,6 +24,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -4906,6 +4907,393 @@ run_brep_repair_cmd(struct ged *gedp, const char *name, const char *subcmd,
     return ged_exec(gedp, argc, argv);
 }
 
+/* Start with exact quarter-cylinder edges. Expanding the surface to a
+ * full turn and wrapping just the corners sends the circular trims the
+ * long way around. Use a nonzero domain origin and a non-radian period. */
+static void
+add_wrapped_sector(ON_Brep &brep, bool transposed)
+{
+    constexpr double radius = 2.0;
+    const ON_Cylinder cylinder(ON_Circle(ON_3dPoint::Origin, radius), radius);
+    std::unique_ptr<ON_RevSurface> sector(cylinder.RevSurfaceForm());
+    constexpr double cut = 2.0;
+    constexpr double period = 8.0;
+    constexpr double extent = period / 8;
+    check_brep_repair(sector && sector->SetAngleRadians(-ON_PI / 4, ON_PI / 4) &&
+	    sector->SetDomain(0, cut - extent, cut + extent) &&
+	    (!transposed || sector->Transpose()), "Could not create SEAM sector");
+    ON_BrepFace *face = brep.NewFace(*sector);
+    check_brep_repair(face && face->OuterLoop(), "Could not create SEAM face");
+    ON_BrepLoop &loop = *face->OuterLoop();
+    ON_RevSurface *full = ON_RevSurface::Cast(brep.m_S[face->m_si]);
+    const int angular = transposed ? 1 : 0;
+    check_brep_repair(full && full->SetAngleRadians(0, ON_2PI) &&
+	    full->SetDomain(angular, cut, cut + period), "Could not expand SEAM sector");
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	ON_BrepTrim &trim = *loop.Trim(i);
+	ON_2dPoint a(trim.PointAtStart()), b(trim.PointAtEnd());
+	if (a[angular] < cut)
+	    a[angular] += period;
+	if (b[angular] < cut)
+	    b[angular] += period;
+	check_brep_repair(trim.ChangeTrimCurve(brep.AddTrimCurve(new ON_LineCurve(a, b))),
+		"Could not wrap SEAM trim");
+    }
+    brep.FlipLoop(loop);
+    face->m_bRev = !face->m_bRev;
+}
+
+static void
+test_brep_repair_seam(struct ged *gedp)
+{
+    std::unique_ptr<ON_Brep> sectors(new ON_Brep);
+    add_wrapped_sector(*sectors, false);
+    add_wrapped_sector(*sectors, true);
+    sectors->SetTolerancesBoxesAndFlags();
+    for (int i = 0; i < sectors->m_E.Count(); ++i)
+	sectors->m_E[i].m_tolerance = 0.0;
+    ON_TextLog log;
+    check_brep_repair(sectors->IsValid(&log), "Invalid SEAM fixture");
+
+    const char *name = "repair_seam.s";
+    store_repair_brep(gedp, name, std::unique_ptr<ON_Brep>(new ON_Brep(*sectors)));
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "SEAM", "0", "1") == BRLCAD_OK &&
+	    BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Relocated 2 periodic seam(s).\n"),
+	    "SEAM failed to relocate both cuts", gedp);
+    const auto fixed = read_repair_brep(gedp, name);
+    check_brep_repair(fixed->IsValid() && fixed->m_E.Count() == sectors->m_E.Count() &&
+	    fixed->m_T.Count() == sectors->m_T.Count(), "SEAM changed topology");
+    for (int i = 0; i < fixed->m_T.Count(); ++i) {
+	const ON_BrepTrim &trim = fixed->m_T[i];
+	const ON_BrepTrim &before = sectors->m_T[i];
+	const ON_BrepEdge &edge = *before.Edge();
+	check_brep_repair(trim.m_ei == before.m_ei &&
+		(trim.m_bRev3d != trim.Face()->m_bRev) == (before.m_bRev3d != before.Face()->m_bRev) &&
+		trim.PointAtEnd().DistanceTo(fixed->m_T[fixed->NextTrim(i)].PointAtStart()) <= ON_ZERO_TOLERANCE,
+		"SEAM changed edge use or opened a loop");
+	const ON_3dPoint uv = trim.PointAt(trim.Domain().Mid());
+	const ON_3dPoint target = edge.PointAt(edge.Domain().Mid());
+	check_brep_repair(trim.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(target) <= BN_TOL_DIST &&
+		trim.Edge()->PointAt(trim.Edge()->Domain().Mid()).DistanceTo(target) <= ON_ZERO_TOLERANCE,
+		"SEAM lost the original edge");
+    }
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "SEAM") == BRLCAD_OK &&
+	    BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Relocated 0 periodic seam(s).\n"),
+	    "SEAM rewrote repaired faces", gedp);
+
+    /* Break a reference edge on the second face. The first face must
+     * remain untouched if the second cannot be verified. */
+    const char *bad = "repair_seam_bad.s";
+    ON_BrepEdge &edge = *sectors->m_F[1].OuterLoop()->Trim(0)->Edge();
+    ON_BezierCurve bent(3, false, 3);
+    bent.SetCV(0, edge.PointAtStart());
+    bent.SetCV(1, edge.PointAt(edge.Domain().Mid()) + ON_3dVector(1, 0, 0));
+    bent.SetCV(2, edge.PointAtEnd());
+    check_brep_repair(edge.ChangeEdgeCurve(sectors->AddEdgeCurve(new ON_NurbsCurve(bent))),
+	    "Could not damage SEAM reference edge");
+    store_repair_brep(gedp, bad, std::move(sectors));
+    check_brep_repair(run_brep_repair_cmd(gedp, bad, "SEAM") == BRLCAD_ERROR,
+	    "SEAM ignored a mismatched reference edge", gedp);
+    const auto unchanged = read_repair_brep(gedp, bad);
+    const ON_RevSurface *rev = ON_RevSurface::Cast(unchanged->m_F[0].SurfaceOf());
+    check_brep_repair(rev && ZERO(rev->m_angle.Min()), "SEAM wrote a partial repair");
+}
+
+/* Two quarters of a sphere share a pair of meridians. Each loop
+ * needlessly visits a private copy of a pole along the longitude cut.
+ * The two equatorial semicircles mate with the same flat disk. */
+static void
+test_brep_repair_poles(struct ged *gedp)
+{
+    auto model = std::make_unique<ON_Brep>();
+    ON_Brep &b = *model;
+    const ON_Sphere sphere(ON_3dPoint::Origin, 1.0);
+    const int si = b.AddSurface(sphere.RevSurfaceForm(false));
+    const ON_Surface &s = *b.m_S[si];
+    const double north = s.Domain(1).Max();
+    const int east = b.NewVertex(s.PointAt(0, 0), 0).m_vertex_index;
+    const int west = b.NewVertex(s.PointAt(ON_PI, 0), 0).m_vertex_index;
+    const int pole = b.NewVertex(sphere.NorthPole(), 0).m_vertex_index;
+    auto edge = [&](int from, int to, int dir, double level, double start, double end) {
+	std::unique_ptr<ON_Curve> c(s.IsoCurve(dir, level));
+	check_brep_repair(c && c->Trim(ON_Interval(start, end)), "Could not create spherical edge");
+	return b.NewEdge(b.m_V[from], b.m_V[to], b.AddEdgeCurve(c.release()), nullptr, 0).m_edge_index;
+    };
+    const int first = edge(east, pole, 1, 0, 0, north);
+    const int second = edge(west, pole, 1, ON_PI, 0, north);
+    const int equator[] = {edge(east, west, 0, 0, 0, ON_PI), edge(west, east, 0, 0, ON_PI, ON_2PI)};
+    for (int side = 0; side < 2; ++side) {
+	ON_BrepLoop &loop = b.NewLoop(ON_BrepLoop::outer, b.NewFace(si));
+	auto line = [&](ON_2dPoint a, ON_2dPoint z) {
+	    return b.AddTrimCurve(new ON_LineCurve(a, z));
+	};
+	const ON_2dPoint a(0, 0), cut(ON_2PI, 0), top(ON_PI, north);
+	const ON_2dPoint z(side ? -ON_PI : ON_PI, 0);
+	if (!side) {
+	    b.NewTrim(b.m_E[first], false, loop, line(cut, top));
+	    b.NewTrim(b.m_E[second], true, loop, line(top, z));
+	    b.NewTrim(b.m_E[equator[side]], true, loop, line(z, a));
+	} else {
+	    b.NewTrim(b.m_E[equator[side]], true, loop, line(a, z));
+	    b.NewTrim(b.m_E[second], false, loop, line(z, top));
+	    b.NewTrim(b.m_E[first], true, loop, line(top, cut));
+	}
+	const double level = side ? north : -north;
+	const int extra = b.NewVertex(s.PointAt(0, level), 0).m_vertex_index;
+	const int seam = side ? edge(east, extra, 1, 0, 0, north) : edge(extra, east, 1, 0, -north, 0);
+	const ON_2dPoint start = side ? cut : a, end = side ? a : cut;
+	const ON_2dPoint p(start.x, level), q(end.x, level);
+	b.NewTrim(b.m_E[seam], !side, loop, line(start, p));
+	b.NewSingularTrim(b.m_V[extra], loop, side ? ON_Surface::N_iso : ON_Surface::S_iso, line(p, q));
+	b.NewTrim(b.m_E[seam], side != 0, loop, line(q, end));
+    }
+
+    auto *plane = new ON_PlaneSurface(ON_Plane::World_xy);
+    for (int dir = 0; dir < 2; ++dir)
+	plane->SetExtents(dir, ON_Interval(-1, 1), true);
+    ON_BrepFace &disk = b.NewFace(b.AddSurface(plane));
+    disk.m_bRev = true;
+    ON_BrepLoop &rim = b.NewLoop(ON_BrepLoop::outer, disk);
+    for (int ei : equator) {
+	auto *arc = b.m_E[ei].DuplicateCurve();
+	check_brep_repair(arc && arc->ChangeDimension(2), "Could not project equator");
+	b.NewTrim(b.m_E[ei], false, rim, b.AddTrimCurve(arc));
+    }
+    b.SetTolerancesBoxesAndFlags();
+    for (int i = 0; i < b.m_E.Count(); ++i)
+	b.m_E[i].m_tolerance = 0.0;
+    ON_TextLog log;
+    check_brep_repair(b.IsValid(&log), "Invalid pole fixture");
+    /* A late orientation failure must also roll back seam edge and
+     * vertex deletions on both faces. */
+    const char *bad = "repair_poles_bad.s";
+    auto reversed = std::make_unique<ON_Brep>(b);
+    reversed->m_F[1].m_bRev = !reversed->m_F[1].m_bRev;
+    store_repair_brep(gedp, bad, std::move(reversed));
+    check_brep_repair(run_brep_repair_cmd(gedp, bad, "SEAM", "-p") == BRLCAD_ERROR,
+	    "SEAM accepted conflicting pole orientations", gedp);
+    const auto unchanged = read_repair_brep(gedp, bad);
+    check_brep_repair(unchanged->m_E.Count() == b.m_E.Count() && unchanged->m_V.Count() == b.m_V.Count(),
+	    "SEAM persisted topology changes after a rejected repair");
+
+    const char *name = "repair_poles.s";
+    const int original_edges = b.m_E.Count();
+    store_repair_brep(gedp, name, std::move(model));
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "SEAM", "-p", "0") == BRLCAD_ERROR &&
+	    read_repair_brep(gedp, name)->m_E.Count() == original_edges, "SEAM allowed a partial pole edit", gedp);
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "SEAM", "-p") == BRLCAD_OK &&
+	    BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Relocated 2 periodic seam(s).\n"),
+	    "SEAM could not rebuild pole pair", gedp);
+    const auto fixed = read_repair_brep(gedp, name);
+    check_brep_repair(fixed->IsValid(&log) && fixed->IsSolid() && fixed->m_E.Count() == 4 &&
+	    fixed->m_V.Count() == 3, "SEAM did not recover the closed hemisphere");
+    for (int i = 0; i < 2; ++i) {
+	const ON_BrepLoop &loop = *fixed->m_F[i].OuterLoop();
+	check_brep_repair(loop.TrimCount() == 4 && fixed->LoopDirection(loop) == 1 &&
+		fixed->m_F[i].SurfaceOf()->IsSphere(), "Invalid repaired spherical sector");
+	int singular = 0;
+	for (int k = 0; k < loop.TrimCount(); ++k) {
+	    const auto &t = *loop.Trim(k);
+	    if (t.m_type == ON_BrepTrim::singular && t.m_vi[0] == pole && t.m_vi[1] == pole)
+		++singular;
+	}
+	check_brep_repair(singular == 1, "Pole connector did not use the shared vertex");
+    }
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "SEAM", "-p") == BRLCAD_OK &&
+	    BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Relocated 0 periodic seam(s).\n"),
+	    "SEAM rewrote a repaired pole pair", gedp);
+}
+
+static void
+check_box_seams(const ON_Brep &box)
+{
+    check_brep_repair(box.IsValid() && box.IsSolid(), "SNAP lost the solid");
+    constexpr int checks = 64;
+    for (int ti = 0; ti < box.m_T.Count(); ++ti) {
+	const ON_BrepTrim &trim = box.m_T[ti];
+	const ON_BrepEdge &edge = box.m_E[trim.m_ei];
+	const ON_Line line(box.m_V[edge.m_vi[0]].point, box.m_V[edge.m_vi[1]].point);
+	for (int k = 0; k <= checks; ++k) {
+	    const double f = double(k) / checks;
+	    const ON_3dPoint uv = trim.PointAt(trim.Domain().ParameterAt(f));
+	    const ON_3dPoint point = trim.SurfaceOf()->PointAt(uv.x, uv.y);
+	    double t;
+	    check_brep_repair(line.ClosestPointTo(point, &t) &&
+		    point.DistanceTo(line.PointAt(std::clamp(t, 0.0, 1.0))) <= BN_TOL_DIST &&
+		    edge.PointAt(edge.Domain().ParameterAt(f)).DistanceTo(line.PointAt(f)) <= BN_TOL_DIST,
+		    "SNAP left a gap or moved a box boundary");
+	}
+    }
+}
+
+/* Sew two rectangular hole loops to a single ring halfway through a
+ * slab. The bottom face of ON_BrepBox exchanges x and y in UV. */
+static void
+test_wall_group(struct ged *gedp, const ON_3dPoint *corners, bool mismatch)
+{
+    const char *name = mismatch ? "repair_shifted.s" : "repair_group.s";
+    std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+    check_brep_repair(box && box->IsValid(), "Invalid GROUP fixture");
+    constexpr double mid = 0.5, tol = 0.001, margin = 0.1;
+    constexpr int sides = 4, bottom = 4, top = 5;
+    const ON_3dPoint rim[sides] = {
+	ON_3dPoint(0.2, 0.3, mid), ON_3dPoint(0.8, 0.3, mid),
+	ON_3dPoint(0.8, 0.7, mid), ON_3dPoint(0.2, 0.7, mid)
+    };
+    const int vi = box->m_V.Count(), ei = box->m_E.Count(), fi = box->m_F.Count();
+    for (const auto &p : rim)
+	box->NewVertex(p, tol);
+    for (int i = 0; i < sides; ++i) {
+	const int j = (i + 1) % sides;
+	/* The middle control exceeds the projection budget. A
+	 * quadratic reaches only half of its control displacement. */
+	ON_BezierCurve span(3, false, 3);
+	ON_3dPoint control = ON_Line(rim[i], rim[j]).PointAt(0.5);
+	control.z += 1.5 * margin;
+	check_brep_repair(span.SetCV(0, rim[i]) && span.SetCV(1, control) && span.SetCV(2, rim[j]),
+		"Cannot create curved GROUP edge");
+	const int ci = box->AddEdgeCurve(new ON_NurbsCurve(span));
+	box->NewEdge(box->m_V[vi+i], box->m_V[vi+j], ci);
+    }
+    for (int cap : {bottom, top}) {
+	ON_BrepFace &face = box->m_F[cap];
+	ON_BrepLoop &loop = box->NewLoop(ON_BrepLoop::inner, face);
+	const bool reverse = cap == top;
+	auto uv = [&](const ON_3dPoint &p) {
+	    const double u = reverse ? p.x : p.y;
+	    const double v = reverse ? p.y : p.x;
+	    return ON_2dPoint(face.Domain(0).ParameterAt(u), face.Domain(1).ParameterAt(v));
+	};
+	for (int k = 0; k < sides; ++k) {
+	    const int i = reverse ? sides - 1 - k : k;
+	    const int j = (i + 1) % sides;
+	    const ON_2dPoint a = uv(rim[reverse ? j : i]), b = uv(rim[reverse ? i : j]);
+	    ON_Curve *curve;
+	    if (mismatch && reverse && !i) {
+		/* All endpoints still agree after projection. Only the
+		 * interior of one trim strays from the planned wall. */
+		ON_Polyline line;
+		line.Append(ON_3dPoint(a));
+		line.Append(ON_3dPoint(uv(ON_3dPoint(mid, rim[i].y + margin, mid))));
+		line.Append(ON_3dPoint(b));
+		curve = new ON_PolylineCurve(line);
+		check_brep_repair(curve->ChangeDimension(2), "Invalid bowed trim");
+	    } else {
+		curve = new ON_LineCurve(a, b);
+	    }
+	    box->NewTrim(box->m_E[ei+i], reverse, loop, box->AddTrimCurve(curve));
+	}
+    }
+    box->SetTolerancesBoxesAndFlags(false, false, false);
+    for (int i = 0; i < sides; ++i) {
+	box->m_V[vi+i].m_tolerance = tol;
+	box->m_E[ei+i].m_tolerance = mid + margin;
+    }
+    ON_TextLog log;
+    check_brep_repair(box->IsValid(&log), "Invalid collapsed ring");
+    check_brep_repair(box->IsSolid(), "Open collapsed ring");
+    store_repair_brep(gedp, name, std::move(box));
+    const std::string seed = std::to_string(vi);
+    auto report = [&](const char *text) {
+	return std::strstr(bu_vls_cstr(gedp->ged_result_str), text);
+    };
+    /* Even a generous movement budget cannot reconcile the two
+     * separated planes while retaining a single vertex per corner. */
+    const char *propagate[] = {"brep", name, "repair", "GROUP", "-n", "-p", "1"};
+    check_brep_repair(ged_exec(gedp, 7, propagate) == BRLCAD_OK &&
+	    report("No common support fit") && report("refitted=0"),
+	    "Propagation missed a fixed support conflict", gedp);
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "GROUP", "-n", seed.c_str()) == BRLCAD_OK &&
+	    report("components=1 vertices=4 fixed-edge-conflicts=4") &&
+	    report(mismatch ? "projected rim disagrees with a cap trim" : "wall-groups=1") &&
+	    read_repair_brep(gedp, name)->m_F.Count() == fi, "GROUP preview or traversal failed", gedp);
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "GROUP", "-w", seed.c_str()) == BRLCAD_OK,
+	    "GROUP repair failed", gedp);
+    const auto fixed = read_repair_brep(gedp, name);
+    if (mismatch) {
+	check_brep_repair(fixed->m_F.Count() == fi && fixed->m_V.Count() == vi+sides &&
+		NEAR_EQUAL(fixed->m_V[vi].point.z, mid, ON_ZERO_TOLERANCE), "GROUP split an incompatible rim");
+	return;
+    }
+    check_brep_repair(fixed->IsValid() && fixed->IsSolid() && fixed->m_F.Count() == fi+sides &&
+	    fixed->m_E.Count() == ei+3*sides && fixed->m_V.Count() == vi+2*sides,
+	    "GROUP did not close the entire hole");
+    for (int i = vi; i < fixed->m_V.Count(); ++i) {
+	const ON_BrepVertex &v = fixed->m_V[i];
+	check_brep_repair(EQUAL(v.m_tolerance, tol) && v.EdgeCount() == 3 &&
+		NEAR_EQUAL(std::abs(v.point.z - mid), mid, ON_ZERO_TOLERANCE), "Invalid split vertex");
+    }
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "VERTEX", "-n") == BRLCAD_OK &&
+	    report("movable=0 conflicting=0 unresolved=0"), "GROUP left endpoint conflicts", gedp);
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "GROUP", "-w") == BRLCAD_OK &&
+	    report("components=0") && read_repair_brep(gedp, name)->m_F.Count() == fi+sides,
+	    "GROUP was not idempotent", gedp);
+}
+
+/* The first two corners must move together. The third conflict
+ * shares faces with them but lies beyond a sound vertex on each path. */
+static void
+test_group_propagation(struct ged *gedp, const ON_3dPoint *corners)
+{
+    const char *name = "repair_propagate.s";
+    std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+    check_brep_repair(box && box->IsValid(), "Invalid propagation fixture");
+    constexpr int first = 0, second = 1, separate = 6;
+    constexpr double tol = 0.001, max_drift = 0.06;
+    for (int vi : {first, second, separate}) {
+	ON_BrepVertex &v = box->m_V[vi];
+	v.point.x += vi == first ? 0.02 : max_drift;
+	v.m_tolerance = tol;
+	for (int j = 0; j < v.EdgeCount(); ++j) {
+	    ON_BrepEdge &e = box->m_E[v.m_ei[j]];
+	    const ON_3dPoint &a = box->m_V[e.m_vi[0]].point;
+	    const ON_3dPoint &b = box->m_V[e.m_vi[1]].point;
+	    auto *curve = new ON_LineCurve(a, b);
+	    check_brep_repair(curve->SetDomain(e.Domain().Min(), e.Domain().Max()) &&
+		    e.ChangeEdgeCurve(box->AddEdgeCurve(curve)),
+		    "Cannot displace propagation edge");
+	    e.m_tolerance = max_drift + tol;
+	}
+    }
+    box->CullUnused3dCurves();
+    ON_TextLog log;
+    check_brep_repair(box->IsValid(&log), "Invalid displaced box");
+    const ON_3dPoint before = box->m_V[first].point;
+    const ON_3dPoint outside = box->m_V[separate].point;
+    store_repair_brep(gedp, name, std::move(box));
+    auto report = [&](const char *text) {
+	return std::strstr(bu_vls_cstr(gedp->ged_result_str), text);
+    };
+    const char *preview[] = {"brep", name, "repair", "GROUP", "-n", "-p", "0.1", "0"};
+    check_brep_repair(ged_exec(gedp, 8, preview) == BRLCAD_OK &&
+	    report("regions=1 vertices=2 refitted=1") && report("edges=5 fixed boundary=4") &&
+	    read_repair_brep(gedp, name)->m_V[first].point.DistanceTo(before) <= ON_ZERO_TOLERANCE,
+	    "Propagation preview escaped the endpoint boundary", gedp);
+    const char *apply[] = {"brep", name, "repair", "GROUP", "-p", "0.04", "0"};
+    check_brep_repair(ged_exec(gedp, 7, apply) == BRLCAD_OK && report("refitted=0") &&
+	    read_repair_brep(gedp, name)->m_V[first].point.DistanceTo(before) <= ON_ZERO_TOLERANCE,
+	    "Propagation wrote a partial region", gedp);
+    apply[5] = "0.1";
+    check_brep_repair(ged_exec(gedp, 7, apply) == BRLCAD_OK && report("refitted=1"),
+	    "Propagation rejected a feasible region", gedp);
+    const auto fixed = read_repair_brep(gedp, name);
+    check_brep_repair(fixed->IsValid() && fixed->IsSolid(), "Propagation opened the solid");
+    for (int vi = 0; vi < fixed->m_V.Count(); ++vi) {
+	const ON_BrepVertex &v = fixed->m_V[vi];
+	if (vi == first || vi == second) {
+	    check_brep_repair(v.point.DistanceTo(corners[vi]) <= tol && EQUAL(v.m_tolerance, tol),
+		    "Propagation missed a corner or changed its tolerance");
+	} else {
+	    check_brep_repair(v.point.DistanceTo(vi == separate ? outside : corners[vi]) <= ON_ZERO_TOLERANCE,
+		    "Propagation changed a fixed or unselected vertex");
+	}
+    }
+    check_brep_repair(ged_exec(gedp, 7, apply) == BRLCAD_OK && report("regions=0"),
+	    "Propagation did not stop at repaired endpoints", gedp);
+    check_brep_repair(run_brep_repair_cmd(gedp, name, "GROUP", "-p", "-1") == BRLCAD_ERROR,
+	    "Propagation accepted an invalid displacement");
+}
+
 static void
 test_brep_repair_extended(struct ged *gedp)
 {
@@ -4913,6 +5301,83 @@ test_brep_repair_extended(struct ged *gedp)
 	ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0), ON_3dPoint(1, 1, 0), ON_3dPoint(0, 1, 0),
 	ON_3dPoint(0, 0, 1), ON_3dPoint(1, 0, 1), ON_3dPoint(1, 1, 1), ON_3dPoint(0, 1, 1)
     };
+
+    test_wall_group(gedp, corners, false);
+    test_wall_group(gedp, corners, true);
+    test_group_propagation(gedp, corners);
+
+    /* Three edge ends lie on an equilateral triangle around each
+     * corner. At the second corner every pair fits in the tolerance
+     * diameter, but the triangle has no common tolerance ball. */
+    {
+	const char *name = "repair_vertex.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	check_brep_repair(box && box->IsValid(), "Invalid VERTEX box");
+	constexpr double tolerance = 0.01;
+	constexpr int good = 0, bad = 6;
+	for (int vi : {good, bad}) {
+	    ON_BrepVertex &v = box->m_V[vi];
+	    check_brep_repair(v.EdgeCount() == 3, "Expected three incident edges");
+	    const double radius = (vi == good ? 0.9 : 1.1) * tolerance;
+	    for (int i = 0; i < v.EdgeCount(); ++i) {
+		const double angle = ON_2PI * i / v.EdgeCount();
+		const ON_3dPoint p = v.point + radius * ON_3dVector(std::cos(angle), std::sin(angle), 0);
+		ON_BrepEdge &edge = box->m_E[v.m_ei[i]];
+		auto *curve = edge.DuplicateCurve();
+		check_brep_repair(curve && (edge.m_vi[0] == vi ? curve->SetStartPoint(p) : curve->SetEndPoint(p)) &&
+			edge.ChangeEdgeCurve(box->AddEdgeCurve(curve)), "Could not offset corner edge");
+		edge.m_tolerance = radius;
+	    }
+	    v.m_tolerance = tolerance;
+	}
+	ON_BrepVertex &displaced = box->m_V[good];
+	const ON_3dPoint anchor = displaced.point;
+	displaced.point.z += 2 * tolerance;
+	const ON_3dPoint before = displaced.point;
+	store_repair_brep(gedp, name, std::move(box));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "VERTEX", "-n") == BRLCAD_OK &&
+		std::strstr(bu_vls_cstr(gedp->ged_result_str), "movable=1 conflicting=1") &&
+		std::strstr(bu_vls_cstr(gedp->ged_result_str), "Edge ends alone") &&
+		read_repair_brep(gedp, name)->m_V[good].point.DistanceTo(before) <= ON_ZERO_TOLERANCE,
+		"VERTEX preview failed to distinguish joint feasibility", gedp);
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "VERTEX") == BRLCAD_ERROR &&
+		read_repair_brep(gedp, name)->m_V[good].point.DistanceTo(before) <= ON_ZERO_TOLERANCE,
+		"VERTEX wrote a partial repair", gedp);
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "VERTEX", "0") == BRLCAD_OK,
+		"VERTEX rejected a feasible corner", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	const ON_BrepVertex &v = fixed->m_V[good];
+	check_brep_repair(fixed->IsSolid() && EQUAL(v.m_tolerance, tolerance) &&
+		v.point.DistanceTo(anchor) <= tolerance, "VERTEX changed tolerance or missed trim ends");
+	for (int i = 0; i < v.EdgeCount(); ++i) {
+	    const ON_BrepEdge &edge = fixed->m_E[v.m_ei[i]];
+	    const ON_3dPoint p = edge.m_vi[0] == good ? edge.PointAtStart() : edge.PointAtEnd();
+	    check_brep_repair(p.DistanceTo(v.point) <= tolerance, "VERTEX missed an edge end");
+	}
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "VERTEX", "0") == BRLCAD_OK &&
+		std::strstr(bu_vls_cstr(gedp->ged_result_str), "movable=0 conflicting=0"),
+		"VERTEX was not idempotent", gedp);
+    }
+
+    /* A nested cylinder in place of a planar cap leaves the edge
+     * ends intact but makes their lifted trims incompatible. The
+     * axis offset must be subtracted from the radial separation. */
+    {
+	const char *name = "repair_vertex_gap.s";
+	const ON_Cylinder outer(ON_Circle(ON_3dPoint::Origin, 2.0), 1.0);
+	const ON_Cylinder inner(ON_Circle(ON_3dPoint(0.25, 0, 0), 1.0), 1.0);
+	std::unique_ptr<ON_Brep> cylinder(ON_BrepCylinder(outer, true, false));
+	check_brep_repair(cylinder && cylinder->m_F.Count() == 2, "Invalid VERTEX cylinder fixture");
+	ON_BrepFace &cap = cylinder->m_F[1];
+	cap.m_si = cylinder->AddSurface(inner.RevSurfaceForm());
+	check_brep_repair(cap.m_si >= 0, "Could not install nested surface");
+	cap.SetProxySurface(cylinder->m_S[cap.m_si]);
+	store_repair_brep(gedp, name, std::move(cylinder));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "VERTEX", "-n") == BRLCAD_OK &&
+		std::strstr(bu_vls_cstr(gedp->ged_result_str), "support gap of at least 0.75 mm") &&
+		!std::strstr(bu_vls_cstr(gedp->ged_result_str), "Edge ends alone"),
+		"VERTEX did not separate support conflicts from edge conflicts", gedp);
+    }
 
     /* 1. LOOPS: misoriented / misclassified outer loop */
     {
@@ -4938,8 +5403,16 @@ test_brep_repair_extended(struct ged *gedp)
 	check_brep_repair(box && box->IsValid(), "Invalid box fixture for PC");
 	const int ti = box->m_E[0].m_ti[0];
 	ON_BrepTrim &tr = box->m_T[ti];
+	/* Leave the loop closed at a slightly displaced corner. The
+	 * exact pullback would separate this trim from its neighbor. */
+	ON_BrepTrim &prev = box->m_T[box->PrevTrim(ti)];
+	const ON_3dPoint join = tr.PointAtStart() + (tr.PointAtEnd() - tr.PointAtStart()) * (BN_TOL_DIST / 2);
+	std::unique_ptr<ON_NurbsCurve> neighbor(prev.NurbsCurve());
+	check_brep_repair(neighbor && neighbor->SetEndPoint(join) &&
+		prev.ChangeTrimCurve(box->AddTrimCurve(neighbor.release())), "Could not offset PC join");
+	box->SetTrimIsoFlags(prev);
 	ON_BezierCurve bad_uv(2, false, 3);
-	bad_uv.SetCV(0, tr.PointAtStart());
+	bad_uv.SetCV(0, join);
 	bad_uv.SetCV(1, tr.PointAt(tr.Domain().Mid()) + ON_3dVector(0.2, 0.2, 0.0));
 	bad_uv.SetCV(2, tr.PointAtEnd());
 	check_brep_repair(tr.ChangeTrimCurve(box->AddTrimCurve(new ON_NurbsCurve(bad_uv))),
@@ -4951,6 +5424,8 @@ test_brep_repair_extended(struct ged *gedp)
 	const auto fixed = read_repair_brep(gedp, name);
 	check_brep_repair(fixed->IsValid() && fixed->IsSolid(),
 	    "PC repair did not restore valid solid box");
+	check_brep_repair(fixed->m_T[ti].PointAtStart().DistanceTo(join) <= ON_ZERO_TOLERANCE,
+	    "PC opened an existing loop join");
     }
 
     /* 3. SNAP: localized NURBS boundary CV fit closes a surface seam gap */
@@ -4977,14 +5452,121 @@ test_brep_repair_extended(struct ged *gedp)
 	check_brep_repair(run_brep_repair_cmd(gedp, name, "SNAP", "0") == BRLCAD_OK,
 	    "SNAP repair failed", gedp);
 	const auto fixed = read_repair_brep(gedp, name);
-	const ON_BrepTrim &ft0 = fixed->m_T[fixed->m_E[0].m_ti[0]];
-	const ON_BrepTrim &ft1 = fixed->m_T[fixed->m_E[0].m_ti[1]];
-	const ON_3dPoint uv0 = ft0.PointAt(ft0.Domain().Mid());
-	const ON_3dPoint uv1 = ft1.PointAt(ft1.Domain().Mid());
-	const ON_3dPoint p0 = ft0.SurfaceOf()->PointAt(uv0.x, uv0.y);
-	const ON_3dPoint p1 = ft1.SurfaceOf()->PointAt(uv1.x, uv1.y);
-	check_brep_repair(p0.DistanceTo(p1) < 1.0e-3,
-	    "SNAP repair did not close surface seam gap");
+	check_box_seams(*fixed);
+    }
+
+    /* Reparameterizing the same line must be a no-op, including
+     * when a trim runs opposite the shared edge. */
+    {
+	const char *name = "repair_speed.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	ON_BrepEdge &edge = box->m_E[0];
+	ON_BrepTrim &trim = box->m_T[edge.m_ti[0]];
+	ON_BezierCurve speed(2, false, 3);
+	speed.SetCV(0, trim.PointAtStart());
+	speed.SetCV(1, trim.PointAtStart());
+	speed.SetCV(2, trim.PointAtEnd());
+	check_brep_repair(trim.ChangeTrimCurve(box->AddTrimCurve(new ON_NurbsCurve(speed))),
+		"Could not reparameterize trim");
+	store_repair_brep(gedp, name, std::move(box));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "SNAP", "0") == BRLCAD_OK &&
+		BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Snapped 0 edge seam(s).\n"),
+		"SNAP moved coincident traces with different speeds", gedp);
+    }
+
+    /* Neither side is a reference. Bow the two boundary rows in
+     * opposite directions, leaving all four adjacent edges intact. */
+    {
+	const char *name = "repair_joint.s";
+	std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+	const ON_BrepEdge &edge = box->m_E[0];
+	constexpr double bow = 0.04;
+	constexpr double weight = 1.5;
+	for (int s = 0; s < 2; ++s) {
+	    const ON_BrepTrim &trim = box->m_T[edge.m_ti[s]];
+	    ON_BrepFace &face = box->m_F[trim.FaceIndexOf()];
+	    std::unique_ptr<ON_NurbsSurface> ns(new ON_NurbsSurface);
+	    const ON_3dPoint uv = trim.PointAt(trim.Domain().Mid());
+	    const int dir = EQUAL(uv.x, face.Domain(0).Mid()) ? 0 : 1;
+	    check_brep_repair(face.GetNurbForm(*ns) == 1 && ns->IncreaseDegree(dir, 2) &&
+		    ns->MakeRational(), "Could not initialize rational SNAP surface");
+	    const int row = EQUAL(uv[1-dir], face.Domain(1-dir).Min()) ? 0 : 1;
+	    const int u = dir ? row : 1;
+	    const int v = dir ? 1 : row;
+	    ON_3dPoint p;
+	    check_brep_repair(ns->GetCV(u, v, p), "Missing seam control");
+	    p.z += s ? -bow : bow;
+	    check_brep_repair(ns->SetCV(u, v, ON_4dPoint(weight * p.x, weight * p.y, weight * p.z, weight)),
+		    "Could not bow the seam");
+	    face.m_si = box->AddSurface(ns.release());
+	    face.SetProxySurface(box->m_S[face.m_si]);
+	}
+	store_repair_brep(gedp, name, std::move(box));
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "SNAP", "0") == BRLCAD_OK &&
+		BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Snapped 1 edge seam(s).\n"),
+		"Could not jointly repair bowed seam", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	check_box_seams(*fixed);
+	for (int s = 0; s < 2; ++s) {
+	    const ON_BrepTrim &trim = fixed->m_T[fixed->m_E[0].m_ti[s]];
+	    const ON_NurbsSurface *ns = ON_NurbsSurface::Cast(trim.SurfaceOf());
+	    const ON_3dPoint uv = trim.PointAt(trim.Domain().Mid());
+	    check_brep_repair(ns && ns->IsRational(), "SNAP lost a rational surface");
+	    const int u = ns->Degree(0) == 2 ? 1 : int(EQUAL(uv.x, ns->Domain(0).Max()));
+	    const int v = ns->Degree(1) == 2 ? 1 : int(EQUAL(uv.y, ns->Domain(1).Max()));
+	    check_brep_repair(EQUAL(ns->Weight(u, v), weight), "SNAP changed a rational weight");
+	}
+	check_brep_repair(run_brep_repair_cmd(gedp, name, "SNAP") == BRLCAD_OK &&
+		BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Snapped 0 edge seam(s).\n"),
+		"Joint SNAP was not idempotent", gedp);
+    }
+
+    /* Two planar sheets slope toward an open strip. The connecting
+     * cubic must rise above the chord and match both tangent planes. */
+    {
+	const char *name = "repair_smooth.s";
+	std::unique_ptr<ON_Brep> sheets(new ON_Brep);
+	constexpr double slope = 0.5;
+	std::string edge_ids[2];
+	for (int s = 0; s < 2; ++s) {
+	    ON_NurbsSurface sheet(3, false, 2, 2, 2, 2);
+	    for (int d = 0; d < 2; ++d) {
+		sheet.SetKnot(d, 0, 0.0);
+		sheet.SetKnot(d, 1, 1.0);
+	    }
+	    for (int i = 0; i < 2; ++i)
+		for (int j = 0; j < 2; ++j)
+		    sheet.SetCV(i, j, ON_3dPoint(s ? 1+i : i-1, j, -slope * (s ? i : 1-i)));
+	    const ON_BrepFace *face = sheets->NewFace(sheet);
+	    check_brep_repair(face && face->OuterLoop(), "Could not create smooth fill fixture");
+	    const ON_BrepTrim *trim = face->OuterLoop()->Trim(s ? 3 : 1);
+	    edge_ids[s] = std::to_string(trim->m_ei);
+	}
+	sheets->SetTolerancesBoxesAndFlags();
+	for (int i = 0; i < sheets->m_E.Count(); ++i)
+	    sheets->m_E[i].m_tolerance = 0.0;
+	ON_TextLog fixture_log;
+	check_brep_repair(sheets->IsValid(&fixture_log), "Invalid smooth fill fixture");
+	store_repair_brep(gedp, name, std::move(sheets));
+	const char *args[] = {"brep", name, "repair", "FILL", "-s", edge_ids[0].c_str(), edge_ids[1].c_str()};
+	check_brep_repair(ged_exec(gedp, 7, args) == BRLCAD_OK, "Smooth FILL failed", gedp);
+	const auto fixed = read_repair_brep(gedp, name);
+	check_brep_repair(fixed->IsValid() && fixed->m_F.Count() == 3, "Invalid smooth bridge");
+	const ON_BrepFace &strip = fixed->m_F[2];
+	check_brep_repair(strip.PointAt(strip.Domain(0).Mid(), strip.Domain(1).Mid()).z > BN_TOL_DIST,
+		"Smooth FILL returned a flat ruled strip");
+	for (int s = 0; s < 2; ++s) {
+	    const ON_3dVector normal = fixed->m_F[s].NormalAt(0.5, 0.5);
+	    constexpr int checks = 16;
+	    for (int k = 0; k <= checks; ++k) {
+		const double u = strip.Domain(0).ParameterAt(double(k) / checks);
+		const double v = strip.Domain(1)[s];
+		const ON_3dPoint p = strip.PointAt(u, v);
+		check_brep_repair(NEAR_EQUAL(p.x, double(s), BN_TOL_DIST) && NEAR_ZERO(p.z, BN_TOL_DIST) &&
+			NEAR_EQUAL(std::fabs(strip.NormalAt(u, v) * normal), 1.0, ON_ZERO_TOLERANCE),
+			"Smooth FILL lost boundary position or tangency");
+	    }
+	}
     }
 
     /* 4. PATCH: Coons patch replaces a corrupted 4-edge face surface */
@@ -5046,6 +5628,10 @@ test_brep_repair_extended(struct ged *gedp)
 	store_repair_brep(gedp, name, std::move(box));
 	const std::string sA = std::to_string(eA);
 	const std::string sB = std::to_string(eB);
+	const char *args[] = {"brep", name, "repair", "FILL", "-s", sA.c_str(), sB.c_str()};
+	check_brep_repair(ged_exec(gedp, 7, args) == BRLCAD_ERROR &&
+		read_repair_brep(gedp, name)->m_F.Count() == prev_faces,
+		"Smooth FILL should reject perpendicular walls without writing", gedp);
 	check_brep_repair(run_brep_repair_cmd(gedp, name, "FILL", sA.c_str(), sB.c_str()) == BRLCAD_OK,
 	    "FILL repair failed", gedp);
 	const auto fixed = read_repair_brep(gedp, name);
@@ -5063,6 +5649,8 @@ test_brep_edge_repair()
     check_brep_repair(gedp && gedp->dbip, "Could not open test database");
     test_brep_repair_box(gedp);
     test_brep_repair_cylinder(gedp);
+    test_brep_repair_seam(gedp);
+    test_brep_repair_poles(gedp);
     test_brep_repair_extended(gedp);
     ged_close(gedp);
     check_brep_repair(bu_file_delete(bu_vls_cstr(&path)), "Could not remove test database");

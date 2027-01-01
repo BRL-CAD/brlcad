@@ -41,6 +41,7 @@
 
 #include "bg/pca.h"
 #include "bn/tol.h"
+#include "bu/opt.h"
 #include "brep/intersect.h"
 #include "brep/pullback.h"
 #include "./ged_brep.h"
@@ -96,9 +97,9 @@ loft_trim_span(ON_NurbsCurve &curve, const ON_BrepTrim &trim, const ON_Surface &
 }
 
 static bool
-loft_trim(ON_NurbsCurve &curve, const ON_BrepTrim &trim, const ON_Surface &surface)
+loft_trim(ON_NurbsCurve &curve, const ON_BrepTrim &trim, const ON_Surface &surface,
+	int max_segments = 1024)
 {
-    constexpr int max_segments = 1024;
     int segments_left = max_segments;
     const int span_count = trim.SpanCount();
     if (span_count < 1 || span_count > max_segments)
@@ -252,6 +253,35 @@ snap_trim_endpoint_2d(ON_Brep &brep, ON_BrepTrim &trim, bool at_end, const ON_2d
     return true;
 }
 
+/* All trace parameters run in edge direction.  Compare loci before
+ * constructing a fit: equal parameter fractions need not correspond. */
+static bool
+trim_locus(ON_NurbsCurve &trace, const ON_BrepTrim &trim, const ON_Surface &surface)
+{
+    /* loft_trim appends spans. Discard any pre-fit trace first. */
+    trace.Destroy();
+    /* Imported pcurves can have thousands of short knot spans. */
+    constexpr int trace_segment_limit = 2048;
+    /* Keep the actual knots of isoparametric boundaries. A short
+     * surface span can be invisible to sampling the 2D trim alone. */
+    const ON_3dPoint a = trim.PointAtStart();
+    const ON_3dPoint b = trim.PointAtEnd();
+    if (!a.IsValid() || !b.IsValid())
+	return false;
+    const int dir = EQUAL(a.y, b.y) ? 0 : 1;
+    if (!EQUAL(a[1-dir], b[1-dir]) ||
+	    EQUAL(a[dir], b[dir]) || !trim.IsLinear(ON_ZERO_TOLERANCE))
+	return loft_trim(trace, trim, surface, trace_segment_limit);
+    std::unique_ptr<ON_Curve> iso(surface.IsoCurve(dir, a[1-dir]));
+    ON_Interval range(std::min(a[dir], b[dir]), std::max(a[dir], b[dir]));
+    if (!iso || !iso->Trim(range) || !iso->GetNurbForm(trace)) {
+	trace.Destroy();
+	return loft_trim(trace, trim, surface, trace_segment_limit);
+    }
+    const bool reverse = (a[dir] > b[dir]) != bool(trim.m_bRev3d);
+    return (!reverse || trace.Reverse()) && trace.IsValid();
+}
+
 static bool
 trim_matches_edge_3d(const ON_BrepTrim &trim, const ON_Surface &surface,
 	const ON_BrepEdge &edge, double tolerance)
@@ -315,6 +345,39 @@ repair_pcurve(ON_Brep &brep, int trim_index, int &repaired)
 	return "pullback_curve failed for edge";
     if (trim.m_bRev3d && !pulled->Reverse())
 	return "could not reverse pulled 2D trim curve";
+
+    /* A fresh pullback may land on a different copy of a periodic
+     * seam, or open a small gap despite passing the 3D distance test.
+     * Keep existing loop joins that already meet the edge endpoints. */
+    if (trim.ProxyCurve() && trim.Dimension() == 2 && trim.Loop()) {
+	const double edge_tol = repair_tolerance(edge.m_tolerance);
+	bool constrained = false;
+	for (bool end : {false, true}) {
+	    const int adjacent = end ? brep.NextTrim(trim_index) : brep.PrevTrim(trim_index);
+	    const ON_BrepTrim *neighbor = brep.Trim(adjacent);
+	    if (!neighbor || !neighbor->ProxyCurve())
+		continue;
+	    const ON_3dPoint uv = end ? trim.PointAtEnd() : trim.PointAtStart();
+	    const ON_3dPoint join = end ? neighbor->PointAtStart() : neighbor->PointAtEnd();
+	    const ON_3dPoint vertex = end != trim.m_bRev3d ? edge.PointAtEnd() : edge.PointAtStart();
+	    ON_3dPoint point;
+	    if (!uv.IsValid() || !join.IsValid() || uv.DistanceTo(join) > ON_ZERO_TOLERANCE ||
+		    !surface->EvPoint(uv.x, uv.y, point) || !point.IsValid() ||
+		    !vertex.IsValid() || point.DistanceTo(vertex) > edge_tol)
+		continue;
+	    if (!(end ? pulled->SetEndPoint(uv) : pulled->SetStartPoint(uv)))
+		return "could not preserve a trim loop join";
+	    constrained = true;
+	}
+	if (constrained) {
+	    ON_BrepTrim candidate;
+	    candidate.SetProxyCurve(pulled.get());
+	    candidate.m_bRev3d = trim.m_bRev3d;
+	    ON_NurbsCurve trace;
+	    if (!trim_locus(trace, candidate, *surface) || !brep_curves_coincident(trace, edge, edge_tol))
+		return "pullback cannot preserve the trim loop and follow the edge";
+	}
+    }
 
     const int old_c2i = trim.m_c2i;
     const int new_c2i = brep.AddTrimCurve(pulled.get());
@@ -706,25 +769,22 @@ add_ruled_fill_for_pair(ON_Brep &brep, int eA_idx, int eB_idx)
     if (eA.m_edge_index == -1 || eB.m_edge_index == -1 ||
 	    eA.m_ti.Count() != 1 || eB.m_ti.Count() != 1)
 	return false;
-    if (!eA.ProxyCurve() || !eB.ProxyCurve())
+    if (!eA.ProxyCurve() || !eB.ProxyCurve() || !brep.Trim(eA.m_ti[0]) || !brep.Trim(eB.m_ti[0]))
 	return false;
 
-    /* Orient each boundary edge opposite its existing trim so the new fill
-     * face forms valid manifold mated edges. */
+    /* Orient the south edge opposite its existing trim. */
     const bool bRevA = (brep.m_T[eA.m_ti[0]].m_bRev3d == 0);
-    const bool bRevB = (brep.m_T[eB.m_ti[0]].m_bRev3d == 0);
-
-    /* Verify anti-parallel alignment around the strip loop (south A goes
-     * start->end, north B goes end->start in NewRuledFace). */
+    /* NewRuledFace expects both curves in the surface u direction.
+     * It reverses the north trim when constructing the loop. */
     const ON_3dPoint a0 = bRevA ? eA.PointAtEnd() : eA.PointAtStart();
     const ON_3dPoint a1 = bRevA ? eA.PointAtStart() : eA.PointAtEnd();
-    const ON_3dPoint b0 = bRevB ? eB.PointAtEnd() : eB.PointAtStart();
-    const ON_3dPoint b1 = bRevB ? eB.PointAtStart() : eB.PointAtEnd();
-    const double aligned_dist = a0.DistanceTo(b1) + a1.DistanceTo(b0);
-    const double twisted_dist = a0.DistanceTo(b0) + a1.DistanceTo(b1);
-    const bool use_revB = (aligned_dist <= twisted_dist) ? bRevB : !bRevB;
+    const ON_3dPoint b0 = eB.PointAtStart();
+    const ON_3dPoint b1 = eB.PointAtEnd();
+    const double opposite = a0.DistanceTo(b1) + a1.DistanceTo(b0);
+    const double parallel_dist = a0.DistanceTo(b0) + a1.DistanceTo(b1);
+    const bool bRevB = opposite < parallel_dist;
 
-    return brep.NewRuledFace(brep.m_E[eA_idx], bRevA, brep.m_E[eB_idx], use_revB) != nullptr;
+    return brep.NewRuledFace(eA, bRevA, eB, bRevB) != nullptr;
 }
 
 static const char *
@@ -780,203 +840,1910 @@ repair_fill_auto(ON_Brep &brep, int &repaired)
     return nullptr;
 }
 
+namespace {
+
+struct seam_station {
+    double length;
+    double parameter;
+};
+
+/* Approximate inverse arc length on the directed lift. Check linear
+ * interpolation error even on straight spans with nonuniform speed. */
 static bool
-fit_nurbs_surface_boundary_cvs(ON_NurbsSurface &ns,
-	const std::vector<ON_2dPoint> &uvs,
-	const std::vector<ON_3dPoint> &targets)
+append_stations(std::vector<seam_station> &stations, const ON_NurbsCurve &trace,
+	const ON_Interval &span, int depth = 0)
 {
-    const size_t M = uvs.size();
-    if (M < 2 || M != targets.size() || !ns.IsValid())
+    constexpr size_t max_stations = 16384;
+    constexpr int max_depth = 16;
+    constexpr int subdivisions = 4;
+    constexpr double interpolation_tol = BN_TOL_DIST / 8;
+    const ON_Line chord(trace.PointAt(span.Min()), trace.PointAt(span.Max()));
+    if (stations.size() >= max_stations || !span.IsIncreasing() ||
+	    !chord.from.IsValid() || !chord.to.IsValid())
 	return false;
-
-    const int ord_u = ns.Order(0);
-    const int ord_v = ns.Order(1);
-    const int cv_u = ns.CVCount(0);
-    const int cv_v = ns.CVCount(1);
-    const double *ku = ns.Knot(0);
-    const double *kv = ns.Knot(1);
-    if (!ku || !kv || ord_u < 2 || ord_v < 2)
+    for (int k = 1; k < subdivisions; ++k) {
+	const double f = double(k) / subdivisions;
+	const ON_3dPoint p = trace.PointAt(span.ParameterAt(f));
+	if (!p.IsValid())
+	    return false;
+	if (p.DistanceTo(chord.PointAt(f)) > interpolation_tol)
+	    return depth < max_depth &&
+		append_stations(stations, trace, ON_Interval(span.Min(), span.Mid()), depth + 1) &&
+		append_stations(stations, trace, ON_Interval(span.Mid(), span.Max()), depth + 1);
+    }
+    if (chord.Length() <= ON_ZERO_TOLERANCE)
 	return false;
+    stations.push_back({stations.back().length + chord.Length(), span.Max()});
+    return true;
+}
 
-    const bool is_rat = ns.IsRational();
-    std::map<std::pair<int, int>, int> active_cvs;
-    std::vector<std::pair<int, int>> cv_list;
-    std::vector<std::vector<std::pair<int, double>>> row_entries(M);
-    std::vector<double> Nu(static_cast<size_t>(ord_u * ord_u));
-    std::vector<double> Nv(static_cast<size_t>(ord_v * ord_v));
+struct seam_side {
+    const ON_BrepTrim &trim;
+    ON_NurbsCurve trace;
+    std::unique_ptr<ON_NurbsSurface> surface;
+    std::vector<seam_station> stations;
+    std::map<std::pair<int, int>, int> controls;
 
-    Eigen::MatrixXd R(static_cast<Eigen::Index>(M), 3);
-    for (size_t k = 0; k < M; ++k) {
-	const double u = std::clamp(uvs[k].x, ns.Domain(0).Min(), ns.Domain(0).Max());
-	const double v = std::clamp(uvs[k].y, ns.Domain(1).Min(), ns.Domain(1).Max());
-	ON_3dPoint cur;
-	if (!ns.EvPoint(u, v, cur) || !cur.IsValid())
-	    return false;
-	R(static_cast<Eigen::Index>(k), 0) = targets[k].x - cur.x;
-	R(static_cast<Eigen::Index>(k), 1) = targets[k].y - cur.y;
-	R(static_cast<Eigen::Index>(k), 2) = targets[k].z - cur.z;
+    explicit seam_side(const ON_BrepTrim &t) : trim(t) {}
 
-	const int iu = ON_NurbsSpanIndex(ord_u, cv_u, ku, u, 0, 0);
-	const int iv = ON_NurbsSpanIndex(ord_v, cv_v, kv, v, 0, 0);
-	if (!ON_EvaluateNurbsBasis(ord_u, ku + iu, u, Nu.data()) ||
-		!ON_EvaluateNurbsBasis(ord_v, kv + iv, v, Nv.data()))
-	    return false;
-
-	double denom = 0.0;
-	for (int a = 0; a < ord_u; ++a) {
-	    for (int b = 0; b < ord_v; ++b) {
-		const double w = is_rat ? ns.Weight(iu + a, iv + b) : 1.0;
-		denom += w * Nu[static_cast<size_t>(a)] * Nv[static_cast<size_t>(b)];
-	    }
+    const char *prepare(bool fixed)
+    {
+	if (!fixed) {
+	    surface.reset(new ON_NurbsSurface);
+	    /* Conversion with a parameter change would invalidate every
+	     * existing pcurve on this face. */
+	    const int form = trim.SurfaceOf()->GetNurbForm(*surface);
+	    if (form == 2)
+		return "NURBS conversion would change trim parameters";
+	    if (form != 1 || !surface->IsValid())
+		return "could not obtain a valid NURBS surface";
+	    if (surface->IsRational())
+		for (int i = 0; i < surface->CVCount(0); ++i)
+		    for (int j = 0; j < surface->CVCount(1); ++j)
+			if (!(surface->Weight(i, j) > 0.0))
+			    return "surface has a nonpositive rational weight";
 	}
-	if (std::fabs(denom) <= SMALL_FASTF)
-	    return false;
-
-	for (int a = 0; a < ord_u; ++a) {
-	    for (int b = 0; b < ord_v; ++b) {
-		const double w = is_rat ? ns.Weight(iu + a, iv + b) : 1.0;
-		const double basis = (w * Nu[static_cast<size_t>(a)] * Nv[static_cast<size_t>(b)]) / denom;
-		if (std::fabs(basis) <= 1.0e-12)
-		    continue;
-		const std::pair<int, int> key(iu + a, iv + b);
-		auto it = active_cvs.find(key);
-		int col = -1;
-		if (it == active_cvs.end()) {
-		    col = static_cast<int>(cv_list.size());
-		    active_cvs.emplace(key, col);
-		    cv_list.push_back(key);
-		} else {
-		    col = it->second;
-		}
-		row_entries[k].push_back({col, basis});
-	    }
-	}
+	/* Unlike the exact iso locus, the loft preserves trim speed. */
+	ON_NurbsCurve lift;
+	if (!loft_trim(lift, trim, *trim.SurfaceOf()))
+	    return "could not resolve trim arc length";
+	const int count = lift.SpanCount();
+	if (count < 1)
+	    return "could not resolve trim arc length";
+	std::vector<double> knots(count + 1);
+	if (!lift.GetSpanVector(knots.data()))
+	    return "could not resolve trim arc length";
+	stations.push_back({0.0, knots.front()});
+	for (int i = 0; i < count; ++i)
+	    if (!append_stations(stations, lift, ON_Interval(knots[i], knots[i+1])))
+		return "could not resolve trim arc length";
+	return nullptr;
     }
 
-    const Eigen::Index K = static_cast<Eigen::Index>(cv_list.size());
-    if (K == 0)
-	return false;
-
-    Eigen::MatrixXd A = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(M), K);
-    for (size_t k = 0; k < M; ++k) {
-	for (const auto &e : row_entries[k])
-	    A(static_cast<Eigen::Index>(k), e.first) += e.second;
-    }
-
-    /* Regularized normal equations: minimize boundary error + lambda * ||dP||^2
-     * so control points move minimally and stay well-conditioned. */
-    constexpr double lambda = 1.0e-4;
-    Eigen::MatrixXd ATA = A.transpose() * A;
-    ATA.diagonal().array() += lambda;
-    Eigen::LDLT<Eigen::MatrixXd> ldlt(ATA);
-    if (ldlt.info() != Eigen::Success)
-	return false;
-    const Eigen::MatrixXd dP = ldlt.solve(A.transpose() * R);
-    if (!dP.allFinite())
-	return false;
-
-    for (size_t c = 0; c < cv_list.size(); ++c) {
-	const int i = cv_list[c].first;
-	const int j = cv_list[c].second;
-	ON_3dPoint pt;
-	if (!ns.GetCV(i, j, pt))
+    bool evaluate(double fraction, ON_3dPoint &uv, ON_3dPoint &point) const
+    {
+	const double length = fraction * stations.back().length;
+	auto b = std::lower_bound(stations.begin() + 1, stations.end(), length,
+		[](const seam_station &s, double x) { return s.length < x; });
+	if (b == stations.end())
 	    return false;
-	pt.x += dP(static_cast<Eigen::Index>(c), 0);
-	pt.y += dP(static_cast<Eigen::Index>(c), 1);
-	pt.z += dP(static_cast<Eigen::Index>(c), 2);
-	if (is_rat) {
-	    const double w = ns.Weight(i, j);
-	    ON_4dPoint hpt(pt.x * w, pt.y * w, pt.z * w, w);
-	    if (!ns.SetCV(i, j, hpt))
+	const seam_station &a = *(b - 1);
+	const double t = ON_Interval(a.parameter, b->parameter).ParameterAt(
+		(length - a.length) / (b->length - a.length));
+	return trim.EvPoint(trim.m_bRev3d ? -t : t, uv) && uv.IsValid() &&
+	    trim.SurfaceOf()->EvPoint(uv.x, uv.y, point) && point.IsValid();
+    }
+};
+
+using seam_row = std::vector<std::pair<int, double>>;
+
+/* With weights fixed, Euclidean CV displacements contribute linearly
+ * through the normalized rational basis. */
+static bool
+seam_basis(seam_side &side, const ON_3dPoint &uv, int &unknowns, seam_row &row)
+{
+    if (!side.surface)
+	return true;
+    const ON_NurbsSurface &ns = *side.surface;
+    int span[2];
+    std::vector<double> basis[2];
+    for (int d = 0; d < 2; ++d) {
+	const int order = ns.Order(d);
+	if (!ns.Domain(d).Includes(uv[d]))
+	    return false;
+	span[d] = ON_NurbsSpanIndex(order, ns.CVCount(d), ns.Knot(d), uv[d], 0, 0);
+	basis[d].resize(size_t(order) * order);
+	if (span[d] < 0 || !ON_EvaluateNurbsBasis(order, ns.Knot(d) + span[d], uv[d], basis[d].data()))
+	    return false;
+    }
+    double sum = 0.0;
+    for (int i = 0; i < ns.Order(0); ++i) {
+	for (int j = 0; j < ns.Order(1); ++j) {
+	    const int u = span[0] + i;
+	    const int v = span[1] + j;
+	    const double value = basis[0][i] * basis[1][j] * ns.Weight(u, v);
+	    if (ZERO(value))
+		continue;
+	    auto entry = side.controls.emplace(std::make_pair(u, v), unknowns);
+	    if (entry.second)
+		++unknowns;
+	    row.emplace_back(entry.first->second, value);
+	    sum += value;
+	}
+    }
+    if (!std::isfinite(sum) || ZERO(sum))
+	return false;
+    for (auto &term : row)
+	term.second /= sum;
+    return true;
+}
+
+struct seam_sample {
+    seam_row basis[2];
+    ON_3dPoint point[2];
+};
+
+static bool
+fit_seam(seam_side (&sides)[2], const ON_3dPoint (&vertices)[2])
+{
+    constexpr int min_intervals = 32;
+    constexpr int intervals_per_span = 8;
+    constexpr int max_intervals = 1024;
+    constexpr int max_controls = 256;
+    const int spans = std::max(sides[0].trace.SpanCount(), sides[1].trace.SpanCount());
+    if (spans > max_intervals / intervals_per_span)
+	return false;
+    const int intervals = std::max(min_intervals, intervals_per_span * spans);
+    std::vector<seam_sample> samples(intervals + 1);
+    int n = 0;
+    double max_gap = 0.0;
+    for (int k = 0; k <= intervals; ++k) {
+	for (int s = 0; s < 2; ++s) {
+	    ON_3dPoint uv;
+	    if (!sides[s].evaluate(double(k) / intervals, uv, samples[k].point[s]) ||
+		    !seam_basis(sides[s], uv, n, samples[k].basis[s]) || n > max_controls)
 		return false;
-	} else if (!ns.SetCV(i, j, pt)) {
+	}
+	max_gap = std::max(max_gap, samples[k].point[0].DistanceTo(samples[k].point[1]));
+    }
+    if (!n || max_gap <= BN_TOL_DIST)
+	return false;
+
+    /* One coupled solve minimizes separation. Penalize change in
+     * position, tangent and bending on each side independently,
+     * so a crease never acquires a cross-edge smoothness condition.
+     * Endpoint interpolation is an equality constraint. */
+    constexpr double displacement_weight = 1.0e-5;
+    constexpr double tangent_weight = 1.0e-3;
+    constexpr double bending_weight = 1.0e-2;
+    const int constraints = (sides[0].surface && sides[1].surface) ? 4 : 2;
+    Eigen::MatrixXd system = Eigen::MatrixXd::Zero(n + constraints, n + constraints);
+    Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(n + constraints, 3);
+    system.diagonal().head(n).setConstant(displacement_weight);
+    auto penalize = [&](const seam_row &row, double weight) {
+	for (const auto &a : row)
+	    for (const auto &b : row)
+		system(a.first, b.first) += weight * a.second * b.second;
+    };
+    auto append = [](seam_row &row, const seam_row &other, double factor) {
+	for (const auto &term : other)
+	    row.emplace_back(term.first, factor * term.second);
+    };
+    int constraint = n;
+    for (int k = 0; k <= intervals; ++k) {
+	const seam_sample &sample = samples[k];
+	seam_row gap = sample.basis[0];
+	append(gap, sample.basis[1], -1.0);
+	penalize(gap, 1.0);
+	for (const auto &term : gap)
+	    for (int d = 0; d < 3; ++d)
+		rhs(term.first, d) += term.second * (sample.point[1][d] - sample.point[0][d]);
+	for (int s = 0; s < 2; ++s) {
+	    if (!sides[s].surface)
+		continue;
+	    if (!k || k == intervals) {
+		for (const auto &term : sample.basis[s])
+		    system(term.first, constraint) = system(constraint, term.first) = term.second;
+		for (int d = 0; d < 3; ++d)
+		    rhs(constraint, d) = vertices[k ? 1 : 0][d] - sample.point[s][d];
+		++constraint;
+	    }
+	    if (k > 0) {
+		seam_row difference = sample.basis[s];
+		append(difference, samples[k-1].basis[s], -1.0);
+		penalize(difference, tangent_weight);
+		if (k > 1) {
+		    append(difference, samples[k-1].basis[s], -1.0);
+		    append(difference, samples[k-2].basis[s], 1.0);
+		    penalize(difference, bending_weight);
+		}
+	    }
+	}
+    }
+    Eigen::FullPivLU<Eigen::MatrixXd> lu(system);
+    if (!lu.isInvertible())
+	return false;
+    const Eigen::MatrixXd delta = lu.solve(rhs);
+    if (!delta.allFinite())
+	return false;
+    /* Positive rational basis functions form a partition of unity.
+     * Bound displacement everywhere by capping each Euclidean CV
+     * shift, including those with very little support on the seam. */
+    constexpr double max_gap_factor = 2.0;
+    for (seam_side &side : sides) {
+	for (const auto &control : side.controls) {
+	    if (delta.row(control.second).norm() > max_gap_factor * max_gap)
+		return false;
+	    const int u = control.first.first;
+	    const int v = control.first.second;
+	    ON_4dPoint cv;
+	    if (!side.surface->GetCV(u, v, cv))
+		return false;
+	    for (int d = 0; d < 3; ++d)
+		cv[d] += cv.w * delta(control.second, d);
+	    if (!side.surface->SetCV(u, v, cv))
+		return false;
+	}
+    }
+    return true;
+}
+
+static bool
+seam_neighbors_preserved(const seam_side &side)
+{
+    const ON_BrepFace &face = *side.trim.Face();
+    for (int i = 0; i < face.m_li.Count(); ++i) {
+	const ON_BrepLoop *loop = face.Loop(i);
+	if (!loop)
+	    return false;
+	for (int j = 0; j < loop->m_ti.Count(); ++j) {
+	    const ON_BrepTrim *trim = loop->Trim(j);
+	    if (!trim || !trim->ProxyCurve())
+		return false;
+	    if (trim == &side.trim)
+		continue;
+	    ON_NurbsCurve before, after;
+	    if (!trim_locus(before, *trim, *face.SurfaceOf()) ||
+		    !trim_locus(after, *trim, *side.surface))
+		return false;
+	    if (brep_curves_coincident(before, after, BN_TOL_DIST))
+		continue;
+	    const ON_BrepEdge *edge = trim->Edge();
+	    if (!edge || !edge->ProxyCurve())
+		return false;
+	    if (!brep_curves_coincident(after, *edge, repair_tolerance(edge->m_tolerance)))
+		return false;
+	}
+    }
+    return true;
+}
+
+static bool
+validate_seam_edit(ON_Brep &brep, bool require_solid, struct bu_vls *vls)
+{
+    ON_wString errors;
+    ON_TextLog log(errors);
+    if (!brep.IsValid(&log)) {
+	const ON_String message(errors);
+	bu_vls_printf(vls, "Invalid BRep. No changes written.\n%s", message.Array());
+	return false;
+    }
+    if (require_solid && !brep.IsSolid()) {
+	bu_vls_printf(vls, "Repair opened a solid. No changes written.\n");
+	return false;
+    }
+    return true;
+}
+
+static bool
+seam_trim_agrees(const ON_BrepTrim &trim)
+{
+    const ON_BrepEdge *edge = trim.Edge();
+    const ON_Surface *surface = trim.SurfaceOf();
+    ON_NurbsCurve trace;
+    if (!edge || !edge->ProxyCurve() || !surface || !trim.ProxyCurve() ||
+	    !trim_locus(trace, trim, *surface))
+	return false;
+    const double tol = repair_tolerance(edge->m_tolerance);
+    return trace.PointAtStart().DistanceTo(edge->PointAtStart()) <= tol &&
+	trace.PointAtEnd().DistanceTo(edge->PointAtEnd()) <= tol &&
+	brep_curves_coincident(trace, *edge, tol);
+}
+
+/* Only replace arcs at opposite profile extremes. A short arc can
+ * retrace an adjacent trim even when both lift onto their edges.
+ * Conservatively require the interior of each arc to be clear of
+ * other trim boxes at that level. */
+static bool
+arcs_bound_strip(const ON_Brep &brep, const ON_BrepLoop &loop,
+	const std::set<int> &crossings, int angular)
+{
+    const int profile = 1 - angular;
+    const ON_BoundingBox &box = loop.m_pbox;
+    if (box.m_max[profile] - box.m_min[profile] <= ON_ZERO_TOLERANCE)
+	return false;
+    bool lower = false, upper = false;
+    for (int ti : crossings) {
+	const ON_BrepTrim &arc = brep.m_T[ti];
+	const double level = arc.PointAtStart()[profile];
+	lower |= NEAR_EQUAL(level, box.m_min[profile], ON_ZERO_TOLERANCE);
+	upper |= NEAR_EQUAL(level, box.m_max[profile], ON_ZERO_TOLERANCE);
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const ON_BrepTrim &other = *loop.Trim(i);
+	    const ON_BoundingBox &bounds = other.m_pbox;
+	    if (other.m_trim_index == ti || bounds.m_min[profile] > level + ON_ZERO_TOLERANCE ||
+		    bounds.m_max[profile] < level - ON_ZERO_TOLERANCE)
+		continue;
+	    if (bounds.m_min[angular] < arc.m_pbox.m_max[angular] - ON_ZERO_TOLERANCE &&
+		    bounds.m_max[angular] > arc.m_pbox.m_min[angular] + ON_ZERO_TOLERANCE)
+		return false;
+	}
+    }
+    return lower && upper;
+}
+
+static bool
+shift_revolution(ON_Brep &brep, ON_BrepFace &face, const ON_RevSurface &rev, double shift)
+{
+    const double angle = rev.m_angle.Min() - ON_2PI * shift / rev.m_t.Length();
+    std::unique_ptr<ON_RevSurface> moved(ON_RevSurface::New(rev));
+    if (!moved || !moved->SetAngleRadians(angle, angle + ON_2PI) || !moved->IsValid())
+	return false;
+    const int si = brep.AddSurface(moved.get());
+    if (si < 0)
+	return false;
+    moved.release();
+    set_face_surface(brep, face, si);
+    face.DestroyMesh(ON::any_mesh);
+    face.ClearBoundingBox();
+    return true;
+}
+
+static bool
+install_pcurve(ON_Brep &brep, ON_BrepTrim &trim, std::unique_ptr<ON_Curve> curve)
+{
+    if (!curve->SetDomain(trim.Domain().Min(), trim.Domain().Max()) || !curve->IsValid())
+	return false;
+    const int ci = brep.AddTrimCurve(curve.get());
+    if (ci < 0)
+	return false;
+    curve.release();
+    return trim.ChangeTrimCurve(ci);
+}
+
+static bool
+set_linear_pcurve(ON_Brep &brep, ON_BrepTrim &trim, const ON_2dPoint &a, const ON_2dPoint &b)
+{
+    return install_pcurve(brep, trim, std::make_unique<ON_LineCurve>(a, b));
+}
+
+static bool
+translate_pcurve(ON_Brep &brep, ON_BrepTrim &trim, const ON_3dVector &shift)
+{
+    std::unique_ptr<ON_Curve> curve(trim.DuplicateCurve());
+    return curve && curve->Translate(shift) && install_pcurve(brep, trim, std::move(curve));
+}
+
+static const char *
+check_relocated_loop(const ON_BrepLoop &loop)
+{
+    const int count = loop.TrimCount();
+    /* Check naked edges too, which a shared-edge check would miss. */
+    for (int i = 0; i < count; ++i) {
+	const ON_BrepTrim &trim = *loop.Trim(i);
+	const ON_BrepTrim &next = *loop.Trim((i + 1) % count);
+	if (trim.PointAtEnd().DistanceTo(next.PointAtStart()) > ON_ZERO_TOLERANCE)
+	    return "relocated loop has an open join";
+	for (int end = 0; end < 2; ++end) {
+	    const ON_BrepVertex *vertex = trim.Vertex(end);
+	    ON_3dPoint point;
+	    if (!vertex || !lift_trim_point(trim, *trim.SurfaceOf(), trim.Domain()[end], point) ||
+		    point.DistanceTo(vertex->point) > repair_tolerance(vertex->m_tolerance))
+		return "relocated trim misses its endpoint vertex";
+	}
+	if (trim.m_type == ON_BrepTrim::singular)
+	    continue;
+	const ON_BrepEdge &edge = *trim.Edge();
+	for (int j = 0; j < edge.TrimCount(); ++j)
+	    if (!seam_trim_agrees(*edge.Trim(j)))
+		return "relocated boundary or its neighbor disagrees with the 3D edge";
+    }
+    return nullptr;
+}
+
+/* A pole on a sphere is a single 3D vertex with an entire interval
+ * of longitudes. Some imports close the loop with an extra trip along
+ * the cut to a private pole vertex and back. Keep the physical edges
+ * in loop order, starting with the edge leaving the shared pole. */
+struct pole_sector {
+    ON_BrepTrim *connector = nullptr;
+    std::vector<ON_BrepTrim *> boundary;
+    ON_Sphere sphere;
+    double latitude = 0.0;
+    int mate = -1;
+};
+
+static bool
+find_pole_sector(ON_BrepFace &face, pole_sector &sector)
+{
+    const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
+    ON_BrepLoop *loop = face.OuterLoop();
+    if (!rev || rev->m_bTransposed || face.ProxySurfaceIsTransposed() ||
+	    !loop || face.LoopCount() != 1 || !rev->IsClosed(0) || !rev->m_t.IsIncreasing() ||
+	    !NEAR_EQUAL(rev->m_angle.Length(), ON_2PI, ON_ZERO_TOLERANCE) ||
+	    !rev->IsSingular(0) || !rev->IsSingular(2))
+	return false;
+
+    int seams = 0;
+    const int count = loop->TrimCount();
+    for (int i = 0; i < count; ++i) {
+	ON_BrepTrim *trim = loop->Trim(i);
+	if (!trim->ProxyCurve())
+	    return false;
+	if (trim->m_type == ON_BrepTrim::mated) {
+	    if (!trim->Edge() || trim->Edge()->TrimCount() != 2)
+		return false;
+	    sector.boundary.push_back(trim);
+	} else if (trim->m_type == ON_BrepTrim::seam) {
+	    ++seams;
+	} else if (trim->m_type == ON_BrepTrim::singular && !sector.connector) {
+	    ON_BrepTrim *prev = loop->Trim((i + count - 1) % count);
+	    ON_BrepTrim *next = loop->Trim((i + 1) % count);
+	    /* Only a private out-and-back edge may be removed. */
+	    if (prev->m_type != ON_BrepTrim::seam || next->m_type != ON_BrepTrim::seam ||
+		    prev->m_ei != next->m_ei || !prev->Edge() || prev->Edge()->TrimCount() != 2 ||
+		    prev->m_bRev3d == next->m_bRev3d || prev->m_vi[0] != next->m_vi[1] ||
+		    !trim->Vertex(0) || trim->Vertex(0)->m_ei.Count() != 1)
+		return false;
+	    sector.connector = trim;
+	} else {
 	    return false;
 	}
     }
-    return ns.IsValid();
+    auto &path = sector.boundary;
+    if (!sector.connector || seams != 2 || path.size() < 3 || !rev->IsSphere(&sector.sphere))
+	return false;
+
+    /* Locate the true pole by geometry and connectivity, independently
+     * of which pole the artificial connector used. */
+    auto start = path.end();
+    for (auto it = path.begin(); it != path.end(); ++it) {
+	const ON_BrepVertex *v = (*it)->Vertex(0);
+	if (!v || v->m_ei.Count() != 2)
+	    continue;
+	for (int end = 0; end < 2; ++end) {
+	    const double level = rev->Domain(1)[end];
+	    if (rev->PointAt(rev->Domain(0).Mid(), level).DistanceTo(v->point) >
+		    repair_tolerance(v->m_tolerance))
+		continue;
+	    if (start != path.end())
+		return false;
+	    start = it;
+	    sector.latitude = level;
+	}
+    }
+    if (start == path.end())
+	return false;
+    std::rotate(path.begin(), start, path.end());
+    for (const auto *trim : {path.front(), path.back()}) {
+	const ON_BrepEdge &edge = *trim->Edge();
+	const ON_BrepTrim *other = edge.Trim(edge.Trim(0) == trim ? 1 : 0);
+	if (other->FaceIndexOf() == face.m_face_index ||
+		(sector.mate >= 0 && sector.mate != other->FaceIndexOf()))
+	    return false;
+	sector.mate = other->FaceIndexOf();
+    }
+    return !seam_trim_agrees(*path.front()) || !seam_trim_agrees(*path.back());
+}
+
+static const char *
+rebuild_pole_sector(ON_Brep &brep, pole_sector &sector)
+{
+    ON_BrepTrim &connector = *sector.connector;
+    ON_BrepLoop &loop = *connector.Loop();
+    ON_BrepFace &face = *loop.Face();
+    const auto &path = sector.boundary;
+    const auto &rev = *ON_RevSurface::Cast(face.SurfaceOf());
+    const ON_Interval domain = rev.Domain(0);
+    /* The intact chain between meridians determines which angular
+     * interval to keep. Longitude at the pole itself is arbitrary. */
+    ON_2dPoint a(path[1]->PointAtStart()), b(path[path.size()-2]->PointAtEnd());
+    const double shift = domain.Mid() - (a.x + b.x) / 2;
+    a.x += shift;
+    b.x += shift;
+    if (!a.IsValid() || !b.IsValid() || !domain.Includes(a.x, true) ||
+	    !domain.Includes(b.x, true) || NEAR_EQUAL(a.x, b.x, ON_ZERO_TOLERANCE))
+	return "ambiguous longitude interval at pole";
+    if (!shift_revolution(brep, face, rev, shift))
+	return "could not move the cut clear of the pole sector";
+    for (size_t i = 1; i + 1 < path.size(); ++i) {
+	ON_BrepTrim &trim = *path[i];
+	if (!translate_pcurve(brep, trim, ON_3dVector(shift, 0, 0)))
+	    return "could not translate pole sector boundary";
+	const ON_BoundingBox &box = trim.m_pbox;
+	if (!box.IsValid() || box.m_min.x < std::min(a.x, b.x) - ON_ZERO_TOLERANCE ||
+		box.m_max.x > std::max(a.x, b.x) + ON_ZERO_TOLERANCE ||
+		!rev.Domain(1).Includes(box.m_min.y, true) || !rev.Domain(1).Includes(box.m_max.y, true))
+	    return "boundary crosses a pole or leaves the meridians";
+    }
+
+    const ON_2dPoint p(a.x, sector.latitude), q(b.x, sector.latitude);
+    if (!set_linear_pcurve(brep, *path.front(), p, a) ||
+	    !set_linear_pcurve(brep, *path.back(), b, q) ||
+	    !set_linear_pcurve(brep, connector, q, p))
+	return "could not rebuild meridians and pole connector";
+
+    const int before = brep.PrevTrim(connector.m_trim_index);
+    const int after = brep.NextTrim(connector.m_trim_index);
+    if (before < 0 || after < 0)
+	return "missing seam trim at pole";
+    connector.m_vi[0] = connector.m_vi[1] = path.front()->m_vi[0];
+    brep.DeleteTrim(brep.m_T[before], true);
+    brep.DeleteTrim(brep.m_T[after], true);
+    loop.m_ti.Empty();
+    for (const auto *trim : path)
+	loop.m_ti.Append(trim->m_trim_index);
+    loop.m_ti.Append(connector.m_trim_index);
+    /* Reestablish outer winding without changing the sphere normal. */
+    if (brep.LoopDirection(loop) < 0)
+	brep.FlipLoop(loop);
+    if (brep.LoopDirection(loop) != 1 || !brep.SetTrimBoundingBoxes(face, false) ||
+	    !brep.SetTrimIsoFlags(face))
+	return "invalid pole loop orientation or bounds";
+    return nullptr;
+}
+
+static const char *
+repair_pole_pair(ON_Brep &brep, ON_BrepFace &face, const std::set<int> &faces, int &repaired)
+{
+    pole_sector first, second;
+    if (!find_pole_sector(face, first))
+	return nullptr;
+    if (!faces.count(first.mate))
+	return "select both faces meeting at the pole";
+    if (!find_pole_sector(brep.m_F[first.mate], second) || second.mate != face.m_face_index ||
+	    first.boundary.front()->m_ei != second.boundary.back()->m_ei ||
+	    first.boundary.back()->m_ei != second.boundary.front()->m_ei ||
+	    first.boundary.front()->m_vi[0] != second.boundary.front()->m_vi[0] ||
+	    first.sphere.Center().DistanceTo(second.sphere.Center()) > ON_ZERO_TOLERANCE ||
+	    !NEAR_EQUAL(first.sphere.Radius(), second.sphere.Radius(), ON_ZERO_TOLERANCE))
+	return "could not confirm paired spherical sectors";
+    for (pole_sector *sector : {&first, &second})
+	if (const char *error = rebuild_pole_sector(brep, *sector))
+	    return error;
+
+    /* The two sectors must cover opposite sides of the meridians.
+     * Checking only the lifted edges would also accept overlapping
+     * sectors occupying the same side. */
+    const ON_Surface &a = *face.SurfaceOf();
+    const ON_Surface &b = *brep.m_F[first.mate].SurfaceOf();
+    const ON_3dPoint mid_a = a.PointAt(a.Domain(0).Mid(), a.Domain(1).Mid());
+    const ON_3dPoint mid_b = b.PointAt(b.Domain(0).Mid(), b.Domain(1).Mid());
+    const ON_3dPoint center = first.sphere.Center();
+    if (!mid_a.IsValid() || !mid_b.IsValid() || (mid_a - center) * (mid_b - center) >= 0.0)
+	return "pole sectors occupy the same side";
+    /* Near a pole even widely separated longitudes can lift to
+     * almost the same point. Compare each meridian at the equator
+     * as well, where angular disagreement is most visible. */
+    for (const auto *trim : {first.boundary.front(), first.boundary.back()}) {
+	const ON_BrepEdge &edge = *trim->Edge();
+	const ON_BrepTrim &mate = *edge.Trim(edge.Trim(0) == trim ? 1 : 0);
+	const ON_3dPoint pa = a.PointAt(trim->PointAtStart().x, a.Domain(1).Mid());
+	const ON_3dPoint pb = b.PointAt(mate.PointAtStart().x, b.Domain(1).Mid());
+	if (!pa.IsValid() || !pb.IsValid() || pa.DistanceTo(pb) > repair_tolerance(edge.m_tolerance) ||
+		(trim->m_bRev3d != face.m_bRev) == (mate.m_bRev3d != mate.Face()->m_bRev))
+	    return "pole meridians disagree in longitude or edge orientation";
+    }
+    for (const pole_sector *sector : {&first, &second})
+	if (const char *error = check_relocated_loop(*sector->connector->Loop()))
+	    return error;
+    repaired += 2;
+    return nullptr;
+}
+
+/* A full surface of revolution has two copies of its angular cut.
+ * A compact patch straddling the cut can acquire long, sometimes
+ * oscillating, pcurves between endpoints on opposite copies. Move
+ * the cut half a turn away. The angular parameter need not be radians. */
+static const char *
+repair_revolution_seam(ON_Brep &brep, ON_BrepFace &face, int &repaired)
+{
+    const ON_RevSurface *rev = ON_RevSurface::Cast(face.SurfaceOf());
+    if (!rev || face.ProxySurfaceIsTransposed() || face.LoopCount() != 1 ||
+	    !NEAR_EQUAL(rev->m_angle.Length(), ON_2PI, ON_ZERO_TOLERANCE))
+	return nullptr;
+    const int angular = rev->m_bTransposed ? 1 : 0;
+    const int profile = 1 - angular;
+    const ON_Interval domain = rev->Domain(angular);
+    ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop || !rev->IsClosed(angular) || !domain.IsIncreasing())
+	return nullptr;
+
+    const double half = domain.Length() / 2;
+    std::set<int> crossings;
+    const int count = loop->TrimCount();
+    for (int i = 0; i < count; ++i) {
+	const ON_BrepTrim &trim = *loop->Trim(i);
+	/* Explicit seam pairs and pole connectors need a topology edit. */
+	if (trim.m_type != ON_BrepTrim::boundary && trim.m_type != ON_BrepTrim::mated)
+	    return nullptr;
+	if (!trim.ProxyCurve() || !trim.Edge())
+	    return "missing pcurve or edge";
+	const ON_3dPoint a = trim.PointAtStart(), b = trim.PointAtEnd();
+	if (std::abs(a[angular] - b[angular]) > half &&
+		NEAR_EQUAL(a[profile], b[profile], ON_ZERO_TOLERANCE) &&
+		!seam_trim_agrees(trim))
+	    crossings.insert(trim.m_trim_index);
+    }
+    if (crossings.empty())
+	return nullptr;
+    if (crossings.size() != 2)
+	return "expected two mismatched circular boundaries across the cut";
+
+    if (!shift_revolution(brep, face, *rev, -half))
+	return "could not relocate the angular cut";
+    auto offset = [half, &domain](double angle) { return angle < domain.Mid() ? half : -half; };
+    for (int i = 0; i < count; ++i) {
+	ON_BrepTrim &trim = *loop->Trim(i);
+	ON_3dPoint a = trim.PointAtStart(), b = trim.PointAtEnd();
+	if (crossings.count(trim.m_trim_index)) {
+	    /* The short arc is an exact isocurve. Unwrapping individual
+	     * control points would retain overshoot in the old pcurve. */
+	    a[angular] += offset(a[angular]);
+	    b[angular] += offset(b[angular]);
+	    if (!set_linear_pcurve(brep, trim, ON_2dPoint(a), ON_2dPoint(b)))
+		return "could not install relocated pcurve";
+	} else {
+	    ON_3dVector shift(0, 0, 0);
+	    shift[angular] = offset(a[angular]);
+	    if (!translate_pcurve(brep, trim, shift))
+		return "could not translate a boundary";
+	}
+    }
+
+    /* Choosing the short arcs may reverse the outer loop. Reverse
+     * the face as well to preserve each oriented use of an edge. */
+    if (brep.LoopDirection(*loop) < 0) {
+	brep.FlipLoop(*loop);
+	face.m_bRev = !face.m_bRev;
+    }
+    if (brep.LoopDirection(*loop) != 1 || !brep.SetTrimBoundingBoxes(face, false) ||
+	    !brep.SetTrimIsoFlags(face))
+	return "could not establish outer loop orientation and bounds";
+    const ON_BoundingBox &box = loop->m_pbox;
+    const ON_Interval height = rev->Domain(profile);
+    if (!box.IsValid() || !height.Includes(box.m_min[profile]) || !height.Includes(box.m_max[profile]) ||
+	    !domain.Includes(box.m_min[angular], true) ||
+	    !domain.Includes(box.m_max[angular], true) ||
+	    box.m_max[angular] - box.m_min[angular] >= half)
+	return "relocated loop does not occupy a compact angular interval";
+
+    if (const char *error = check_relocated_loop(*loop))
+	return error;
+    if (!arcs_bound_strip(brep, *loop, crossings, angular))
+	return "short arcs do not bound opposite ends of the patch or overlap another trim";
+    ++repaired;
+    return nullptr;
+}
+
+static bool
+install_seam_curve(ON_Brep &brep, ON_BrepEdge &edge, const ON_NurbsCurve &trace)
+{
+    const ON_Interval domain = edge.Domain();
+    std::unique_ptr<ON_NurbsCurve> curve(new ON_NurbsCurve(trace));
+    if (domain.IsIncreasing() && !curve->SetDomain(domain.Min(), domain.Max()))
+	return false;
+    const int ci = brep.AddEdgeCurve(curve.get());
+    if (ci < 0)
+	return false;
+    curve.release();
+    return edge.ChangeEdgeCurve(ci);
+}
+
+/* A uniformly displaced face cannot be recovered by moving a
+ * single boundary row. Prefer a rigid correction only when every
+ * other affected trim also returns to its own edge. */
+static bool
+restore_displaced_face(seam_side &side, const ON_BrepEdge &edge)
+{
+    const ON_3dVector offset = edge.PointAtStart() - side.trace.PointAtStart();
+    const double tol = repair_tolerance(edge.m_tolerance);
+    if (offset.Length() <= tol ||
+	    (side.trace.PointAtEnd() + offset).DistanceTo(edge.PointAtEnd()) > tol)
+	return false;
+    side.surface.reset(new ON_NurbsSurface);
+    ON_NurbsCurve shifted;
+    return side.trim.SurfaceOf()->GetNurbForm(*side.surface) == 1 &&
+	side.surface->Translate(offset) &&
+	trim_locus(shifted, side.trim, *side.surface) &&
+	brep_curves_coincident(shifted, edge, tol) &&
+	seam_neighbors_preserved(side);
 }
 
 static const char *
 repair_edge_snap(ON_Brep &brep, int edge_index, int &repaired)
 {
-    if (edge_index < 0 || edge_index >= brep.m_E.Count())
-	return "invalid edge index";
     ON_BrepEdge &edge = brep.m_E[edge_index];
-    if (edge.m_edge_index == -1 || edge.m_ti.Count() != 2)
+    if (edge.m_ti.Count() != 2)
 	return nullptr;
-
-    ON_BrepTrim &t0 = brep.m_T[edge.m_ti[0]];
-    ON_BrepTrim &t1 = brep.m_T[edge.m_ti[1]];
-    const int fi0 = t0.FaceIndexOf();
-    const int fi1 = t1.FaceIndexOf();
-    if (fi0 < 0 || fi1 < 0 || fi0 == fi1)
+    if (!brep.Trim(edge.m_ti[0]) || !brep.Trim(edge.m_ti[1]) ||
+	    !brep.Vertex(edge.m_vi[0]) || !brep.Vertex(edge.m_vi[1]))
+	return "missing trim or endpoint vertex";
+    seam_side sides[] = {seam_side(brep.m_T[edge.m_ti[0]]), seam_side(brep.m_T[edge.m_ti[1]])};
+    if (!sides[0].trim.Face() || !sides[1].trim.Face())
+	return "missing adjacent face";
+    if (sides[0].trim.FaceIndexOf() == sides[1].trim.FaceIndexOf())
 	return nullptr;
-
-    ON_BrepFace &f0 = brep.m_F[fi0];
-    ON_BrepFace &f1 = brep.m_F[fi1];
-    const ON_Surface *s0 = f0.SurfaceOf();
-    const ON_Surface *s1 = f1.SurfaceOf();
-    if (!s0 || !s1 || !s0->IsValid() || !s1->IsValid() ||
-	    !t0.ProxyCurve() || !t1.ProxyCurve())
-	return "adjacent trim or surface is invalid";
-
-    constexpr int M = 25;
-    std::vector<ON_2dPoint> uv0(M), uv1(M);
-    std::vector<ON_3dPoint> mids(M);
-    const ON_Interval d0 = t0.Domain();
-    const ON_Interval d1 = t1.Domain();
-    double max_gap = 0.0;
-    for (int k = 0; k < M; ++k) {
-	const double frac = static_cast<double>(k) / (M - 1);
-	const double p0 = d0.ParameterAt(t0.m_bRev3d ? (1.0 - frac) : frac);
-	const double p1 = d1.ParameterAt(t1.m_bRev3d ? (1.0 - frac) : frac);
-	ON_3dPoint q0, q1, r0, r1;
-	if (!t0.EvPoint(p0, q0) || !t1.EvPoint(p1, q1) ||
-		!s0->EvPoint(q0.x, q0.y, r0) || !s1->EvPoint(q1.x, q1.y, r1))
-	    return "could not sample trim curves on adjacent surfaces";
-	uv0[static_cast<size_t>(k)] = ON_2dPoint(q0.x, q0.y);
-	uv1[static_cast<size_t>(k)] = ON_2dPoint(q1.x, q1.y);
-	mids[static_cast<size_t>(k)] = 0.5 * (r0 + r1);
-	max_gap = std::max(max_gap, r0.DistanceTo(r1));
-    }
 
     const double tol = repair_tolerance(edge.m_tolerance);
-    if (max_gap <= tol)
+    for (seam_side &side : sides) {
+	const ON_Surface *surface = side.trim.SurfaceOf();
+	if (!surface || !surface->IsValid() || !side.trim.ProxyCurve() ||
+		!trim_locus(side.trace, side.trim, *surface))
+	    return "could not trace the boundary on its surface";
+    }
+    if (brep_curves_coincident(sides[0].trace, sides[1].trace, tol))
 	return nullptr;
+    const ON_3dPoint vertices[] = {brep.m_V[edge.m_vi[0]].point, brep.m_V[edge.m_vi[1]].point};
+    const bool usable_edge = edge.ProxyCurve() && edge.IsValid() &&
+	edge.PointAtStart().DistanceTo(vertices[0]) <= tol && edge.PointAtEnd().DistanceTo(vertices[1]) <= tol;
+    const bool fixed0 = usable_edge && brep_curves_coincident(sides[0].trace, edge, tol);
+    const bool fixed1 = usable_edge && brep_curves_coincident(sides[1].trace, edge, tol);
+    if (fixed0 && fixed1)
+	return nullptr;
+    const bool translated = (fixed0 || fixed1) &&
+	restore_displaced_face(sides[fixed0 ? 1 : 0], edge);
+    if (!translated) {
+	if (const char *error = sides[0].prepare(fixed0))
+	    return error;
+	if (const char *error = sides[1].prepare(fixed1))
+	    return error;
+	if (!fit_seam(sides, vertices))
+	    return "could not fit a bounded seam with fixed endpoints";
+    }
 
-    std::unique_ptr<ON_NurbsSurface> ns0(new ON_NurbsSurface);
-    std::unique_ptr<ON_NurbsSurface> ns1(new ON_NurbsSurface);
-    if (!s0->GetNurbForm(*ns0) || !s1->GetNurbForm(*ns1))
-	return "could not convert adjacent surfaces to NURBS form";
+    for (seam_side &side : sides) {
+	if (!side.surface)
+	    continue;
+	if (!side.surface->IsValid() || !trim_locus(side.trace, side.trim, *side.surface) ||
+		side.trace.PointAtStart().DistanceTo(vertices[0]) > tol ||
+		side.trace.PointAtEnd().DistanceTo(vertices[1]) > tol)
+	    return "adjusted boundary does not meet its vertices";
+	if (!translated && !seam_neighbors_preserved(side))
+	    return "adjustment would disturb another boundary";
+    }
+    if (!brep_curves_coincident(sides[0].trace, sides[1].trace, tol))
+	return "adjusted boundaries still disagree in 3D";
 
-    if (!fit_nurbs_surface_boundary_cvs(*ns0, uv0, mids) ||
-	    !fit_nurbs_surface_boundary_cvs(*ns1, uv1, mids))
-	return "regularized CV boundary fit failed";
-
-    const int si0 = brep.AddSurface(ns0.get());
-    const int si1 = brep.AddSurface(ns1.get());
-    if (si0 < 0 || si1 < 0)
-	return "could not add adjusted NURBS surfaces";
-    ns0.release();
-    ns1.release();
-    set_face_surface(brep, f0, si0);
-    set_face_surface(brep, f1, si1);
-
-    /* Rebuild the 3D edge curve from the snapped surface trim. */
-    std::unique_ptr<ON_NurbsCurve> lifted(new ON_NurbsCurve);
-    if (loft_trim(*lifted, t0, *f0.SurfaceOf())) {
-	const ON_Interval edom = edge.Domain();
-	if (edom.IsIncreasing())
-	    lifted->SetDomain(edom.Min(), edom.Max());
-	const int c3i = brep.AddEdgeCurve(lifted.get());
-	if (c3i >= 0) {
-	    lifted.release();
-	    edge.ChangeEdgeCurve(c3i);
-	}
+    if (!usable_edge || !brep_curves_coincident(sides[0].trace, edge, tol) ||
+	    !brep_curves_coincident(sides[1].trace, edge, tol)) {
+	if (!install_seam_curve(brep, edge, sides[0].trace))
+	    return "could not install the fitted edge";
+    }
+    for (seam_side &side : sides) {
+	if (!side.surface)
+	    continue;
+	const int si = brep.AddSurface(side.surface.get());
+	if (si < 0)
+	    return "could not add adjusted NURBS surface";
+	side.surface.release();
+	set_face_surface(brep, brep.m_F[side.trim.FaceIndexOf()], si);
     }
     ++repaired;
     return nullptr;
 }
+
+
+/* The ruled face supplies common knots, edge orientation and topology.
+ * Keep its boundary rows, replacing only the two interior rows of a
+ * cubic cross-section. The projected chord gives endpoint tangents
+ * without imposing a direction along the neighboring surface. */
+static bool
+smooth_fill(ON_Brep &brep, int first, int second)
+{
+    constexpr int degree = 3;
+    constexpr int checks_per_span = 8;
+    constexpr double min_normal_dot = 0.999; /* about 2.6 degrees */
+    constexpr double min_projection = 0.1;
+    const int indices[] = {first, second};
+    bool oriented = false;
+    if (!brep.IsManifold(&oriented) || !oriented)
+	return false;
+    ON_BrepFace &face = brep.m_F[brep.m_F.Count() - 1];
+    ON_NurbsSurface *strip = ON_NurbsSurface::Cast(brep.m_S[face.m_si]);
+    if (!strip || !strip->IncreaseDegree(1, degree) || strip->CVCount(1) != degree + 1)
+	return false;
+
+    ON_NurbsCurve traces[2];
+    for (int s = 0; s < 2; ++s) {
+	const ON_BrepEdge &edge = brep.m_E[indices[s]];
+	if (edge.m_ti.Count() != 2)
+	    return false;
+	const ON_BrepTrim &trim = brep.m_T[edge.m_ti[0]];
+	if (!trim.Face() || !trim.SurfaceOf() || !loft_trim(traces[s], trim, *trim.SurfaceOf()) ||
+		!brep_curves_coincident(traces[s], edge, repair_tolerance(edge.m_tolerance)))
+	    return false;
+    }
+    auto adjacent_normal = [&](int s, const ON_3dPoint &point, ON_3dVector &normal) {
+	const ON_BrepEdge &edge = brep.m_E[indices[s]];
+	const ON_BrepTrim &trim = brep.m_T[edge.m_ti[0]];
+	double t;
+	if (!ON_NurbsCurve_GetClosestPoint(&t, &traces[s], point, repair_tolerance(edge.m_tolerance)))
+	    return false;
+	ON_3dPoint uv;
+	if (!trim.EvPoint(trim.m_bRev3d ? -t : t, uv) ||
+		!trim.SurfaceOf()->EvNormal(uv.x, uv.y, normal))
+	    return false;
+	if (trim.Face()->m_bRev != face.m_bRev)
+	    normal = -normal;
+	return true;
+    };
+
+    const ON_Interval v = strip->Domain(1);
+    for (int i = 0; i < strip->CVCount(0); ++i) {
+	const double u = strip->GrevilleAbcissa(0, i);
+	const ON_3dPoint ends[] = {strip->PointAt(u, v.Min()), strip->PointAt(u, v.Max())};
+	for (int s = 0; s < 2; ++s) {
+	    ON_3dVector normal;
+	    if (!adjacent_normal(s, ends[s], normal))
+		return false;
+	    const ON_3dVector chord = ends[1-s] - ends[s];
+	    const ON_3dVector tangent = chord - (chord * normal) * normal;
+	    if (chord.Length() <= BN_TOL_DIST || tangent.Length() < min_projection * chord.Length())
+		return false;
+	    ON_4dPoint cv;
+	    if (!strip->GetCV(i, s * degree, cv))
+		return false;
+	    for (int d = 0; d < 3; ++d)
+		cv[d] += cv.w * tangent[d] / degree;
+	    if (!strip->SetCV(i, s ? degree - 1 : 1, cv))
+		return false;
+	}
+    }
+    if (!strip->IsValid())
+	return false;
+
+    /* Greville interpolation is approximate on curved rails. Reject
+     * poor tangency, reversals and degenerate cross sections. */
+    const int count = strip->SpanCount(0);
+    if (count < 1)
+	return false;
+    std::vector<double> spans(count + 1);
+    if (!strip->GetSpanVector(0, spans.data()))
+	return false;
+    for (int i = 0; i < count; ++i) {
+	const ON_Interval span(spans[i], spans[i+1]);
+	for (int k = 0; k <= checks_per_span; ++k) {
+	    const double u = span.ParameterAt(double(k) / checks_per_span);
+	    const ON_3dVector chord = strip->PointAt(u, v.Max()) - strip->PointAt(u, v.Min());
+	    for (int j = 0; j <= checks_per_span; ++j) {
+		ON_3dPoint p;
+		ON_3dVector du, dv, normal;
+		if (!strip->Ev1Der(u, v.ParameterAt(double(j) / checks_per_span), p, du, dv) ||
+			dv * chord <= 0.0)
+		    return false;
+		normal = ON_CrossProduct(du, dv);
+		if (!normal.Unitize())
+		    return false;
+		if (!j || j == checks_per_span) {
+		    ON_3dVector adjacent;
+		    if (!adjacent_normal(j ? 1 : 0, p, adjacent) || normal * adjacent < min_normal_dot)
+			return false;
+		}
+	    }
+	}
+    }
+
+    /* Curved end sections may replace only the strip's own new edges.
+     * An existing connector is a hard boundary of another face. */
+    const ON_BrepLoop &loop = brep.m_L[face.m_li[0]];
+    for (int i = 0; i < loop.m_ti.Count(); ++i) {
+	ON_BrepTrim &trim = brep.m_T[loop.m_ti[i]];
+	ON_BrepEdge *edge = trim.Edge();
+	ON_NurbsCurve trace;
+	if (!edge || !trim_locus(trace, trim, *strip))
+	    return false;
+	if (edge->m_ti.Count() == 1) {
+	    if (!install_seam_curve(brep, *edge, trace))
+		return false;
+	} else if (edge->m_ti.Count() != 2 ||
+		!brep_curves_coincident(trace, *edge, repair_tolerance(edge->m_tolerance))) {
+	    return false;
+	}
+    }
+    return true;
+}
+
+/* A vertex is constrained by both ends of every incident edge and
+ * by the lifts of all incident trim ends, including singular trims.
+ * Gather by endpoint index so closed edges contribute both ends. */
+struct vertex_constraints {
+    std::vector<ON_3dPoint> points;
+    size_t edge_ends = 0;  // Prefix of points before adding the lifted trims.
+    std::set<int> faces;
+};
+
+static bool
+gather_vertex_constraints(const ON_Brep &brep, std::map<int, vertex_constraints> &constraints,
+	struct bu_vls *vls)
+{
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[i];
+	if (edge.m_edge_index < 0)
+	    continue;
+	for (int end = 0; end < 2; ++end) {
+	    auto it = constraints.find(edge.m_vi[end]);
+	    if (it == constraints.end())
+		continue;
+	    ON_3dPoint p;
+	    if (!edge.ProxyCurve() || !edge.EvPoint(edge.Domain()[end], p) || !p.IsValid()) {
+		bu_vls_printf(vls, "Cannot evaluate edge %d at vertex %d.\n", i, it->first);
+		return false;
+	    }
+	    it->second.points.push_back(p);
+	    ++it->second.edge_ends;
+	}
+    }
+    for (int i = 0; i < brep.m_T.Count(); ++i) {
+	const ON_BrepTrim &trim = brep.m_T[i];
+	if (trim.m_trim_index < 0)
+	    continue;
+	for (int end = 0; end < 2; ++end) {
+	    auto it = constraints.find(trim.m_vi[end]);
+	    if (it == constraints.end())
+		continue;
+	    const ON_Surface *s = trim.SurfaceOf();
+	    ON_3dPoint p;
+	    if (!s || !trim.ProxyCurve() || !lift_trim_point(trim, *s, trim.Domain()[end], p)) {
+		bu_vls_printf(vls, "Cannot lift trim %d at vertex %d.\n", i, it->first);
+		return false;
+	    }
+	    it->second.points.push_back(p);
+	    it->second.faces.insert(trim.FaceIndexOf());
+	}
+    }
+    return true;
+}
+
+/* A positive-weight profile lies in its control hull. Projection on
+ * one radial direction bounds its minimum radius from below. Every
+ * point swept about a second axis is at most its own radius plus its
+ * axis offset from the first axis. Both upper bounds are convex in
+ * the profile point, so checking control points suffices. This test
+ * can prove a gap even if the pcurves and 3D edges were free to move. */
+static double
+revolution_gap(const ON_RevSurface &outer, const ON_RevSurface &inner)
+{
+    ON_NurbsCurve a, b;
+    if (!outer.m_curve || !inner.m_curve || !outer.m_axis.IsValid() || !inner.m_axis.IsValid() ||
+	    !outer.m_curve->GetNurbForm(a) || !inner.m_curve->GetNurbForm(b) ||
+	    !a.IsValid() || !b.IsValid())
+	return 0.0;
+    const ON_3dPoint mid = a.PointAt(a.Domain().Mid());
+    ON_3dVector radial = mid - outer.m_axis.ClosestPointTo(mid);
+    if (!radial.Unitize())
+	return 0.0;
+    double lo = std::numeric_limits<double>::max(), hi = 0.0;
+    for (int i = 0; i < a.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(a.Weight(i) > 0.0) || !a.GetCV(i, p) || !p.IsValid())
+	    return 0.0;
+	lo = std::min(lo, (p - outer.m_axis.ClosestPointTo(p)) * radial);
+    }
+    for (int i = 0; i < b.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(b.Weight(i) > 0.0) || !b.GetCV(i, p) || !p.IsValid())
+	    return 0.0;
+	const ON_3dPoint axis = inner.m_axis.ClosestPointTo(p);
+	hi = std::max(hi, p.DistanceTo(axis) + outer.m_axis.DistanceTo(axis));
+    }
+    return lo - hi;
+}
+
+static bool
+report_support_gap(const ON_Brep &brep, const std::set<int> &faces, double tol, struct bu_vls *vls)
+{
+    double largest = 2 * tol + ON_ZERO_TOLERANCE;
+    int first = -1, second = -1;
+    for (int fi : faces) {
+	const auto *a = ON_RevSurface::Cast(brep.m_F[fi].SurfaceOf());
+	if (!a)
+	    continue;
+	for (int fj : faces) {
+	    const auto *b = ON_RevSurface::Cast(brep.m_F[fj].SurfaceOf());
+	    if (!b || a == b)
+		continue;
+	    const double gap = revolution_gap(*a, *b);
+	    if (gap > largest) {
+		largest = gap;
+		first = fi;
+		second = fj;
+	    }
+	}
+    }
+    if (first >= 0 && vls)
+	bu_vls_printf(vls, "  Faces %d and %d have a support gap of at least %.9g mm "
+		"(twice vertex tolerance %.9g mm).\n", first, second, largest, 2 * tol);
+    return first >= 0;
+}
+
+enum class vertex_fit { within, conflict, unresolved };
+
+/* A center enclosing all endpoints proves feasibility. Conversely,
+ * any convex combination of endpoints gives a lower bound on the
+ * squared enclosing radius via its weighted variance. Add weight to
+ * the farthest point to maximize that bound along each step. Work in
+ * local coordinates to keep the variance independent of model origin. */
+static vertex_fit
+fit_vertex(const ON_3dPoint *points, size_t count, double tol, ON_3dPoint &center, double &lower)
+{
+    constexpr int max_iterations = 512;
+    const ON_3dPoint &origin = points[0];
+    ON_3dVector offset(0, 0, 0);
+    double variance = 0.0;
+    for (int i = 0; i < max_iterations; ++i) {
+	ON_3dVector farthest(0, 0, 0);
+	double radius_sq = 0.0;
+	for (size_t j = 0; j < count; ++j) {
+	    const ON_3dVector diff = (points[j] - origin) - offset;
+	    const double d = diff.LengthSquared();
+	    if (!std::isfinite(d))
+		return vertex_fit::unresolved;
+	    if (d > radius_sq) {
+		radius_sq = d;
+		farthest = diff;
+	    }
+	}
+	if (radius_sq <= tol * tol) {
+	    center = origin + offset;
+	    if (center.IsValid() && std::all_of(points, points + count,
+		    [&](const ON_3dPoint &p) { return p.DistanceTo(center) <= tol; }))
+		return vertex_fit::within;
+	    return vertex_fit::unresolved;
+	}
+	if (radius_sq <= variance)
+	    break;
+	const double weight = (radius_sq - variance) / (2 * radius_sq);
+	offset += weight * farthest;
+	variance = (1 - weight) * (variance + weight * radius_sq);
+	lower = std::sqrt(variance);
+	if (lower > tol + ON_ZERO_TOLERANCE)
+	    return vertex_fit::conflict;
+    }
+    return vertex_fit::unresolved;
+}
+
+static bool
+independent_conflict(const ON_Brep &brep, const vertex_constraints &c, double tol, struct bu_vls *vls)
+{
+    ON_3dPoint candidate;
+    double lower = 0.0;
+    const bool edge_conflict = c.edge_ends > 1 &&
+	fit_vertex(c.points.data(), c.edge_ends, tol, candidate, lower) == vertex_fit::conflict;
+    if (edge_conflict && vls)
+	bu_vls_printf(vls, "  Edge ends alone require at least %.9g mm.\n", lower);
+    return report_support_gap(brep, c.faces, tol, vls) || edge_conflict;
+}
+
+static double
+endpoint_error(const ON_BrepVertex &vertex, const vertex_constraints &constraints)
+{
+    double error = 0.0;
+    for (const auto &p : constraints.points)
+	error = std::max(error, p.DistanceTo(vertex.point));
+    return error;
+}
+
+static int
+repair_vertices(ON_Brep &brep, const std::set<int> &selection, bool preview,
+	struct bu_vls *vls, int &repaired)
+{
+    if (!brep.IsValidTopology()) {
+	bu_vls_printf(vls, "VERTEX requires valid topology. No changes written.\n");
+	return BRLCAD_ERROR;
+    }
+    std::map<int, vertex_constraints> constraints;
+    for (int vi : selection)
+	if (brep.m_V[vi].m_vertex_index >= 0)
+	    constraints.emplace(vi, vertex_constraints{});
+    if (!gather_vertex_constraints(brep, constraints, vls))
+	return BRLCAD_ERROR;
+
+    std::map<int, ON_3dPoint> moves;
+    int conflicts = 0, unresolved = 0;
+    for (const auto &entry : constraints) {
+	const int vi = entry.first;
+	const ON_BrepVertex &vertex = brep.m_V[vi];
+	const auto &points = entry.second.points;
+	if (points.empty())
+	    continue;
+	if (!vertex.point.IsValid() || !ON_IsValid(vertex.m_tolerance) || vertex.m_tolerance < 0.0) {
+	    bu_vls_printf(vls, "Vertex %d has no usable position or tolerance.\n", vi);
+	    ++unresolved;
+	    continue;
+	}
+	/* A stored zero means ON_ZERO_TOLERANCE, not the modeling
+	 * tolerance normally used for approximating replacement curves. */
+	const double tol = std::max(ON_ZERO_TOLERANCE, vertex.m_tolerance);
+	const double error = endpoint_error(vertex, entry.second);
+	if (error <= tol)
+	    continue;
+
+	ON_3dPoint candidate;
+	double lower = 0.0;
+	const vertex_fit result = fit_vertex(points.data(), points.size(), tol, candidate, lower);
+	bu_vls_printf(vls, "Vertex %d maximum endpoint error %.9g mm, tolerance %.9g mm. ", vi, error, tol);
+	if (result == vertex_fit::within) {
+	    moves.emplace(vi, candidate);
+	    bu_vls_printf(vls, "Feasible move %.9g mm.\n", candidate.DistanceTo(vertex.point));
+	} else if (result == vertex_fit::conflict) {
+	    ++conflicts;
+	    bu_vls_printf(vls, "Fixed endpoints require at least %.9g mm.\n", lower);
+	    independent_conflict(brep, entry.second, tol, vls);
+	} else {
+	    ++unresolved;
+	    bu_vls_printf(vls, "Could not verify a common position.\n");
+	}
+    }
+    bu_vls_printf(vls, "VERTEX movable=%zu conflicting=%d unresolved=%d.\n",
+	    moves.size(), conflicts, unresolved);
+    if (preview || conflicts || unresolved) {
+	bu_vls_printf(vls, "No changes written.\n");
+	return preview ? BRLCAD_OK : BRLCAD_ERROR;
+    }
+    for (const auto &move : moves) {
+	/* SetPoint clears the tolerance. Keep the original constraint. */
+	brep.m_V[move.first].point = move.second;
+	++repaired;
+    }
+    return BRLCAD_OK;
+}
+
+
+/* Each positive-weight Bezier patch is inside its control box. A
+ * successful exclusion therefore covers the entire surface domain.
+ * Bound the search on near contacts and return unknown on any failure. */
+static bool
+patch_clear(const ON_BezierSurface &patch, const ON_BoundingBox &box,
+	double margin, int depth, int &budget)
+{
+    if (--budget < 0)
+	return false;
+    ON_BoundingBox hull;
+    for (int i = 0; i < patch.Order(0); ++i) {
+	for (int j = 0; j < patch.Order(1); ++j) {
+	    ON_3dPoint p;
+	    if (!(patch.Weight(i, j) > 0.0) || !patch.GetCV(i, j, p) || !p.IsValid())
+		return false;
+	    hull.Set(p, true);
+	}
+    }
+    if (hull.MinimumDistanceTo(box) > margin)
+	return true;
+    constexpr int max_depth = 40; // Up to twenty bisections in each direction.
+    ON_BezierSurface left, right;
+    return depth < max_depth && patch.Split(depth % 2, 0.5, left, right) &&
+	patch_clear(left, box, margin, depth + 1, budget) &&
+	patch_clear(right, box, margin, depth + 1, budget);
+}
+
+static bool
+support_clear(const ON_Surface &surface, const ON_BoundingBox &box, double margin)
+{
+    ON_NurbsSurface s;
+    if (!surface.GetNurbForm(s) || !s.IsValid())
+	return false;
+    int budget = 4096; // Maximum number of patch boxes per exclusion test.
+    for (int i = 0; i <= s.CVCount(0) - s.Order(0); ++i) {
+	const int u = i + s.Order(0) - 2;
+	if (s.Knot(0, u) >= s.Knot(0, u+1))
+	    continue;
+	for (int j = 0; j <= s.CVCount(1) - s.Order(1); ++j) {
+	    const int v = j + s.Order(1) - 2;
+	    if (s.Knot(1, v) >= s.Knot(1, v+1))
+		continue;
+	    ON_BezierSurface patch;
+	    if (!s.ConvertSpanToBezier(i, j, patch) || !patch_clear(patch, box, margin, 0, budget))
+		return false;
+	}
+    }
+    return true;
+}
+
+struct wall_rim {
+    int edge;
+    int trim[2];
+    ON_NurbsCurve curve[2];
+};
+
+/* A single turn of the control polygon about an interior point
+ * excludes folds and self-crossings. Positive weights preserve angular
+ * order within each span. This deliberately skips non-star-shaped rims. */
+static bool
+simple_rim(const ON_Brep &brep, const std::vector<wall_rim> &rims, const ON_Plane &plane)
+{
+    ON_BoundingBox box;
+    for (const auto &rim : rims)
+	box.Union(rim.curve[0].BoundingBox());
+    const ON_3dPoint center = plane.ClosestPointTo(box.Center());
+    double angle = 0.0;
+    for (const auto &rim : rims) {
+	const ON_NurbsCurve &curve = rim.curve[0];
+	const bool reverse = brep.m_T[rim.trim[0]].m_bRev3d;
+	ON_3dVector last;
+	std::vector<double> angles;
+	for (int i = 0; i < curve.CVCount(); ++i) {
+	    const int j = reverse ? curve.CVCount() - i - 1 : i;
+	    ON_3dPoint p;
+	    if (!(curve.Weight(j) > 0.0) || !curve.GetCV(j, p) || !p.IsValid())
+		return false;
+	    const ON_3dVector radial = p - center;
+	    if (i) {
+		const double turn = std::atan2(ON_CrossProduct(last, radial) * plane.zaxis, last * radial);
+		if (!(turn * angle >= 0.0) || ZERO(turn))
+		    return false;
+		angle += turn;
+	    }
+	    /* All controls contributing to one span must lie
+	     * within an open half-plane through the center. */
+	    angles.push_back(angle);
+	    if (i >= curve.Degree() && std::abs(angle - angles[i-curve.Degree()]) >= ON_PI)
+		return false;
+	    last = radial;
+	}
+    }
+    return NEAR_EQUAL(std::abs(angle), ON_2PI, ON_SQRT_EPSILON);
+}
+
+static bool
+opposite_uses(const ON_BrepEdge &edge)
+{
+    if (edge.TrimCount() != 2)
+	return false;
+    const ON_BrepTrim &a = *edge.Trim(0), &b = *edge.Trim(1);
+    return a.m_type == ON_BrepTrim::mated && b.m_type == ON_BrepTrim::mated &&
+	(a.m_bRev3d != a.Face()->m_bRev) != (b.m_bRev3d != b.Face()->m_bRev);
+}
+
+/* The original spline controls may overshoot the curve. Subdivide
+ * ambiguous spans until the control hull bounds the displacement to
+ * both cap planes, or decline the projection. */
+static bool
+projection_fits(const ON_BezierCurve &span, const ON_Plane planes[2], double tol, int depth)
+{
+    bool inside = true;
+    for (int i = 0; i < span.Order(); ++i) {
+	ON_3dPoint p;
+	if (!(span.Weight(i) > 0.0) || !span.GetCV(i, p) || !p.IsValid())
+	    return false;
+	if (std::abs(planes[0].DistanceTo(p)) > tol || std::abs(planes[1].DistanceTo(p)) > tol) {
+	    if (i == 0 || i == span.Order() - 1)
+		return false;
+	    inside = false;
+	}
+    }
+    if (inside)
+	return true;
+    constexpr int max_depth = 12;
+    ON_BezierCurve left, right;
+    return depth < max_depth && span.Split(0.5, left, right) &&
+	projection_fits(left, planes, tol, depth+1) && projection_fits(right, planes, tol, depth+1);
+}
+
+/* Two inner loops on opposing planar caps may have been sewn to
+ * a single ring instead of the two rims of a through hole. Only split
+ * a complete, isolated cycle. External uses would also need refitting. */
+static const char *
+plan_walls(const ON_Brep &brep, const std::set<int> &group,
+	const std::map<int, vertex_constraints> &constraints, std::vector<wall_rim> &rims)
+{
+    /* A single closed edge needs a seam on the wall instead
+     * of mated connectors between adjacent faces. */
+    if (group.size() < 2)
+	return "no multi-edge cycle";
+    double max_tol = ON_ZERO_TOLERANCE;
+    for (int vi : group) {
+	const ON_BrepVertex &v = brep.m_V[vi];
+	const auto &c = constraints.at(vi);
+	/* Each rim vertex has two edge ends, each with two trim ends. */
+	if (v.EdgeCount() != 2 || c.edge_ends != 2 || c.points.size() != 3 * c.edge_ends || c.faces.size() != 2)
+	    return "not an isolated two-face cycle";
+	max_tol = std::max(max_tol, v.m_tolerance);
+    }
+    const ON_BrepEdge &first = brep.m_E[brep.m_V[*group.begin()].m_ei[0]];
+    if (!opposite_uses(first))
+	return "expected opposite mated uses";
+    const ON_BrepLoop *loops[] = {first.Trim(0)->Loop(), first.Trim(1)->Loop()};
+    ON_Plane planes[2];
+    ON_3dVector normals[2];
+    for (int side = 0; side < 2; ++side) {
+	const ON_BrepLoop &loop = *loops[side];
+	if (loop.m_type != ON_BrepLoop::inner || size_t(loop.TrimCount()) != group.size() ||
+		brep.LoopDirection(loop) != -1)
+	    return "expected two complete inner loops";
+	const ON_BrepFace &face = *loop.Face();
+	if (!face.SurfaceOf()->IsPlanar(&planes[side], ON_ZERO_TOLERANCE))
+	    return "nonplanar cap";
+	const ON_3dPoint uv = loop.Trim(0)->PointAtStart();
+	normals[side] = face.NormalAt(uv.x, uv.y) * (face.m_bRev ? -1.0 : 1.0);
+    }
+    if ((normals[0] + normals[1]).Length() > ON_ZERO_TOLERANCE ||
+	    (planes[1].origin - planes[0].origin) * normals[1] <= 2 * max_tol + ON_ZERO_TOLERANCE)
+	return "caps must be separated, parallel and facing out";
+    std::set<int> remaining = group;
+    ON_BoundingBox region;
+    for (int i = 0; i < loops[0]->TrimCount(); ++i) {
+	const ON_BrepTrim &a = *loops[0]->Trim(i);
+	const ON_BrepEdge *edge = a.Edge();
+	if (!edge || !opposite_uses(*edge) || !remaining.erase(a.m_vi[0]))
+	    return "incomplete or branched ring";
+	const ON_BrepTrim &b = *(edge->Trim(0) == &a ? edge->Trim(1) : edge->Trim(0));
+	if (b.Loop() != loops[1] || !ON_IsValid(edge->m_tolerance) || edge->m_tolerance <= 0.0)
+	    return "inconsistent mate or missing edge tolerance";
+
+	rims.emplace_back();
+	wall_rim &rim = rims.back();
+	rim.edge = edge->m_edge_index;
+	rim.trim[0] = a.m_trim_index;
+	rim.trim[1] = b.m_trim_index;
+	if (!edge->GetNurbForm(rim.curve[0]) || !rim.curve[0].IsValid() || !rim.curve[0].IsClamped())
+	    return "cannot project the edge";
+	const ON_NurbsCurve &source = rim.curve[0];
+	for (int j = 0; j <= source.CVCount() - source.Order(); ++j) {
+	    const int k = j + source.Order() - 2;
+	    if (source.Knot(k) >= source.Knot(k+1))
+		continue;
+	    ON_BezierCurve span;
+	    if (!source.ConvertSpanToBezier(j, span) || !projection_fits(span, planes, edge->m_tolerance, 0))
+		return "cannot bound projection within the original edge tolerance";
+	}
+	rim.curve[1] = rim.curve[0];
+	for (int side = 0; side < 2; ++side) {
+	    const ON_BrepTrim &trim = brep.m_T[rim.trim[side]];
+	    ON_NurbsCurve &curve = rim.curve[side];
+	    ON_Xform projection;
+	    projection.PlanarProjection(planes[side]);
+	    ON_NurbsCurve trace;
+	    if (!curve.Transform(projection) || !curve.IsValid() ||
+		    !trim_locus(trace, trim, *trim.SurfaceOf()) ||
+		    !brep_curves_coincident(trace, curve, std::min(BN_TOL_DIST, edge->m_tolerance)) ||
+		    !brep_curves_coincident(trace, *edge, edge->m_tolerance))
+		return "projected rim disagrees with a cap trim";
+	    for (int end = 0; end < 2; ++end) {
+		const ON_BrepVertex &v = *edge->Vertex(end);
+		const double tol = std::max(ON_ZERO_TOLERANCE, v.m_tolerance);
+		const ON_3dPoint p = curve.PointAt(curve.Domain()[end]);
+		if (edge->PointAt(edge->Domain()[end]).DistanceTo(v.point) > tol ||
+			p.DistanceTo(planes[side].ClosestPointTo(v.point)) > ON_ZERO_TOLERANCE ||
+			p.DistanceTo(trace.PointAt(trace.Domain()[end])) > tol)
+		    return "rim endpoints disagree";
+	    }
+	    region.Union(curve.BoundingBox());
+	}
+    }
+    if (!simple_rim(brep, rims, planes[0]))
+	return "cannot verify a simple projected rim";
+    for (int fi = 0; fi < brep.m_F.Count(); ++fi) {
+	const ON_BrepFace &face = brep.m_F[fi];
+	if (face.m_face_index < 0 || &face == loops[0]->Face() || &face == loops[1]->Face())
+	    continue;
+	if (face.BoundingBox().MinimumDistanceTo(region) <= BN_TOL_DIST &&
+		!support_clear(*face.SurfaceOf(), region, BN_TOL_DIST))
+	    return "cannot exclude another face in the wall region";
+    }
+    return nullptr;
+}
+
+static bool
+build_walls(ON_Brep &brep, const std::vector<wall_rim> &rims)
+{
+    for (int ti : rims.front().trim)
+	brep.m_T[ti].Face()->DestroyMesh(ON::any_mesh);
+    std::map<int, int> copies;
+    for (const auto &rim : rims) {
+	const ON_BrepTrim &t = brep.m_T[rim.trim[0]];
+	const int vi = t.m_vi[0];
+	const int end = t.m_bRev3d ? 1 : 0;
+	brep.m_V[vi].point = rim.curve[0].PointAt(rim.curve[0].Domain()[end]);
+	const ON_3dPoint p = rim.curve[1].PointAt(rim.curve[1].Domain()[end]);
+	copies[vi] = brep.NewVertex(p, brep.m_V[vi].m_tolerance).m_vertex_index;
+    }
+    const int first_wall = brep.m_F.Count();
+    for (const auto &rim : rims) {
+	ON_BrepEdge &edge = brep.m_E[rim.edge];
+	if (!install_seam_curve(brep, edge, rim.curve[0]))
+	    return false;
+	edge.m_tolerance = std::min(BN_TOL_DIST, edge.m_tolerance);
+	std::unique_ptr<ON_Curve> curve(new ON_NurbsCurve(rim.curve[1]));
+	const int ci = brep.AddEdgeCurve(curve.get());
+	if (ci < 0)
+	    return false;
+	curve.release();
+	const int other = brep.NewEdge(brep.m_V[copies.at(edge.m_vi[0])], brep.m_V[copies.at(edge.m_vi[1])],
+		ci, nullptr, edge.m_tolerance).m_edge_index;
+	ON_BrepTrim &mate = brep.m_T[rim.trim[1]];
+	if (!mate.AttachToEdge(other, mate.m_bRev3d))
+	    return false;
+	brep.m_T[rim.trim[0]].m_type = mate.m_type = ON_BrepTrim::boundary;
+	/* NewRuledFace reuses the linear connectors at common
+	 * vertices. Check them after closing the entire cycle. */
+	ON_BrepFace *wall = brep.NewRuledFace(brep.m_E[rim.edge], false, brep.m_E[other], false);
+	if (!wall)
+	    return false;
+	/* The automatic orientation considers raw trim directions.
+	 * Include face reversals when propagating the cap orientation. */
+	if (!opposite_uses(brep.m_E[rim.edge]))
+	    brep.FlipFace(*wall);
+    }
+    for (int fi = first_wall; fi < brep.m_F.Count(); ++fi) {
+	const ON_BrepLoop *wall = brep.m_F[fi].OuterLoop();
+	if (!wall || check_relocated_loop(*wall))
+	    return false;
+	for (int j = 0; j < wall->TrimCount(); ++j)
+	    if (!wall->Trim(j)->Edge() || !opposite_uses(*wall->Trim(j)->Edge()))
+		return false;
+    }
+    return true;
+}
+
+/* If a fixed edge end is more than two vertex tolerances from
+ * any incident support, no vertex and retrim can bridge the gap. */
+static int
+excluded_support(const ON_Brep &brep, const vertex_constraints &c, double tol)
+{
+    for (int fi : c.faces) {
+	const ON_Surface &surface = *brep.m_F[fi].SurfaceOf();
+	for (size_t i = 0; i < c.edge_ends; ++i) {
+	    const ON_3dPoint &p = c.points[i];
+	    if (support_clear(surface, ON_BoundingBox(p, p), 2 * tol + ON_ZERO_TOLERANCE))
+		return fi;
+	}
+    }
+    return -1;
+}
+
+
+/* A repair that keeps the supports must place the vertex within
+ * tolerance of every support somewhere in the allowed displacement
+ * box. Different subboxes may be excluded by different faces. */
+static bool
+exclude_corner(const ON_Brep &brep, const std::set<int> &faces, const ON_BoundingBox &box,
+	double tol, int &budget)
+{
+    if (--budget < 0)
+	return false;
+    for (int fi : faces) {
+	const ON_Surface &s = *brep.m_F[fi].SurfaceOf();
+	if (const auto *plane = ON_PlaneSurface::Cast(&s)) {
+	    if (box.MinimumDistanceTo(plane->m_plane) > tol)
+		return true;
+	} else if (support_clear(s, box, tol)) {
+	    return true;
+	}
+    }
+    const ON_3dVector diagonal = box.Diagonal();
+    const int axis = diagonal.MaximumCoordinateIndex();
+    if (diagonal[axis] <= tol)
+	return false;
+    ON_BoundingBox left = box, right = box;
+    left.m_max[axis] = right.m_min[axis] = box.Center()[axis];
+    return exclude_corner(brep, faces, left, tol, budget) &&
+	exclude_corner(brep, faces, right, tol, budget);
+}
+
+struct corner_use {
+    int trim;
+    ON_2dPoint uv;
+    ON_3dPoint point;
+    ON_3dVector du, dv, normal;
+};
+
+/* Intersect the incident tangent planes, then pull the correction
+ * back to each parameter domain. Damping limits steps in directions
+ * weakly constrained by parallel or nearly tangent supports. */
+static bool
+fit_corner(const ON_Brep &brep, std::vector<corner_use> &uses, ON_3dPoint &point, double tol)
+{
+    constexpr int max_steps = 32;
+    constexpr double damping = 1.0e-3;
+    for (int step = 0; step < max_steps; ++step) {
+	Eigen::Matrix3d system = damping * Eigen::Matrix3d::Identity();
+	Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
+	double error = 0.0;
+	for (auto &use : uses) {
+	    const ON_Surface &s = *brep.m_T[use.trim].SurfaceOf();
+	    if (!s.Ev1Der(use.uv.x, use.uv.y, use.point, use.du, use.dv) ||
+		    !use.point.IsValid() || !use.du.IsValid() || !use.dv.IsValid())
+		return false;
+	    use.normal = ON_CrossProduct(use.du, use.dv);
+	    if (!use.normal.Unitize())
+		return false;
+	    const Eigen::Vector3d n(use.normal.x, use.normal.y, use.normal.z);
+	    system += n * n.transpose();
+	    rhs += n * ((use.point - point) * use.normal);
+	    error = std::max(error, point.DistanceTo(use.point));
+	}
+	if (error <= tol)
+	    return true;
+	const Eigen::LDLT<Eigen::Matrix3d> solver(system);
+	if (solver.info() != Eigen::Success)
+	    return false;
+	const Eigen::Vector3d correction = solver.solve(rhs);
+	point += ON_3dVector(correction[0], correction[1], correction[2]);
+	if (!point.IsValid())
+	    return false;
+	for (auto &use : uses) {
+	    double u, v, h;
+	    if (!(point - use.point).Decompose(use.du, use.dv, use.normal, &u, &v, &h))
+		return false;
+	    use.uv += ON_2dVector(u, v);
+	    const ON_Surface &s = *brep.m_T[use.trim].SurfaceOf();
+	    if (!use.uv.IsValid())
+		return false;
+	    /* A damped step can overshoot a valid domain corner.
+	     * Clamp the iterate and still require the 3D fit above. */
+	    for (int dir = 0; dir < 2; ++dir)
+		use.uv[dir] = std::clamp(use.uv[dir], s.Domain(dir).Min(), s.Domain(dir).Max());
+	}
+    }
+    return false;
+}
+
+/* The affine plane pullback preserves the weights and knots of the
+ * other side's lifted trim. Loop joins take precedence at both ends. */
+static std::unique_ptr<ON_Curve>
+plane_trim(const ON_PlaneSurface &s, const ON_NurbsCurve &edge, bool reverse,
+	const ON_2dPoint &start, const ON_2dPoint &end)
+{
+    auto curve = std::make_unique<ON_NurbsCurve>(edge);
+    if (!curve->ChangeDimension(2))
+	return nullptr;
+    for (int i = 0; i < edge.CVCount(); ++i) {
+	ON_3dPoint p;
+	double u, v;
+	const double w = edge.Weight(i);
+	if (!(w > 0.0) || !edge.GetCV(i, p) || !s.m_plane.ClosestPointTo(p, &u, &v))
+	    return nullptr;
+	u = s.Domain(0).ParameterAt(s.Extents(0).NormalizedParameterAt(u));
+	v = s.Domain(1).ParameterAt(s.Extents(1).NormalizedParameterAt(v));
+	if (!curve->SetCV(i, ON_4dPoint(w*u, w*v, 0.0, w)))
+	    return nullptr;
+    }
+    if ((reverse && !curve->Reverse()) || !curve->SetStartPoint(ON_3dPoint(start)) ||
+	    !curve->SetEndPoint(ON_3dPoint(end)))
+	return nullptr;
+    return curve;
+}
+
+/* Try straight segments in parameter space. A plane can instead
+ * follow the other side's full curve. Require agreement in both
+ * directions with the old loci as well as between the new lifts. */
+static bool
+refit_edge(ON_Brep &brep, ON_BrepEdge &edge, const std::map<int, ON_2dPoint> &joins, double limit)
+{
+    if (!opposite_uses(edge) || edge.m_vi[0] == edge.m_vi[1])
+	return false;
+    const int first = ON_PlaneSurface::Cast(edge.Trim(0)->SurfaceOf()) ? 1 : 0;
+    ON_NurbsCurve path;
+    for (int side : {first, 1-first}) {
+	ON_BrepTrim &trim = *edge.Trim(side);
+	const int ti = trim.m_trim_index;
+	auto a = joins.find(ti), b = joins.find(brep.NextTrim(ti));
+	const ON_2dPoint start = a == joins.end() ? ON_2dPoint(trim.PointAtStart()) : a->second;
+	const ON_2dPoint end = b == joins.end() ? ON_2dPoint(trim.PointAtEnd()) : b->second;
+	const ON_Surface &s = *trim.SurfaceOf();
+	ON_NurbsCurve before, after;
+	if (!trim_locus(before, trim, s))
+	    return false;
+	const auto *plane = ON_PlaneSurface::Cast(&s);
+	if (side != first && plane) {
+	    auto curve = plane_trim(*plane, path, trim.m_bRev3d, start, end);
+	    if (!curve || !install_pcurve(brep, trim, std::move(curve)))
+		return false;
+	} else if (!set_linear_pcurve(brep, trim, start, end)) {
+	    return false;
+	}
+	if (!trim_locus(after, trim, s) || !brep_curves_coincident(before, after, limit))
+	    return false;
+	if (side == first)
+	    path = after;
+	else if (!brep_curves_coincident(path, after, std::max(ON_ZERO_TOLERANCE, edge.m_tolerance)))
+	    return false;
+    }
+    return brep_curves_coincident(edge, path, limit) && install_seam_curve(brep, edge, path);
+}
+
+/* A changed trim may touch its loop neighbors at their shared
+ * endpoints. Crossings with other loops can invalidate an otherwise
+ * closed, correctly wound boundary. */
+static bool
+clear_trim_path(const ON_Brep &brep, const ON_BrepTrim &trim)
+{
+    const ON_BrepFace &face = *trim.Face();
+    const int prev = brep.PrevTrim(trim.m_trim_index), next = brep.NextTrim(trim.m_trim_index);
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const ON_BrepLoop &loop = *face.Loop(i);
+	for (int j = 0; j < loop.TrimCount(); ++j) {
+	    const ON_BrepTrim &other = *loop.Trim(j);
+	    if (&other == &trim || trim.m_pbox.IsDisjoint(other.m_pbox))
+		continue;
+	    /* The intersection routine subdivides its inputs. Use
+	     * standalone curves so it never splits a BRep proxy. */
+	    ON_NurbsCurve a, b;
+	    if (!trim.GetNurbForm(a) || !other.GetNurbForm(b) ||
+		    !a.ChangeDimension(3) || !b.ChangeDimension(3))
+		return false;
+	    ON_SimpleArray<ON_X_EVENT> hits;
+	    ON_Intersect(&a, &b, hits, ON_ZERO_TOLERANCE);
+	    for (int k = 0; k < hits.Count(); ++k) {
+		const ON_X_EVENT &hit = hits[k];
+		if (hit.m_type != ON_X_EVENT::ccx_point)
+		    return false;
+		const ON_3dPoint &p = hit.m_A[0];
+		if (other.m_trim_index == prev && p.DistanceTo(trim.PointAtStart()) <= ON_ZERO_TOLERANCE)
+		    continue;
+		if (other.m_trim_index == next && p.DistanceTo(trim.PointAtEnd()) <= ON_ZERO_TOLERANCE)
+		    continue;
+		return false;
+	    }
+	}
+    }
+    return true;
+}
+
+static bool
+verify_endpoints(const ON_Brep &brep, std::map<int, vertex_constraints> &changed, struct bu_vls *vls)
+{
+    if (!gather_vertex_constraints(brep, changed, vls))
+	return false;
+    for (const auto &entry : changed) {
+	const ON_BrepVertex &v = brep.m_V[entry.first];
+	if (endpoint_error(v, entry.second) > std::max(ON_ZERO_TOLERANCE, v.m_tolerance)) {
+	    bu_vls_printf(vls, "Vertex %d misses an endpoint.\n", entry.first);
+	    return false;
+	}
+    }
+    return true;
+}
+
+static const char *
+refit_region(ON_Brep &brep, const std::set<int> &region, const std::set<int> &edges,
+	const std::set<int> &anchors, double limit, struct bu_vls *vls)
+{
+    std::map<int, std::vector<corner_use>> corners;
+    for (int ti = 0; ti < brep.m_T.Count(); ++ti) {
+	const ON_BrepTrim &trim = brep.m_T[ti];
+	if (trim.m_trim_index < 0 || !region.count(trim.m_vi[0]))
+	    continue;
+	if (trim.m_type != ON_BrepTrim::mated)
+	    return "unsupported trim at a moving corner";
+	corner_use &use = corners[trim.m_vi[0]].emplace_back();
+	use.trim = ti;
+	use.uv = trim.PointAtStart();
+    }
+    std::map<int, ON_2dPoint> joins;
+    std::map<int, ON_3dPoint> moves;
+    for (int vi : region) {
+	const ON_BrepVertex &v = brep.m_V[vi];
+	ON_3dPoint p = v.point;
+	/* Reserve most of the curve fitting tolerance for the subsequent lift. */
+	constexpr double corner_accuracy = BN_TOL_DIST / 100;
+	const double tol = std::max(ON_ZERO_TOLERANCE, std::min(v.m_tolerance, corner_accuracy));
+	if (corners[vi].empty() || !fit_corner(brep, corners[vi], p, tol) || p.DistanceTo(v.point) > limit)
+	    return "no verified corner fit within limit";
+	moves.emplace(vi, p);
+	for (const auto &use : corners[vi])
+	    joins.emplace(use.trim, use.uv);
+    }
+
+    ON_Brep trial(brep);
+    for (const auto &move : moves)
+	trial.m_V[move.first].point = move.second;
+    std::set<int> loops;
+    for (int ei : edges) {
+	ON_BrepEdge &e = trial.m_E[ei];
+	if (!refit_edge(trial, e, joins, limit)) {
+	    bu_vls_printf(vls, "  Edge %d failed refit.\n", ei);
+	    return "cannot verify both trim paths and edge displacement";
+	}
+	for (int j = 0; j < e.TrimCount(); ++j)
+	    loops.insert(e.Trim(j)->m_li);
+    }
+    for (int li : loops) {
+	ON_BrepLoop &loop = trial.m_L[li];
+	ON_BrepFace &face = *loop.Face();
+	face.DestroyMesh(ON::any_mesh);
+	face.ClearBoundingBox();
+	const int winding = brep.LoopDirection(brep.m_L[li]);
+	if (!trial.SetTrimBoundingBoxes(face, false) || !winding || trial.LoopDirection(loop) != winding)
+	    return "loop winding failed validation";
+	for (int j = 0; j < loop.TrimCount(); ++j) {
+	    ON_BrepTrim &trim = *loop.Trim(j);
+	    if (!edges.count(trim.m_ei))
+		continue;
+	    const ON_BrepTrim &prev = trial.m_T[trial.PrevTrim(trim.m_trim_index)];
+	    const ON_BrepTrim &next = trial.m_T[trial.NextTrim(trim.m_trim_index)];
+	    if (!trial.SetTrimIsoFlags(trim) || !seam_trim_agrees(trim) ||
+		    trim.PointAtStart().DistanceTo(prev.PointAtEnd()) > ON_ZERO_TOLERANCE ||
+		    trim.PointAtEnd().DistanceTo(next.PointAtStart()) > ON_ZERO_TOLERANCE)
+		return "loop join or trim lift failed validation";
+	    if (!clear_trim_path(trial, trim))
+		return "changed trim crosses another boundary";
+	}
+    }
+    std::map<int, vertex_constraints> check;
+    for (int vi : anchors)
+	check.emplace(vi, vertex_constraints{});
+    for (int vi : region)
+	check.emplace(vi, vertex_constraints{});
+    if (!verify_endpoints(trial, check, vls))
+	return "corner or fixed boundary failed validation";
+    trial.ClearBoundingBox();
+    trial.CullUnused2dCurves();
+    trial.CullUnused3dCurves();
+    if (!trial.IsValid() || (brep.IsSolid() && !trial.IsSolid()))
+	return "invalid region or loss of solid";
+    brep = trial;
+    return nullptr;
+}
+
+/* All edges at a moving vertex must be reconsidered, including
+ * both incident trim loops. A sound opposite corner is a boundary
+ * condition. No edit may escape through it or change its position. */
+static bool
+propagate_region(ON_Brep &brep, const std::set<int> &region,
+	const std::map<int, vertex_constraints> &constraints, double limit, struct bu_vls *vls)
+{
+    std::set<int> anchors, edges, excluded;
+    const ON_3dVector pad(limit, limit, limit);
+    bool needs_refit = false;
+    for (int vi : region) {
+	const ON_BrepVertex &v = brep.m_V[vi];
+	for (int j = 0; j < v.EdgeCount(); ++j) {
+	    const int ei = v.m_ei[j];
+	    edges.insert(ei);
+	    for (int other : brep.m_E[ei].m_vi)
+		if (!region.count(other))
+		    anchors.insert(other);
+	}
+	const auto &points = constraints.at(vi).points;
+	ON_3dPoint candidate;
+	double lower = 0.0;
+	if (fit_vertex(points.data(), points.size(), std::max(ON_ZERO_TOLERANCE, v.m_tolerance),
+		    candidate, lower) == vertex_fit::within)
+	    continue;
+	needs_refit = true;
+	const ON_BoundingBox box(v.point-pad, v.point+pad);
+	int budget = 128; // Limit spatial subdivision per corner.
+	if (box.IsValid() && exclude_corner(brep, constraints.at(vi).faces, box,
+		    std::max(v.m_tolerance, ON_ZERO_TOLERANCE) + ON_ZERO_TOLERANCE, budget))
+	    excluded.insert(vi);
+    }
+    bu_vls_printf(vls, "  Incident edges=%zu fixed boundary=%zu", edges.size(), anchors.size());
+    for (int vi : anchors)
+	bu_vls_printf(vls, " %d", vi);
+    bu_vls_printf(vls, ".\n");
+    if (!needs_refit) {
+	bu_vls_printf(vls, "  Skipped. Use VERTEX for independently movable corners.\n");
+	return false;
+    }
+    if (!excluded.empty()) {
+	bu_vls_printf(vls, "  Skipped. No common support fit within limit at vertices");
+	for (int vi : excluded)
+	    bu_vls_printf(vls, " %d", vi);
+	bu_vls_printf(vls, ".\n");
+	return false;
+    }
+    if (const char *reason = refit_region(brep, region, edges, anchors, limit, vls)) {
+	bu_vls_printf(vls, "  Skipped, %s.\n", reason);
+	return false;
+    }
+    bu_vls_printf(vls, "  Verified refit of %zu vertices and %zu edges.\n", region.size(), edges.size());
+    return true;
+}
+
+static bool
+repair_groups(ON_Brep &brep, const std::set<int> &seeds, double limit, struct bu_vls *vls, int &repaired)
+{
+    std::map<int, vertex_constraints> constraints;
+    for (int vi = 0; vi < brep.m_V.Count(); ++vi)
+	if (brep.m_V[vi].m_vertex_index >= 0)
+	    constraints.emplace(vi, vertex_constraints{});
+    if (!gather_vertex_constraints(brep, constraints, vls))
+	return false;
+
+    /* Wall reconstruction only considers combined conflicts.
+     * Propagation crosses every out-of-tolerance endpoint, even
+     * those with an independent edge or support conflict. */
+    std::set<int> pending;
+    for (const auto &entry : constraints) {
+	const ON_BrepVertex &v = brep.m_V[entry.first];
+	const vertex_constraints &c = entry.second;
+	if (!v.point.IsValid() || !ON_IsValid(v.m_tolerance) || v.m_tolerance < 0.0 || c.points.empty())
+	    continue;
+	const double tol = std::max(ON_ZERO_TOLERANCE, v.m_tolerance);
+	if (endpoint_error(v, c) <= tol)
+	    continue;
+	ON_3dPoint center;
+	double lower = 0.0;
+	if (limit > 0.0 || (fit_vertex(c.points.data(), c.points.size(), tol, center, lower) == vertex_fit::conflict &&
+		!independent_conflict(brep, c, tol, nullptr)))
+	    pending.insert(entry.first);
+    }
+
+    std::map<int, vertex_constraints> changed;
+    int groups = 0, fixed = 0;
+    size_t vertices = 0;
+    while (!pending.empty()) {
+	std::vector<int> stack{*pending.begin()};
+	pending.erase(pending.begin());
+	std::set<int> group;
+	bool selected = false;
+	while (!stack.empty()) {
+	    const int vi = stack.back();
+	    stack.pop_back();
+	    selected = selected || seeds.count(vi);
+	    group.insert(vi);
+	    const ON_BrepVertex &v = brep.m_V[vi];
+	    for (int i = 0; i < v.EdgeCount(); ++i) {
+		const ON_BrepEdge &e = brep.m_E[v.m_ei[i]];
+		const int other = e.m_vi[e.m_vi[0] == vi ? 1 : 0];
+		if (pending.erase(other))
+		    stack.push_back(other);
+	    }
+	}
+	if (!selected)
+	    continue;
+	++groups;
+	vertices += group.size();
+	bu_vls_printf(vls, "Group %d vertices", groups);
+	for (int vi : group)
+	    bu_vls_printf(vls, " %d", vi);
+	bu_vls_printf(vls, ".\n");
+	if (limit > 0.0) {
+	    if (propagate_region(brep, group, constraints, limit, vls))
+		++repaired;
+	    continue;
+	}
+	for (int vi : group) {
+	    const double tol = std::max(ON_ZERO_TOLERANCE, brep.m_V[vi].m_tolerance);
+	    const int fi = excluded_support(brep, constraints.at(vi), tol);
+	    if (fi >= 0) {
+		++fixed;
+		bu_vls_printf(vls, "  Vertex %d fixed edge end excludes face %d within %.9g mm.\n", vi, fi, 2 * tol);
+	    }
+	}
+	std::vector<wall_rim> rims;
+	if (const char *reason = plan_walls(brep, group, constraints, rims)) {
+	    bu_vls_printf(vls, "  Skipped group %d, %s.\n", groups, reason);
+	    continue;
+	}
+	const int first_copy = brep.m_V.Count();
+	if (!build_walls(brep, rims)) {
+	    bu_vls_printf(vls, "Cannot close wall group %d. No changes written.\n", groups);
+	    return false;
+	}
+	for (int vi : group)
+	    changed.emplace(vi, vertex_constraints{});
+	for (int vi = first_copy; vi < brep.m_V.Count(); ++vi)
+	    changed.emplace(vi, vertex_constraints{});
+	bu_vls_printf(vls, "  Group %d can be split into two rims with %zu wall faces.\n", groups, rims.size());
+	++repaired;
+    }
+    if (limit > 0.0) {
+	bu_vls_printf(vls, "GROUP regions=%d vertices=%zu refitted=%d limit=%.9g mm.\n",
+		groups, vertices, repaired, limit);
+	return true;
+    }
+    bu_vls_printf(vls, "GROUP components=%d vertices=%zu fixed-edge-conflicts=%d wall-groups=%d.\n",
+	    groups, vertices, fixed, repaired);
+    if (changed.empty())
+	return true;
+    brep.CullUnused3dCurves();
+    return verify_endpoints(brep, changed, vls);
+}
+
+} /* namespace */
 
 static bool
 build_clamped_cubic_grid(ON_NurbsSurface &ns, int cv_u, int cv_v)
@@ -1228,13 +2995,23 @@ brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
 	"  Rebuild invalid 3D edge curves from matching 2D trims.\n"
 	"brep [options] <objname> repair PC [trim-index ...]\n"
 	"  Rebuild invalid/drifted 2D trim pcurves from 3D edges via pullback.\n"
+	"brep [options] <objname> repair VERTEX [-n] [vertex-index ...]\n"
+	"  Fit vertices to incident edge and lifted trim ends. Use -n to report without writing.\n"
+	"brep [options] <objname> repair GROUP (-n|-w) [vertex-index ...]\n"
+	"  Preview connected conflicts (-n) or rebuild eligible through-hole walls (-w).\n"
+	"brep [options] <objname> repair GROUP [-n] -p limit-mm [vertex-index ...]\n"
+	"  Propagate a bounded refit to sound boundary vertices on fixed surfaces.\n"
 	"brep [options] <objname> repair LOOPS [face-index ...]\n"
 	"  Fix 2D loop closure, orientation, and outer/inner classification.\n"
 	"brep [options] <objname> repair SSI [edge-index ...]\n"
 	"  Re-intersect adjacent surfaces (with optional domain extension) and\n"
 	"  re-trim drifted edges.\n"
-	"brep [options] <objname> repair FILL [edgeA edgeB]\n"
+	"brep [options] <objname> repair FILL [[-s] edgeA edgeB]\n"
 	"  Add ruled fill strip face(s) across naked boundary edge pairs.\n"
+	"  With -s, fit a tangent cubic strip to the specified edges.\n"
+	"brep [options] <objname> repair SEAM [-p] [face-index ...]\n"
+	"  Relocate a periodic cut across miswrapped circular trims on a surface of revolution.\n"
+	"  Use -p for paired spherical pole loops. Component indices can change.\n"
 	"brep [options] <objname> repair SNAP [edge-index ...]\n"
 	"  Minimally adjust local NURBS boundary CVs to close edge seam gaps.\n"
 	"brep [options] <objname> repair PATCH [face-index ...]\n"
@@ -1249,23 +3026,44 @@ brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
 
     const bool do_ec = BU_STR_EQUAL(argv[0], "EC");
     const bool do_pc = BU_STR_EQUAL(argv[0], "PC");
+    const bool do_vertex = BU_STR_EQUAL(argv[0], "VERTEX");
+    const bool do_group = BU_STR_EQUAL(argv[0], "GROUP");
     const bool do_loops = BU_STR_EQUAL(argv[0], "LOOPS");
     const bool do_ssi = BU_STR_EQUAL(argv[0], "SSI");
     const bool do_fill = BU_STR_EQUAL(argv[0], "FILL");
+    const bool do_seam = BU_STR_EQUAL(argv[0], "SEAM");
     const bool do_snap = BU_STR_EQUAL(argv[0], "SNAP");
     const bool do_patch = BU_STR_EQUAL(argv[0], "PATCH");
     const bool do_all = BU_STR_EQUAL(argv[0], "ALL");
-    if (!do_ec && !do_pc && !do_loops && !do_ssi && !do_fill && !do_snap && !do_patch && !do_all) {
+    if (!do_ec && !do_pc && !do_vertex && !do_group && !do_loops && !do_ssi && !do_fill &&
+	    !do_seam && !do_snap && !do_patch && !do_all) {
 	bu_vls_printf(vls, "Invalid repair subcommand: %s\n%s", argv[0], usage);
 	return BRLCAD_ERROR;
     }
 
-    GED_CHECK_READ_ONLY(gb->gedp, BRLCAD_ERROR);
+    const bool preview = (do_vertex || do_group) && argc > 1 && BU_STR_EQUAL(argv[1], "-n");
+    const int option = preview ? 2 : 1;
+    const bool propagate = do_group && argc > option && BU_STR_EQUAL(argv[option], "-p");
+    fastf_t limit = 0.0;
+    if (propagate && (argc <= option + 1 || bu_opt_fastf_t(vls, 1, argv + option + 1, &limit) < 0 ||
+		!ON_IsValid(limit) || limit <= 0.0)) {
+	bu_vls_printf(vls, "GROUP -p requires a positive finite distance in mm.\n");
+	return BRLCAD_ERROR;
+    }
+    if (do_group && !preview && !propagate && (argc < 2 || !BU_STR_EQUAL(argv[1], "-w"))) {
+	bu_vls_printf(vls, "GROUP requires -n, -w or -p limit-mm.\n");
+	return BRLCAD_ERROR;
+    }
+    if (!preview) {
+	GED_CHECK_READ_ONLY(gb->gedp, BRLCAD_ERROR);
+    }
     const auto *bip = static_cast<const struct rt_brep_internal *>(gb->intern.idb_ptr);
     ON_Brep &brep = *bip->brep;
 
+    const bool poles = do_seam && argc > 1 && BU_STR_EQUAL(argv[1], "-p");
+    const int first_index = propagate ? option + 2 : (poles || do_group ? 2 : option);
     auto collect_indices = [&](std::set<int> &out, int max_count) -> bool {
-	if (_brep_indices(out, vls, argc - 1, argv + 1, max_count) != BRLCAD_OK)
+	if (_brep_indices(out, vls, argc - first_index, argv + first_index, max_count) != BRLCAD_OK)
 	    return false;
 	for (int idx : out) {
 	    if (idx < 0 || idx >= max_count) {
@@ -1274,7 +3072,7 @@ brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
 	    }
 	}
 	if (out.empty()) {
-	    if (argc > 1) {
+	    if (argc > first_index) {
 		bu_vls_printf(vls, "No indices specified.\n");
 		return false;
 	    }
@@ -1364,6 +3162,35 @@ brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
 	return BRLCAD_OK;
     }
 
+    if (do_vertex || do_group) {
+	std::set<int> vertices;
+	if (!collect_indices(vertices, brep.m_V.Count()))
+	    return BRLCAD_ERROR;
+	const bool was_solid = brep.IsSolid();
+	if (do_group) {
+	    if (!brep.IsValid()) {
+		bu_vls_printf(vls, "GROUP requires a structurally valid BRep. No changes written.\n");
+		return BRLCAD_ERROR;
+	    }
+	    if (!repair_groups(brep, vertices, limit, vls, repaired))
+		return BRLCAD_ERROR;
+	} else if (repair_vertices(brep, vertices, preview, vls, repaired) != BRLCAD_OK) {
+	    return BRLCAD_ERROR;
+	}
+	if (repaired) {
+	    brep.ClearBoundingBox();
+	    if (!validate_seam_edit(brep, was_solid, vls))
+		return BRLCAD_ERROR;
+	    if (!preview && _brep_write_edit(gb) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	}
+	if (do_group) {
+	    const char *result = propagate ? "Refitted eligible regions.\n" : "Rebuilt eligible wall groups.\n";
+	    bu_vls_printf(vls, "%s", preview || !repaired ? "No changes written.\n" : result);
+	}
+	return BRLCAD_OK;
+    }
+
     if (do_loops) {
 	std::set<int> faces;
 	if (!collect_indices(faces, brep.m_F.Count()))
@@ -1387,37 +3214,86 @@ brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
     }
 
     if (do_fill) {
+	const bool smooth = argc == 4 && BU_STR_EQUAL(argv[1], "-s");
 	if (argc == 1) {
 	    const char *error = repair_fill_auto(brep, repaired);
 	    if (error) {
 		bu_vls_printf(vls, "Cannot FILL gaps: %s. No changes written.\n", error);
 		return BRLCAD_ERROR;
 	    }
-	} else if (argc == 3) {
-	    char *endA = nullptr;
-	    char *endB = nullptr;
-	    const int eA = static_cast<int>(std::strtol(argv[1], &endA, 10));
-	    const int eB = static_cast<int>(std::strtol(argv[2], &endB, 10));
-	    if (!endA || *endA != '\0' || !endB || *endB != '\0' ||
-		    !add_ruled_fill_for_pair(brep, eA, eB)) {
-		bu_vls_printf(vls, "Cannot create ruled fill face between edges %d and %d. No changes written.\n", eA, eB);
+	} else if (argc == 3 || smooth) {
+	    int edges[2];
+	    for (int i = 0; i < 2; ++i) {
+		const char *arg = argv[argc - 2 + i];
+		char *end = nullptr;
+		const long value = std::strtol(arg, &end, 10);
+		if (arg == end || *end || value < 0 || value >= brep.m_E.Count()) {
+		    bu_vls_printf(vls, "Invalid boundary edge: %s.\n", arg);
+		    return BRLCAD_ERROR;
+		}
+		edges[i] = static_cast<int>(value);
+	    }
+	    if (!add_ruled_fill_for_pair(brep, edges[0], edges[1]) ||
+		    (smooth && !smooth_fill(brep, edges[0], edges[1]))) {
+		bu_vls_printf(vls, "Cannot create %s fill between edges %d and %d. No changes written.\n",
+			smooth ? "smooth" : "ruled", edges[0], edges[1]);
 		return BRLCAD_ERROR;
 	    }
 	    ++repaired;
 	} else {
-	    bu_vls_printf(vls, "Usage: brep <objname> repair FILL [edgeA edgeB]\n");
+	    bu_vls_printf(vls, "Usage: brep <objname> repair FILL [[-s] edgeA edgeB]\n");
 	    return BRLCAD_ERROR;
 	}
 	if (repaired) {
+	    if (smooth)
+		brep.CullUnused3dCurves();
 	    refresh_brep_flags(brep);
+	    if (smooth && !validate_seam_edit(brep, false, vls))
+		return BRLCAD_ERROR;
 	    if (_brep_write_edit(gb) != BRLCAD_OK)
 		return BRLCAD_ERROR;
 	}
-	bu_vls_printf(vls, "Added %d ruled fill face(s).\n", repaired);
+	bu_vls_printf(vls, "Added %d %s fill face(s).\n", repaired, smooth ? "smooth" : "ruled");
+	return BRLCAD_OK;
+    }
+
+    if (do_seam) {
+	std::set<int> faces;
+	if (!collect_indices(faces, brep.m_F.Count()))
+	    return BRLCAD_ERROR;
+	if (!brep.IsValidTopology()) {
+	    bu_vls_printf(vls, "SEAM requires valid BRep topology. No changes written.\n");
+	    return BRLCAD_ERROR;
+	}
+	const bool was_solid = brep.IsSolid();
+	for (int fi : faces) {
+	    ON_BrepFace &face = brep.m_F[fi];
+	    if (face.m_face_index == -1)
+		continue;
+	    const char *error = poles ? repair_pole_pair(brep, face, faces, repaired) :
+		repair_revolution_seam(brep, face, repaired);
+	    if (error) {
+		bu_vls_printf(vls, "Cannot relocate seam on face %d: %s. No changes written.\n", fi, error);
+		return BRLCAD_ERROR;
+	    }
+	}
+	if (repaired) {
+	    const bool compacted = poles ? brep.Compact() :
+		brep.CullUnused2dCurves() && brep.CullUnusedSurfaces();
+	    if (!compacted) {
+		bu_vls_printf(vls, "Could not remove unused geometry. No changes written.\n");
+		return BRLCAD_ERROR;
+	    }
+	    brep.ClearBoundingBox();
+	    if (!validate_seam_edit(brep, was_solid, vls) || _brep_write_edit(gb) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	}
+	bu_vls_printf(vls, "Relocated %d periodic seam(s).\n", repaired);
 	return BRLCAD_OK;
     }
 
     if (do_snap) {
+	const bool was_solid = brep.IsSolid();
 	std::set<int> edges;
 	if (!collect_indices(edges, brep.m_E.Count()))
 	    return BRLCAD_ERROR;
@@ -1434,6 +3310,8 @@ brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
 	    brep.CullUnused3dCurves();
 	    brep.CullUnusedSurfaces();
 	    refresh_brep_flags(brep);
+	    if (!validate_seam_edit(brep, was_solid, vls))
+		return BRLCAD_ERROR;
 	    if (_brep_write_edit(gb) != BRLCAD_OK)
 		return BRLCAD_ERROR;
 	}
