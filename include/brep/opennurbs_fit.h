@@ -364,6 +364,21 @@ fit_joint_tangents(ON_NurbsSurface &a, TangentSide first, double &bound_a,
 	ON_NurbsSurface &b, TangentSide second, double &bound_b,
 	double tolerance, double edge_tolerance);
 
+/** Fit a biquadratic or bicubic tensor product to a piecewise
+ * bilinear grid with unit knot intervals starting at zero. Bounds
+ * are indexed u-fast. A negative bound marks a cell outside the
+ * trim. The caller excludes creases and supplies a regular grid.
+ * Fix the rim and its first derivatives. Require a lower sampled
+ * normal jump energy without raising the sampled peak, a positive
+ * projected Jacobian on every span and a cumulative control hull
+ * bound within tolerance on each active cell. With remove_knots,
+ * interior knots may lose copies or disappear. Reinsert them to recover
+ * the original cell layout for further hull tests. This does not imply
+ * exact tangent continuity. Leave result unchanged on failure. */
+BREP_EXPORT bool
+smooth_trimmed_grid(const ON_NurbsSurface &grid, const std::vector<double> &bounds,
+	double tolerance, size_t max_controls, ON_NurbsSurface &result, bool remove_knots = true);
+
 /** Sufficient control hull test for a positive projected Jacobian
  * throughout a unit-domain polynomial bicubic Bezier surface.
  * False includes inconclusive subdivision and invalid inputs. */

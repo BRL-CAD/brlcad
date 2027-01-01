@@ -11,6 +11,7 @@ set(
   edit.h
   intersect.h
   opennurbs_fit.h
+  refine.h
   pullback.h
   quality.h
   ray.h

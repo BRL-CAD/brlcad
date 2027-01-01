@@ -4,6 +4,9 @@ set(
   LIBBREP_SOURCES
   BBNode.cpp
   BRNode.cpp
+  anchored.cpp
+  region_fit.cpp
+  region_join.cpp
   assembly.cpp
   developable.cpp
   planar_patches.cpp
@@ -34,6 +37,7 @@ set(
   opennurbs_ext.cpp
   opennurbs_fit.cpp
   bounded_fit.cpp
+  brep_refine.cpp
   px_event.cpp
   shape_recognition/shape_recognition.cpp
   shape_recognition/cone.cpp
@@ -70,8 +74,10 @@ set(
   ${STDCXX_LIBRARIES}
 )
 
+set_source_files_properties(anchored.cpp brep_refine.cpp region_join.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
 # Keep the sparse solver templates private to the fitting sources.
-set_source_files_properties(opennurbs_fit.cpp bounded_fit.cpp PROPERTIES
+set_source_files_properties(opennurbs_fit.cpp bounded_fit.cpp region_fit.cpp PROPERTIES
   INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}"
   SKIP_UNITY_BUILD_INCLUSION ON
 )
@@ -88,6 +94,7 @@ cmakefiles(
   CMakeLists.txt
   PullbackCurve.h
   brep_defines.h
+  refine_internal.h
   brep_except.h
   cdt/assembly.h
   cdt/chart.h

@@ -17,11 +17,13 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <set>
 
 #include "bu/app.h"
 #include "bu/log.h"
 #include "bu/str.h"
 #include "brep/assembly.h"
+#include "brep/refine.h"
 #include "brep/opennurbs_fit.h"
 
 namespace {
@@ -1558,6 +1560,67 @@ test_continuity()
     return !solve(cubic_controls) && fit.surface.Degree(1) == 1 && rim.size() == 6;
 }
 
+// Four single-span panels meet at the origin. The only control
+// affecting both smooth sides of a panel is locked by pairwise fits.
+bool
+test_joint_rows()
+{
+    constexpr double bump = 0.04, budget = 0.06;
+    ON_NurbsSurface net[4];
+    std::vector<brep_patch> patches(4);
+    for (int k = 0; k < 4; ++k) {
+	auto &s = net[k];
+	if (!s.Create(3,false,order,order,order,order) ||
+		!s.MakeClampedUniformKnotVector(0) || !s.MakeClampedUniformKnotVector(1))
+	    return false;
+	const int x = k%2, y = k/2;
+	for (int i = 0; i < order; ++i)
+	    for (int j = 0; j < order; ++j) {
+		const double z = i == degree-1-x && j == degree-1-y ? bump : 0;
+		if (!s.SetCV(i,j,ON_3dPoint(x-1+double(i)/degree,y-1+double(j)/degree,z)))
+		    return false;
+	    }
+	auto &p = patches[k];
+	p.surface = &s;
+	for (auto &side : p.sides)
+	    side.push_back({-1,1});
+	p.sides[x ? 3 : 1] = {{y,1,bool(x)}};
+	p.sides[y ? 0 : 2] = {{2+x,1,bool(y)}};
+    }
+    auto check = [&](bool sharp, double prior, bool move) {
+	ON_Brep out;
+	if (!brep_assemble_patches(out,patches,seam_tol))
+	    return false;
+	brep_refine_options opt;
+	opt.smooth = 1;
+	bu_vls log = BU_VLS_INIT_ZERO;
+	brep_refine_shell(out,patches,{sharp,sharp,false,false},std::vector<double>(4,prior),
+		opt,budget,seam_tol,&log);
+	bu_vls_free(&log);
+	if (!out.IsValid() || out.m_F.Count() != 4)
+	    return false;
+	for (int k = 0; k < 4; ++k) {
+	    const auto *s = ON_NurbsSurface::Cast(out.m_F[k].SurfaceOf());
+	    if (!s || s->CVCount(0) != order || s->CVCount(1) != order)
+		return false;
+	    for (int i = 0; i < order; ++i)
+		for (int j = 0; j < order; ++j) {
+		    const ON_3dPoint p(net[k].CV(i,j)), q(s->CV(i,j));
+		    if (p.DistanceTo(q) > budget-prior)
+			return false;
+		    if (move && p.z > 0) {
+			if (!(std::abs(q.z) < bump))
+			    return false;
+		    } else if (!ZERO(p.DistanceTo(q))) {
+			return false;
+		    }
+		}
+	}
+	return true;
+    };
+    return check(false,budget/2,true) && check(false,budget,false) && check(true,0,false);
+}
+
 bool
 test_joint_tangents()
 {
@@ -1642,6 +1705,136 @@ test_joint_tangents()
     return left > 0 && ZERO(right) && ZERO(other.DistanceTo(a.PointAt(0.75,0.75)));
 }
 
+// At degree two the elevated source controls are exactly the
+// bilinear values on the half-grid. Check the hull, including
+// both rows needed to preserve position and tangent at a trim.
+bool
+grid_hull(const ON_NurbsSurface &grid, const ON_NurbsSurface &out, const std::vector<double> &prior,
+	double limit, int cut_u, int cut_v)
+{
+    const int w = grid.CVCount(0)-1, h = grid.CVCount(1)-1;
+    for (int j = 0; j < h; ++j) {
+	for (int i = 0; i < w; ++i) {
+	    const double bound = prior[i+w*j];
+	    if (bound < 0)
+		continue;
+	    for (int u = 2*i; u <= 2*i+2; ++u) {
+		for (int v = 2*j; v <= 2*j+2; ++v) {
+		    const auto ref = grid.PointAt(0.5*u,0.5*v);
+		    const double delta = ref.DistanceTo(ON_3dPoint(out.CV(u,v)));
+		    const bool pinned = u < 2 || v < 2 || u > 2*w-2 || v > 2*h-2 ||
+			(u >= 2*cut_u-1 && v >= 2*cut_v) || (v >= 2*cut_v-1 && u >= 2*cut_u);
+		    if (delta+bound > limit+seam_tol || (pinned && delta > seam_tol))
+			return false;
+		}
+	    }
+	}
+    }
+    return true;
+}
+
+bool
+test_trimmed_grid()
+{
+    // A reentrant rim cuts through both knot directions. Give each
+    // active span a different amount of the original error budget.
+    constexpr int w = 6, h = 5, cut_u = 4, cut_v = 3;
+    constexpr double limit = 0.12;
+    constexpr size_t cap = (2*w+1)*(2*h+1);
+    ON_NurbsSurface grid(3,false,2,2,w+1,h+1), out;
+    for (int d : {0,1})
+	for (int i = 0; i < grid.KnotCount(d); ++i)
+	    grid.SetKnot(d,i,i);
+    std::vector<double> prior;
+    for (int j = 0; j <= h; ++j) {
+	for (int i = 0; i <= w; ++i) {
+	    grid.SetCV(i,j,ON_3dPoint(i,j,0.08*i*i+0.05*j*j));
+	    if (i < w && j < h)
+		prior.push_back(i >= cut_u && j >= cut_v ? -1.0 : limit*(i+w*j)/(w*h));
+	}
+    }
+    if (!on_fit::smooth_trimmed_grid(grid,prior,limit,cap,out) || !out.IsValid() ||
+	    out.Degree(0) != 2 || out.Degree(1) != 2 ||
+	    out.CVCount(0) != 2*w+1 || out.CVCount(1) != 2*h+1)
+	return false;
+
+    double before = 0, after = 0;
+    auto jump = [](const ON_NurbsSurface &s, double u, double v) {
+	ON_3dVector a,b;
+	if (!s.EvNormal(u,v,a,1) || !s.EvNormal(u,v,b,2))
+	    return ON_UNSET_VALUE;
+	return (a-b).Length();
+    };
+    for (int j = 0; j < h; ++j) {
+	for (int i = 1; i < w; ++i) {
+	    if (prior[i+w*j] < 0)
+		continue;
+	    const double a = jump(grid,i,j+0.5), b = jump(out,i,j+0.5);
+	    if (a < 0 || b < 0)
+		return false;
+	    before += a*a;
+	    after += b*b;
+	}
+    }
+    const auto saved = out.PointAt(2,2);
+    const std::vector<double> exhausted(w*h,limit);
+    ON_NurbsSurface folded(grid);
+    // Even an unoccupied corner must be regular on the support.
+    folded.SetCV(w,h,grid.PointAt(w-1,h-1));
+    return after < before && grid_hull(grid,out,prior,limit,cut_u,cut_v) &&
+	!on_fit::smooth_trimmed_grid(folded,prior,limit,cap,out) &&
+	!on_fit::smooth_trimmed_grid(grid,prior,limit,cap-1,out) &&
+	!on_fit::smooth_trimmed_grid(grid,exhausted,limit,cap,out) &&
+	!on_fit::smooth_trimmed_grid(grid,{},limit,cap,out) &&
+	out.IsValid() && out.Degree(0) == 2 && saved.DistanceTo(out.PointAt(2,2)) < seam_tol;
+}
+
+bool
+test_grid_removal()
+{
+    // The first two spans have collinear rim controls in both
+    // directions. Only the interior needs to move to merge them.
+    constexpr int n = 6, cut = 4, count = 2*n+1;
+    constexpr double tight = 0.03, loose = 0.15;
+    ON_NurbsSurface grid(3,false,2,2,n+1,n+1), out;
+    for (int d : {0,1})
+	for (int k = 0; k <= n; ++k)
+	    grid.SetKnot(d,k,k);
+    std::vector<double> prior;
+    auto bump = [=](int i) { return std::max(0,i*(n-i)-(n-1)); };
+    for (int j = 0; j <= n; ++j) {
+	for (int i = 0; i <= n; ++i) {
+	    grid.SetCV(i,j,ON_3dPoint(i,j,tight*bump(i)*bump(j)));
+	    if (i < n && j < n)
+		prior.push_back(i >= cut && j >= cut ? -1.0 : 0.0);
+	}
+    }
+    auto fit = [&](double limit) {
+	return on_fit::smooth_trimmed_grid(grid,prior,limit,count*count,out) &&
+	    out.IsValid() && out.Degree(0) == 2 && out.Degree(1) == 2;
+    };
+    if (!on_fit::smooth_trimmed_grid(grid,prior,loose,count*count,out,false) ||
+	    out.CVCount(0) != count || out.CVCount(1) != count ||
+	    !fit(tight) || out.CVCount(0) != count || out.CVCount(1) != count ||
+	    !fit(loose) || out.SpanCount(0) >= n || out.SpanCount(1) >= n)
+	return false;
+    for (int d : {0,1}) {
+	if (!out.InsertKnot(d,1,2) || out.CVCount(d) != count)
+	    return false;
+    }
+    if (!grid_hull(grid,out,prior,loose,cut,cut))
+	return false;
+
+    // A crosswise ridge can permit matching first derivatives
+    // without allowing the entire polynomial break to disappear.
+    for (int j = 0; j <= n; ++j)
+	for (int i = 0; i <= n; ++i)
+	    grid.SetCV(i,j,ON_3dPoint(i,j,0.005*bump(i)*bump(j)+0.07*std::abs(n/2-j)));
+    return fit(tight) && out.SpanCount(1) == n && out.CVCount(1) < count &&
+	out.InsertKnot(1,1,2) && out.CVCount(1) == count && out.CVCount(0) == count &&
+	grid_hull(grid,out,prior,tight,cut,cut);
+}
+
 bool
 test_disk()
 {
@@ -1697,6 +1890,199 @@ test_disk()
 	saved.DistanceTo(out[0].PointAt(0.5,0.5)) < seam_tol;
 }
 
+
+bool
+check_trim_edges(const ON_Brep &b, bool solid, int steps)
+{
+    for (int i = 0; i < b.m_T.Count(); ++i) {
+	const auto &t = b.m_T[i];
+	const auto *edge = t.Edge();
+	if (!edge || (solid && edge->m_ti.Count() != 2))
+	    return false;
+	for (int k = 0; k <= steps; ++k) {
+	    const double u = double(k)/steps;
+	    const auto uv = t.PointAt(t.Domain().ParameterAt(u));
+	    const auto p = edge->PointAt(edge->Domain().ParameterAt(t.m_bRev3d ? 1-u : u));
+	    if (p.DistanceTo(t.Face()->PointAt(uv.x,uv.y)) > seam_tol)
+		return false;
+	}
+    }
+    return true;
+}
+
+
+// Exercise the region fit independently of any subsequent edge solve.
+bool
+check_sewn(const brep_region_joints &fit, const std::vector<ON_3dPoint> &points,
+	const std::vector<std::array<int,3>> &faces, double limit, double vertex_limit, bool solid)
+{
+    const auto &b = fit.brep;
+    if (!b.IsValid() || b.IsSolid() != solid || fit.face.size() != faces.size() ||
+	    fit.uv.size() != faces.size() || fit.bound > limit || fit.vertex_error > vertex_limit+seam_tol ||
+	    fit.supports+fit.transitions != size_t(b.m_F.Count()))
+	return false;
+    constexpr int steps = 8;
+    if (!check_trim_edges(b,solid,steps))
+	return false;
+    for (size_t i = 0; i < faces.size(); ++i) {
+	if (fit.face[i] < 0 || fit.face[i] >= b.m_F.Count())
+	    return false;
+	const auto &f = b.m_F[fit.face[i]];
+	const auto &v = faces[i];
+	const auto &uv = fit.uv[i];
+	for (int j = 0; j <= steps; ++j)
+	    for (int k = 0; j+k <= steps; ++k) {
+		const double x = double(j)/steps, y = double(k)/steps;
+		const auto st = uv[0]+x*(uv[1]-uv[0])+y*(uv[2]-uv[0]);
+		const auto &a = points[v[0]];
+		const auto p = a+x*(points[v[1]]-a)+y*(points[v[2]]-a);
+		const double d = p.DistanceTo(f.PointAt(st.x,st.y));
+		if (d > fit.bound+seam_tol ||
+			(((!j && !k) || j == steps || k == steps) && d > fit.vertex_error+seam_tol))
+		    return false;
+	    }
+    }
+    return true;
+}
+
+
+bool
+test_sewn_shell()
+{
+    // Two triangle fans share a closed crease. The sides above and
+    // below that ring must agree exactly even with movable vertices.
+    constexpr int count = 12;
+    std::vector<ON_3dPoint> points{ON_3dPoint(0,0,2),ON_3dPoint(0,0,-2)};
+    std::vector<std::array<int,3>> faces;
+    for (int i = 0; i < count; ++i) {
+	const double angle = i*M_2PI/count;
+	points.emplace_back(std::cos(angle),std::sin(angle),0);
+	const int a = i+2, b = (i+1)%count+2;
+	faces.push_back({0,a,b});
+	faces.push_back({1,b,a});
+    }
+    constexpr double limit = 0.2, motion = limit/4, crease = 35;
+    std::vector<brep_surface_region> regions;
+    brep_region_joints fit;
+    if (!brep_fit_regions(points,faces,limit,motion,crease,regions,&fit) ||
+	    !check_sewn(fit,points,faces,limit,motion,true))
+	return false;
+    for (int i = 0; i < count; ++i) {
+	const int face = 2*i;
+	const auto &uv = fit.uv[face];
+	const auto mid = uv[1]+0.5*(uv[2]-uv[1]);
+	const auto &a = points[faces[face][1]];
+	const auto p = a+0.5*(points[faces[face][2]]-a);
+	if (p.DistanceTo(fit.brep.m_F[fit.face[face]].PointAt(mid.x,mid.y)) > seam_tol)
+	    return false;
+    }
+    return true;
+}
+
+
+bool
+test_supports()
+{
+    using Tri = std::array<int,3>;
+    using Point = ON_3dPoint;
+    std::vector<Point> p;
+    std::vector<Tri> faces;
+    constexpr int side = 5;
+    constexpr int mid = side/2;
+    for (int j = 0; j < side; ++j) {
+	for (int i = 0; i < side; ++i) {
+	    p.emplace_back(i-mid,j-mid,0);
+	    if (!i || !j)
+		continue;
+	    const int v = side*j+i;
+	    faces.push_back({v-side-1,v-side,v});
+	    faces.push_back({v-side-1,v,v-1});
+	}
+    }
+
+    std::vector<brep_surface_region> patches;
+    constexpr double limit = 0.1;
+    constexpr double relaxed = limit/4;
+    constexpr double crease = 35;
+    brep_region_joints joints;
+    auto fit = [&](double budget) {
+	if (!brep_fit_regions(p,faces,limit,budget,crease,patches,&joints) ||
+		!check_sewn(joints,p,faces,limit,budget,false))
+	    return false;
+	std::set<int> covered;
+	for (const auto &r : patches) {
+	    if (r.bound > limit || r.vertex_error > budget+seam_tol ||
+		    r.vertices.size() != r.uv.size() || !r.surface.IsValid() ||
+		    2*r.vertices.size() != r.triangles.size()+r.rim_size+2)
+		return false;
+	    std::map<int,ON_2dPoint> uv;
+	    for (size_t i = 0; i < r.vertices.size(); ++i)
+		uv.emplace(r.vertices[i],r.uv[i]);
+	    for (int id : r.triangles) {
+		if (id < 0 || size_t(id) >= faces.size() || !covered.insert(id).second)
+		    return false;
+		const auto &t = faces[id];
+		for (int i = 0; i < 3; ++i) {
+		    const int a = t[i], b = t[(i+1)%3];
+		    if (!uv.count(a) || !uv.count(b))
+			return false;
+		    const auto x = uv[a], m = x+0.5*(uv[b]-x);
+		    const Point ref = p[a]+0.5*(p[b]-p[a]);
+		    if (r.surface.PointAt(x.x,x.y).DistanceTo(p[a]) > r.vertex_error+seam_tol ||
+			    r.surface.PointAt(m.x,m.y).DistanceTo(ref) > r.bound+seam_tol)
+			return false;
+		}
+	    }
+	}
+	return covered.size() == faces.size();
+    };
+
+    // The omitted corner makes a concave rim, with no rectangular grid
+    // covering it without extending beyond the supplied triangles.
+    const auto full = faces;
+    faces.resize(faces.size()-2);
+    if (!fit(0) || patches.size() != 1 || patches[0].rim_size != 4*(side-1)) {
+	bu_log("Expected one concave planar support, got %zu regions\n", patches.size());
+	return false;
+    }
+    faces = full;
+    for (auto &v : p)
+	v.z = std::abs(v.x);
+    if (!fit(relaxed) || patches.size() != 2) {
+	bu_log("Expected two supports across the ridge, got %zu regions\n", patches.size());
+	return false;
+    }
+    for (const auto &r : patches) {
+	int ridge = 0;
+	for (size_t i = 0; i < r.rim_size; ++i)
+	    if (ZERO(p[r.vertices[i]].x))
+		++ridge;
+	if (ridge != side)
+	    return false;
+    }
+
+    // An affine UV graph can span the entire gently warped sheet
+    // even with a noisy interior sample and pinned outer edges.
+    for (auto &v : p)
+	v.z = relaxed*v.x*v.y;
+    p[p.size()/2].z += relaxed/2;
+    if (!fit(0) || patches.size() < 2) {
+	bu_log("Expected exact interpolation to split the noisy sheet\n");
+	return false;
+    }
+    if (!fit(relaxed) || patches.size() != 1 || !(patches[0].vertex_error > seam_tol)) {
+	bu_log("Expected one relaxed support, got %zu regions\n", patches.size());
+	return false;
+    }
+
+    // A failed request must leave the last valid result intact.
+    faces.push_back(faces.front());
+    return !brep_fit_regions(p,faces,limit,relaxed,crease,patches,&joints) &&
+	joints.brep.m_F.Count() == 1 && joints.brep.IsValid() &&
+	patches.size() == 1 && patches.front().triangles.size() == full.size() &&
+	!brep_fit_regions(p,full,limit,2*limit,crease,patches);
+}
+
 } // namespace
 
 int
@@ -1705,8 +2091,11 @@ main(int argc, char **argv)
     bu_setprogname(argv[0]);
     if (argc != 2)
 	return 1;
+    if (BU_STR_EQUAL(argv[1], "regions"))
+	return test_supports() && test_sewn_shell() ? 0 : 1;
     if (BU_STR_EQUAL(argv[1], "junction"))
-	return test_junction() && test_sharp_box() && test_joint_tangents() ? 0 : 1;
+	return test_junction() && test_sharp_box() && test_joint_rows() && test_joint_tangents() &&
+	    test_trimmed_grid() && test_grid_removal() ? 0 : 1;
     if (BU_STR_EQUAL(argv[1], "patch"))
 	return test_patch() && test_rational() && test_disk() && test_triangle_seed() && test_disk_seed()
 	    && test_chart_subdivisions() && test_quad_seed() && test_transitions()

@@ -23,9 +23,11 @@
 #include <vector>
 
 #include "brep/opennurbs_fit.h"
+#include "./refine_internal.h"
 
 #include <Eigen/QR>
 #include <Eigen/SparseQR>
+#include <Eigen/SparseCholesky>
 
 namespace on_fit {
 namespace {
@@ -37,8 +39,6 @@ constexpr int order = degree + 1;
 using Curve = std::array<ON_3dPoint, order>;
 using Net = std::array<Curve, order>;
 using Surfaces = std::vector<ON_NurbsSurface>;
-
-constexpr double projection_roundoff = 256*std::numeric_limits<double>::epsilon();
 
 struct Frame {
     ON_3dVector x, y, z;
@@ -1603,11 +1603,36 @@ bound_difference(const Net &delta, double limit, int depth, double &bound)
 	bound_difference(b,limit,depth-1,bound);
 }
 
-struct BicubicRegion {
+struct BicubicPartition {
     std::array<Breaks,2> breaks;
+    double guard = 0.0;
+
+    bool restore(ON_NurbsSurface &s) const
+    {
+	// Independently recover every original polynomial piece, even
+	// when the fit removed an entire line of breaks.
+	for (int d : {0,1}) {
+	    if (s.Degree(d) < degree && !s.IncreaseDegree(d,degree))
+		return false;
+	    const auto &t = breaks[d];
+	    for (size_t i = 1; i+1 < t.size(); ++i) {
+		const int at = int(i)*degree;
+		if (s.Knot(d,at+degree-1) > t[i] && !s.InsertKnot(d,t[i],degree))
+		    return false;
+	    }
+	    if (s.KnotCount(d) != degree*int(t.size()))
+		return false;
+	    for (int i = 0; i < s.KnotCount(d); ++i)
+		if (std::abs(s.Knot(d,i)-t[i/degree]) > 0.0)
+		    return false;
+	}
+	return true;
+    }
+};
+
+struct BicubicRegion : BicubicPartition {
     std::vector<Net> source;
     std::vector<ON_3dVector> axes;
-    double guard = 0.0;
 
     bool load(const ON_NurbsSurface &s, const std::vector<double> &bounds, double tolerance)
     {
@@ -1654,23 +1679,8 @@ struct BicubicRegion {
     bool certify(ON_NurbsSurface s, const std::vector<double> &bounds, double tolerance,
 	    double &upper, size_t *failed = nullptr) const
     {
-	// Independently recover every original polynomial piece, even
-	// when the fit removed an entire line of breaks.
-	for (int d : {0,1}) {
-	    if (s.Degree(d) < degree && !s.IncreaseDegree(d,degree))
-		return false;
-	    const auto &t = breaks[d];
-	    for (size_t i = 1; i+1 < t.size(); ++i) {
-		const int at = int(i)*degree;
-		if (s.Knot(d,at+degree-1) > t[i] && !s.InsertKnot(d,t[i],degree))
-		    return false;
-	    }
-	    if (s.KnotCount(d) != degree*int(t.size()))
-		return false;
-	    for (int i = 0; i < s.KnotCount(d); ++i)
-		if (std::abs(s.Knot(d,i)-t[i/degree]) > 0.0)
-		    return false;
-	}
+	if (!restore(s))
+	    return false;
 	const int nu = int(breaks[0].size())-1;
 	upper = 0.0;
 	for (size_t k = 0; k < source.size(); ++k) {
@@ -3077,7 +3087,7 @@ struct TensorAxis {
     std::vector<int> continuity;
     std::vector<std::array<double,degree>> jump;
 
-    TensorAxis(const ON_NurbsSurface &s, int d, const BicubicRegion &data,
+    TensorAxis(const ON_NurbsSurface &s, int d, const BicubicPartition &data,
 	    const std::vector<double> &weights)
     {
 	const auto &t = data.breaks[d];
@@ -3877,7 +3887,7 @@ struct Ribbon {
 	end = parameter(reverse ? arc.begin : arc.end);
     }
 
-    bool load(Breaks &cuts, int &columns)
+    bool load(Breaks &cuts, int &columns, bool isolated)
     {
 	if (!(arc.begin >= 0 && arc.begin < arc.end && arc.end <= 1) ||
 		!ON_IsValid(start) || !ON_IsValid(end) || !(std::abs(end-start) > 0))
@@ -3903,6 +3913,10 @@ struct Ribbon {
 	for (int i = 2; i < s.CVCount(d)-2; ++i) {
 	    if (s.Knot(d,i-1) < std::min(start,end) ||
 		    s.Knot(d,i+s.Degree(d)) > std::max(start,end))
+		continue;
+	    // A split cubic span with a simple midpoint knot has five
+	    // controls. Only the middle one leaves both end jets fixed.
+	    if (isolated && i%(degree+1) != 2)
 		continue;
 	    column[i] = columns;
 	    columns += 3;
@@ -4010,23 +4024,29 @@ matching_arc(const RibbonSpan &a, const RibbonSpan &b, double lo, double hi, dou
 using Normals = std::array<ON_3dVector,jac_order>;
 
 bool
-normal_controls(const RibbonSpan &piece, const ON_NurbsSurface &s,
-	double lo, double hi, Normals &normals)
+normal_controls(const Curve &edge, const std::array<ON_3dVector,order> &derivative,
+	double guard, Normals &normals)
 {
-    Curve edge,row;
-    if (!piece.trace(s,lo,hi,edge,row))
-	return false;
     normals.fill(ON_3dVector::ZeroVector);
     for (int i = 0; i < degree; ++i) {
 	const auto tangent = edge[i+1]-edge[i];
-	if (!(tangent.Length() > piece.r.guard))
+	if (!(tangent.Length() > guard))
 	    return false;
 	for (int j = 0; j < order; ++j) {
 	    const double w = bernstein_product(degree-1,i,degree,j);
-	    normals[i+j] += ON_CrossProduct(tangent,row[j]-edge[j])*w;
+	    normals[i+j] += ON_CrossProduct(tangent,derivative[j])*w;
 	}
     }
     return true;
+}
+
+bool
+normal_controls(const Curve &edge, const Curve &row, double guard, Normals &normals)
+{
+    std::array<ON_3dVector,order> derivative;
+    for (int i = 0; i < order; ++i)
+	derivative[i] = row[i]-edge[i];
+    return normal_controls(edge,derivative,guard,normals);
 }
 
 // The dot and cross products have the same positive scale factor.
@@ -4068,13 +4088,8 @@ inside_cone(AngleControls c, double slope, int depth)
 }
 
 bool
-bounded_angle(const RibbonSpan &a, const RibbonSpan &b,
-	const ON_NurbsSurface &s, const ON_NurbsSurface &t,
-	double lo, double hi, double peak)
+bounded_angle(const Normals &x, const Normals &y, double peak)
 {
-    Normals x,y;
-    if (!normal_controls(a,s,lo,hi,x) || !normal_controls(b,t,lo,hi,y))
-	return false;
     AngleControls c;
     for (int i = 0; i < jac_order; ++i)
 	for (int j = 0; j < jac_order; ++j) {
@@ -4086,6 +4101,18 @@ bounded_angle(const RibbonSpan &a, const RibbonSpan &b,
     const double cosine = 1-0.5*peak*peak;
     const double sine = peak*std::sqrt(1-0.25*peak*peak);
     return cosine > 0 && inside_cone(c,sine/cosine,2*jacobian_depth);
+}
+
+bool
+bounded_angle(const RibbonSpan &a, const RibbonSpan &b,
+	const ON_NurbsSurface &s, const ON_NurbsSurface &t,
+	double lo, double hi, double peak)
+{
+    Curve edge,row;
+    Normals x,y;
+    return a.trace(s,lo,hi,edge,row) && normal_controls(edge,row,a.r.guard,x) &&
+	b.trace(t,lo,hi,edge,row) && normal_controls(edge,row,b.r.guard,y) &&
+	bounded_angle(x,y,peak);
 }
 
 // Rotation around the boundary tangent depends on normal displacement
@@ -4140,6 +4167,10 @@ struct RibbonJet {
     }
 };
 
+// Require a measurable RMS reduction before retaining a denser net.
+constexpr double minimum_gain = 0.02;
+constexpr double energy_ratio = (1-minimum_gain)*(1-minimum_gain);
+
 struct JointScore {
     double peak = 0;
     double energy = 0;
@@ -4154,12 +4185,19 @@ struct TangentJoint {
 	    const ON_NurbsSurface &t, TangentSide second, double right)
 	: a(s,first,false,left), b(t,second,true,right) {}
 
-    bool solve(double sewing, Eigen::VectorXd &step)
+    bool prepare(bool isolated)
     {
-	if (!a.load(cuts,columns) || !b.load(cuts,columns) || !columns)
+	if (!a.load(cuts,columns,isolated) || !b.load(cuts,columns,isolated))
 	    return false;
 	std::sort(cuts.begin(),cuts.end());
 	cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+	return true;
+    }
+
+    bool solve(double sewing, Eigen::VectorXd &step, bool isolated)
+    {
+	if (!prepare(isolated) || !columns)
+	    return false;
 	const Quadrature rule;
 	const int rows = int(cuts.size()-1)*order;
 	std::vector<Eigen::Triplet<double>> entries;
@@ -4192,8 +4230,32 @@ struct TangentJoint {
 	const double penalty = rhs.norm()/std::sqrt(double(columns/3));
 	if (!(penalty > ON_SQRT_EPSILON))
 	    return false;
-	for (int i = 0; i < columns; ++i)
-	    entries.emplace_back(rows+i,i,penalty);
+	if (!isolated) {
+	    for (int i = 0; i < columns; ++i)
+		entries.emplace_back(rows+i,i,penalty);
+	} else {
+	    // Each movable control is surrounded by fixed controls.
+	    // Bound its tendency to introduce a narrow bump in either
+	    // direction by penalizing slope change over its support.
+	    for (const Ribbon *r : {&a,&b}) {
+		for (int i = 0; i < int(r->column.size()); ++i) {
+		    const int c = r->column[i];
+		    if (c < 0)
+			continue;
+		    ON_3dPoint l,m,n,e;
+		    if (!r->control(r->s,i-1,r->inner,l) || !r->control(r->s,i,r->inner,m) ||
+			    !r->control(r->s,i+1,r->inner,n) || !r->control(r->s,i,r->boundary,e))
+			return false;
+		    double spacing = std::min(m.DistanceTo(e),0.5*l.DistanceTo(n));
+		    if (!(spacing > r->guard))
+			return false;
+		    double width = r->s.Knot(r->d,i+degree)-r->s.Knot(r->d,i-1);
+		    double weight = std::sqrt(width/std::abs(r->end-r->start))*r->slack/spacing;
+		    for (int d = 0; d < 3; ++d)
+			entries.emplace_back(rows+c+d,c+d,std::hypot(penalty,weight));
+		}
+	    }
+	}
 	using Sparse = Eigen::SparseMatrix<double>;
 	Sparse matrix(rows+columns,columns);
 	matrix.setFromTriplets(entries.begin(),entries.end());
@@ -4206,7 +4268,7 @@ struct TangentJoint {
     }
 
     bool measure(const ON_NurbsSurface &s, const ON_NurbsSurface &t, JointScore &score,
-	    double peak_limit = 0) const
+	    double peak_limit = 0, bool allow_obtuse = false) const
     {
 	// Test both limits at each knot, plus an independent uniform
 	// grid twice as dense as the Gauss rule used by the solve.
@@ -4220,7 +4282,7 @@ struct TangentJoint {
 		const double u = lo+(hi-lo)*j/intervals;
 		RibbonJet x,y;
 		if (!x.evaluate(left,s,u) || !y.evaluate(right,t,u) ||
-			x.normal*y.normal <= 0 || x.tangent*y.tangent >= 0)
+			(!allow_obtuse && x.normal*y.normal <= 0) || x.tangent*y.tangent >= 0)
 		    return false;
 		const double distance = (x.normal-y.normal).Length();
 		score.peak = std::max(score.peak,distance);
@@ -4313,6 +4375,14 @@ fit_joint_tangents(ON_NurbsSurface &a, TangentSide first, double &bound_a,
 	ON_NurbsSurface &b, TangentSide second, double &bound_b,
 	double tolerance, double edge_tolerance)
 {
+    return fit_joint_tangents(a,first,bound_a,b,second,bound_b,tolerance,edge_tolerance,0);
+}
+
+bool
+fit_joint_tangents(ON_NurbsSurface &a, TangentSide first, double &bound_a,
+	ON_NurbsSurface &b, TangentSide second, double &bound_b,
+	double tolerance, double edge_tolerance, double crease)
+{
     auto valid = [tolerance](const ON_NurbsSurface &s, TangentSide arc, double prior) {
 	return arc.side >= 0 && arc.side < 4 && prior >= 0 && prior <= tolerance &&
 	    s.Dimension() == 3 && !s.IsRational() && s.IsValid() &&
@@ -4326,7 +4396,7 @@ fit_joint_tangents(ON_NurbsSurface &a, TangentSide first, double &bound_a,
     TangentJoint joint(a,first,tolerance-bound_a,b,second,tolerance-bound_b);
     Eigen::VectorXd step;
     JointScore initial;
-    if (!joint.solve(edge_tolerance,step) || !joint.measure(a,b,initial))
+    if (!joint.solve(edge_tolerance,step,crease > 0) || !joint.measure(a,b,initial,crease))
 	return false;
     double length = 1;
     for (int i = 0; i < step.size(); i += 3)
@@ -4342,14 +4412,888 @@ fit_joint_tangents(ON_NurbsSurface &a, TangentSide first, double &bound_a,
 	if (!move_ribbon(joint.a,step,scale,left,da) ||
 		!move_ribbon(joint.b,step,scale,right,db) ||
 		bound_a+da > tolerance || bound_b+db > tolerance ||
-		!joint.measure(left,right,trial,initial.peak+ON_SQRT_EPSILON) ||
-		!(trial.energy < initial.energy*(1-ON_SQRT_EPSILON)))
+		!joint.measure(left,right,trial,crease > 0 ?
+			std::min(crease,initial.peak+ON_SQRT_EPSILON) : initial.peak+ON_SQRT_EPSILON) ||
+		!(trial.energy < initial.energy*(crease > 0 ? energy_ratio : 1-ON_SQRT_EPSILON)))
 	    continue;
 	a = std::move(left);
 	b = std::move(right);
 	bound_a += da;
 	bound_b += db;
 	return true;
+    }
+    return false;
+}
+
+namespace {
+
+// Test the entire support, including controls influencing two rows.
+// Adjacent smooth arcs may cover it together across a T-junction.
+bool
+covered(const Ribbon &r, int i, const TangentArcs &arcs)
+{
+    const auto domain = r.s.Domain(r.d);
+    double lo = domain.NormalizedParameterAt(r.s.Knot(r.d,i-1));
+    double hi = domain.NormalizedParameterAt(r.s.Knot(r.d,i+degree));
+    if (r.arc.side >= 2) {
+	const double start = 1-hi;
+	hi = 1-lo;
+	lo = start;
+    }
+    for (const auto &a : arcs) {
+	if (a.side.side == r.arc.side && a.side.begin <= lo)
+	    lo = std::max(lo,a.side.end);
+    }
+    return lo >= hi;
+}
+
+// This system has one column per movable control and one vector
+// right hand side. An intersection of two rows gets one unknown.
+struct RowSystem {
+    std::map<std::pair<int,int>,int> column;
+    std::vector<Eigen::Triplet<double>> entries;
+    Eigen::MatrixXd rhs;
+
+    RowSystem(const ON_NurbsSurface &s, const TangentArcs &arcs)
+    {
+	std::set<std::pair<int,int>> locked;
+	for (int side = 0; side < 4; ++side) {
+	    const Ribbon r(s,{side},false,0);
+	    for (int k = 1; k < s.CVCount(r.d)-1; ++k) {
+		const auto key = r.d ? std::make_pair(r.inner,k) : std::make_pair(k,r.inner);
+		if (!covered(r,k,arcs))
+		    locked.insert(key);
+		else
+		    column.emplace(key,0);
+	    }
+	}
+	for (const auto &key : locked)
+	    column.erase(key);
+	int n = 0;
+	for (auto &entry : column)
+	    entry.second = n++;
+	rhs = Eigen::MatrixXd::Zero(n,3);
+    }
+
+    void add(const RibbonSpan &span, const RibbonJet &jet, const ON_3dVector &offset, double weight)
+    {
+	const auto &r = span.r;
+	int id[order];
+	for (int k = 0; k < order; ++k) {
+	    const int along = span.span+k;
+	    auto it = column.find(r.d ? std::make_pair(r.inner,along) : std::make_pair(along,r.inner));
+	    id[k] = it == column.end() ? -1 : it->second;
+	}
+	for (int k = 0; k < order; ++k) {
+	    if (id[k] < 0)
+		continue;
+	    const double w = weight*jet.values[k];
+	    for (int c = 0; c < 3; ++c)
+		rhs(id[k],c) += w*offset[c];
+	    for (int l = 0; l < order; ++l)
+		if (id[l] >= 0)
+		    entries.emplace_back(id[k],id[l],w*jet.values[l]);
+	}
+    }
+};
+
+} // namespace
+
+
+bool
+tangent_rows(const ON_NurbsSurface &s, const TangentArcs &arcs, int minimum_sites,
+	TangentMoves &moves)
+{
+    auto sorted = arcs;
+    std::sort(sorted.begin(),sorted.end(),[](const TangentArc &a, const TangentArc &b) {
+	return a.side.begin < b.side.begin;
+    });
+    RowSystem system(s,sorted);
+    if (system.column.empty())
+	return false;
+    for (const auto &arc : arcs) {
+	TangentJoint joint(s,arc.side,0,*arc.neighbor,arc.opposite,0);
+	if (!joint.prepare(false))
+	    return false;
+	for (size_t k = 1; k < joint.cuts.size(); ++k) {
+	    const double lo = joint.cuts[k-1], hi = joint.cuts[k], mid = (lo+hi)/2;
+	    const RibbonSpan left(joint.a,mid), right(joint.b,mid);
+	    const int count = std::max(order,int(std::ceil(minimum_sites*(hi-lo))));
+	    const double weight = (arc.side.end-arc.side.begin)*(hi-lo)/count;
+	    for (int j = 0; j < count; ++j) {
+		const double t = lo+(hi-lo)*(j+0.5)/count;
+		RibbonJet a,b;
+		if (!a.evaluate(left,s,t) || !b.evaluate(right,*arc.neighbor,t) ||
+			a.tangent*b.tangent >= 0)
+		    return false;
+		// Rotate about the fixed edge to the common bisector.
+		// Retain this side's own transverse height and shear.
+		ON_3dVector n = a.normal+b.normal;
+		if (!n.Unitize())
+		    return false;
+		const auto offset = a.height*ON_CrossProduct(n-a.normal,a.tangent);
+		system.add(left,a,offset,weight);
+	    }
+	}
+    }
+
+    // Damp weakly supported modes relative to their diagonal weight.
+    constexpr double damping = 0.02;
+    using Sparse = Eigen::SparseMatrix<double>;
+    Sparse gram(system.rhs.rows(),system.rhs.rows());
+    gram.setFromTriplets(system.entries.begin(),system.entries.end());
+    gram.diagonal() *= 1+damping;
+    Eigen::SimplicialLDLT<Sparse> solver(gram);
+    if (solver.info() != Eigen::Success)
+	return false;
+    const Eigen::MatrixXd step = solver.solve(system.rhs);
+    if (solver.info() != Eigen::Success || !step.allFinite())
+	return false;
+    moves.clear();
+    for (const auto &entry : system.column) {
+	const int i = entry.second;
+	moves.push_back({entry.first.first,entry.first.second,ON_3dVector(step(i,0),step(i,1),step(i,2))});
+    }
+    return true;
+}
+
+
+bool
+tangents_improve(const ON_NurbsSurface &s, const ON_NurbsSurface &trial,
+	const TangentArcs &arcs, bool allow_obtuse)
+{
+    // Score against the current neighbors. Even when their own updates
+    // are shortened or rejected the aggregate energy must decrease.
+    double change = 0;
+    for (const auto &arc : arcs) {
+	TangentJoint joint(s,arc.side,0,*arc.neighbor,arc.opposite,0);
+	JointScore old, next;
+	if (!joint.prepare(false) ||
+		!joint.measure(s,*arc.neighbor,old,0,allow_obtuse) ||
+		!joint.measure(trial,*arc.neighbor,next,0,allow_obtuse))
+	    return false;
+	if (!allow_obtuse && next.peak > old.peak+ON_SQRT_EPSILON)
+	    return false;
+	change += next.energy-old.energy;
+    }
+    return change < 0;
+}
+
+
+// Chart conversion has a certified budget rather than an atlas of
+// source samples. Keep the hull bound and positive Jacobian tests
+// used by the pairwise fitter, now for the combined control move.
+bool
+fit_chart_tangents(ON_NurbsSurface &s, const TangentArcs &arcs, const TangentMoves &moves,
+	double &bound, double budget, double sewing)
+{
+    if (moves.empty() || !(bound < budget))
+	return false;
+    for (const auto &arc : arcs) {
+	TangentJoint joint(s,arc.side,0,*arc.neighbor,arc.opposite,0);
+	if (!joint.prepare(false))
+	    return false;
+	for (size_t i = 1; i < joint.cuts.size(); ++i) {
+	    const double lo = joint.cuts[i-1], hi = joint.cuts[i], mid = (lo+hi)/2;
+	    if (!matching_arc(RibbonSpan(joint.a,mid),RibbonSpan(joint.b,mid),lo,hi,sewing))
+		return false;
+	}
+    }
+    const auto box = s.BoundingBox();
+    const double guard = projection_roundoff*std::max(box.m_min.MaximumCoordinate(),box.m_max.MaximumCoordinate());
+    const double slack = budget-bound-guard;
+    if (!(slack > 0))
+	return false;
+
+    double largest = 0;
+    for (const auto &m : moves)
+	largest = std::max(largest,m.shift.Length());
+    if (!(largest > guard))
+	return false;
+    double scale = std::min(1.0,slack/largest);
+    constexpr int attempts = 8;
+    for (int pass = 0; pass < attempts; ++pass, scale *= 0.5) {
+	ON_NurbsSurface trial(s);
+	double cost = 0;
+	for (const auto &m : moves) {
+	    const ON_3dPoint p(s.CV(m.i,m.j));
+	    const auto q = p+scale*m.shift;
+	    if (!q.IsValid() || !trial.SetCV(m.i,m.j,q))
+		return false;
+	    cost = std::max(cost,p.DistanceTo(q));
+	}
+	if (!(cost > 0))
+	    break;
+	cost += guard;
+	if (bound+cost > budget || !tangents_improve(s,trial,arcs,false))
+	    continue;
+	bool regular = true;
+	for (int side = 0; side < 4 && regular; ++side) {
+	    Ribbon r(s,{side},false,0);
+	    r.column.assign(s.CVCount(r.d),-1);
+	    for (const auto &m : moves)
+		if ((r.d ? m.i : m.j) == r.inner)
+		    r.column[r.d ? m.j : m.i] = 0;
+	    regular = regular_update(r,trial);
+	}
+	if (!regular || !trial.IsValid())
+	    continue;
+	s = std::move(trial);
+	bound += cost;
+	return true;
+    }
+    return false;
+}
+
+namespace {
+
+// For each side of a knot, the normal turns in proportion to the
+// displacement normal to the tangent plane divided by the height of
+// its first row. A moving knot trace also changes the rotation axis.
+struct GridJoint {
+    int mid;
+    int along;
+    int across;
+};
+
+struct GridFit {
+    const ON_NurbsSurface &s;
+    const std::vector<double> &bounds;
+    const double budget;
+    const int w, h, stride;
+    const int p;
+    std::vector<GridJoint> joints;
+    std::vector<bool> locked;
+    std::vector<double> radius;
+    std::vector<int> column;
+    double guard = 0;
+    int columns = 0;
+
+    GridFit(const ON_NurbsSurface &surface, const std::vector<double> &prior, double limit) :
+	s(surface), bounds(prior), budget(limit), w(surface.SpanCount(0)), h(surface.SpanCount(1)),
+	stride(surface.CVCount(0)), p(surface.Degree(0)) {}
+
+    bool active(int i, int j) const
+    {
+	return i >= 0 && j >= 0 && i < w && j < h && bounds[j*w+i] >= 0;
+    }
+
+    // Protect both one-sided derivatives over the whole interval
+    // if the Bernstein cone test cannot rule out a sharp subarc.
+    bool smooth_interval(const ON_NurbsSurface &net, GridJoint joint, double peak) const
+    {
+	Curve edge,left,right;
+	for (int i = 0; i < order; ++i) {
+	    int k = joint.mid+i*joint.along;
+	    edge[i] = point(net,k);
+	    left[i] = point(net,k-joint.across);
+	    right[i] = point(net,k+joint.across);
+	}
+	Normals x,y;
+	return normal_controls(edge,left,guard,x) && normal_controls(edge,right,guard,y) &&
+	    bounded_angle(x,y,peak);
+    }
+
+    bool prepare(double peak)
+    {
+	const int count = stride*s.CVCount(1);
+	radius.assign(count,budget);
+	locked.assign(count,false);
+	column.assign(count,-1);
+	for (int i = 0; i < count; ++i)
+	    guard = std::max(guard,projection_roundoff*point(s,i).MaximumCoordinate());
+
+	// Clamp every incident control to the smallest remaining cell
+	// allowance. Pin the trace and first inward row along the entire
+	// rim, including reentrant corners and internal trim lines.
+	for (int j = 0; j < h; ++j) {
+	    for (int i = 0; i < w; ++i) {
+		const int start = p*(j*stride+i);
+		const bool used = active(i,j);
+		const double slack = used ? budget-bounds[j*w+i]-guard : 0;
+		const bool west = active(i-1,j), south = active(i,j-1);
+		const bool east = active(i+1,j), north = active(i,j+1);
+		if (used && west)
+		    joints.push_back({start,stride,1});
+		if (used && south)
+		    joints.push_back({start,1,stride});
+		for (int u = 0; u <= p; ++u)
+		    for (int v = 0; v <= p; ++v) {
+			const bool fixed = (!west && u < 2) || (!south && v < 2) ||
+			    (!east && u > p-2) || (!north && v > p-2);
+			const int k = start+u+stride*v;
+			if (used && fixed)
+			    locked[k] = true;
+			auto &r = radius[k];
+			r = fixed ? 0 : std::min(r,slack);
+		    }
+	    }
+	}
+	if (peak > 0) {
+	    auto protect = [&](GridJoint joint) {
+		if (smooth_interval(s,joint,peak))
+		    return false;
+		for (int i = 0; i < order; ++i) {
+		    int k = joint.mid+i*joint.along;
+		    radius[k] = radius[k-joint.across] = radius[k+joint.across] = 0;
+		}
+		return true;
+	    };
+	    joints.erase(std::remove_if(joints.begin(),joints.end(),protect),joints.end());
+	}
+	for (int i = 0; i < count; ++i) {
+	    if (radius[i] > guard) {
+		column[i] = columns;
+		columns += 3;
+	    }
+	}
+	return columns && !joints.empty();
+    }
+
+    ON_3dPoint point(const ON_NurbsSurface &surface, int k) const
+    {
+	return ON_3dPoint(surface.CV(k%stride,k/stride));
+    }
+
+    // All knots are fully split. Evaluate one Bernstein interval,
+    // including its two one-sided limits at lattice vertices.
+    bool sample(const ON_NurbsSurface &surface, const GridJoint &joint, double t,
+	    double &angle, int row = -1, double weight = 0,
+	    std::vector<Eigen::Triplet<double>> *entries = nullptr) const
+    {
+	const double a = 1-t;
+	double basis[] = {a*a,2*a*t,t*t,0};
+	double deriv[] = {-2*a,2*(a-t),2*t,0};
+	if (p == degree) {
+	    for (int i = degree; i > 0; --i) {
+		deriv[i] = degree*(basis[i-1]-basis[i]);
+		basis[i] = a*basis[i]+t*basis[i-1];
+	    }
+	    deriv[0] = -degree*basis[0];
+	    basis[0] *= a;
+	}
+
+	ON_3dVector tangent = ON_3dVector::ZeroVector;
+	ON_3dVector left = tangent, right = tangent;
+	const auto origin = point(surface,joint.mid);
+	for (int i = 0; i <= p; ++i) {
+	    const int k = joint.mid+i*joint.along;
+	    const auto m = point(surface,k);
+	    tangent += (m-origin)*deriv[i];
+	    left += (m-point(surface,k-joint.across))*basis[i];
+	    right += (point(surface,k+joint.across)-m)*basis[i];
+	}
+	const double speed = tangent.Length();
+	if (!(speed > guard) || !tangent.Unitize())
+	    return false;
+	auto x = ON_CrossProduct(tangent,left), y = ON_CrossProduct(tangent,right);
+	const double hx = x.Length(), hy = y.Length();
+	if (!(hx > guard && hy > guard) || !x.Unitize() || !y.Unitize() || x*y <= 0)
+	    return false;
+	angle = std::atan2(ON_CrossProduct(x,y)*tangent,x*y);
+	if (!entries)
+	    return true;
+
+	x /= hx;
+	y /= hy;
+	const auto skew = (x*(left*tangent)-y*(right*tangent))/speed;
+	auto append = [&](int k, const ON_3dVector &gradient) {
+	    if (column[k] < 0)
+		return;
+	    for (int d = 0; d < 3; ++d)
+		entries->emplace_back(row,column[k]+d,weight*radius[k]*gradient[d]);
+	};
+	for (int i = 0; i <= p; ++i) {
+	    const int k = joint.mid+i*joint.along;
+	    append(k-joint.across,x*basis[i]);
+	    append(k+joint.across,y*basis[i]);
+	    append(k,skew*deriv[i]-(x+y)*basis[i]);
+	}
+	return true;
+    }
+
+    // A smaller jump can conceal a ripple just inside a span. Penalize
+    // second differences of the displacement within each Bezier row.
+    // Normalize by local spacing for a dimensionless slope change, and
+    // average over parallel rows. Never bridge a protected crease.
+    bool bending(std::vector<Eigen::Triplet<double>> &entries, int &row) const
+    {
+	for (int j = 0; j < h; ++j) {
+	    for (int i = 0; i < w; ++i) {
+		if (!active(i,j))
+		    continue;
+		const int base = p*(i+stride*j);
+		for (int along : {1,stride}) {
+		    const int across = along == 1 ? stride : 1;
+		    for (int u = 1; u < p; ++u) {
+			for (int v = 0; v <= p; ++v) {
+			    const int k = base + u*along + v*across;
+			    const int a = k-along, b = k+along;
+			    if (column[a] < 0 && column[k] < 0 && column[b] < 0)
+				continue;
+			    const double span = point(s,a).DistanceTo(point(s,b));
+			    if (!(span > guard))
+				return false;
+			    const double weight = 2/(span*std::sqrt(double(p+1)));
+			    for (int q : {a,k,b}) {
+				if (column[q] < 0)
+				    continue;
+				double scale = (q == k ? -2 : 1)*weight*radius[q];
+				for (int d = 0; d < 3; ++d)
+				    entries.emplace_back(row+d,column[q]+d,scale);
+			    }
+			    row += 3;
+			}
+		    }
+		}
+	    }
+	}
+	return true;
+    }
+
+    bool solve(Eigen::VectorXd &step, bool fair) const
+    {
+	const int rows = int(joints.size())*order;
+	std::vector<Eigen::Triplet<double>> entries;
+	Eigen::VectorXd rhs(rows);
+	const Quadrature rule;
+	int row = 0;
+	for (const auto &joint : joints) {
+	    for (int i = 0; i < order; ++i, ++row) {
+		double angle;
+		if (!sample(s,joint,rule.node[i],angle,row,rule.weight[i],&entries))
+		    return false;
+		rhs[row] = -rule.weight[i]*angle;
+	    }
+	}
+	// Penalize consuming an entire allowance as in the two-face fit.
+	// Extra bending equations have zero target displacement.
+	const double penalty = rhs.squaredNorm()/(columns/3);
+	if (!(penalty > ON_SQRT_EPSILON*ON_SQRT_EPSILON))
+	    return false;
+	using Matrix = Eigen::SparseMatrix<double>;
+	if (fair && !bending(entries,row))
+	    return false;
+	Matrix a(row,columns);
+	a.setFromTriplets(entries.begin(),entries.end());
+	Eigen::SimplicialLDLT<Matrix> solver;
+	solver.setShift(penalty);
+	if (fair) {
+	    solver.compute(a.transpose()*a);
+	    if (solver.info() != Eigen::Success)
+		return false;
+	    step = solver.solve(a.topRows(rows).transpose()*rhs);
+	} else {
+	    // The dual system is smaller for the conversion-only fit.
+	    solver.compute(a*a.transpose());
+	    if (solver.info() != Eigen::Success)
+		return false;
+	    step = a.transpose()*solver.solve(rhs);
+	}
+	return solver.info() == Eigen::Success && step.allFinite();
+    }
+
+    struct Score {
+	double energy = 0;
+	double peak = 0;
+	double corners = 0;
+    };
+
+    // Check between the quadrature nodes as well. Pinned corners can
+    // dominate the peak and conceal an increase inside the spans.
+    bool measure(const ON_NurbsSurface &surface, Score &score) const
+    {
+	constexpr int intervals = 4*order;
+	for (const auto &joint : joints) {
+	    double angle;
+	    for (int end : {0,1}) {
+		if (!sample(surface,joint,end,angle))
+		    return false;
+		score.corners = std::max(score.corners,std::abs(angle));
+	    }
+	    for (int i = 0; i < intervals; ++i) {
+		if (!sample(surface,joint,(i+0.5)/intervals,angle))
+		    return false;
+		score.peak = std::max(score.peak,std::abs(angle));
+		score.energy += angle*angle;
+	    }
+	}
+	return true;
+    }
+
+    // With one fewer copy of a unit break, inserting it again
+    // replaces the middle control M by (L+R)/2. A whole quadratic
+    // break can also disappear if the two spans are halves of the
+    // same Bezier polynomial. Both cases require L-2M+R = 0.
+    struct Change {
+	int index;
+	ON_3dPoint value;
+    };
+
+    bool project_line(const ON_NurbsSurface &net, int d, int line, bool whole,
+	    std::vector<Change> &changes) const
+    {
+	const int across = d ? stride : 1;
+	const int along = d ? 1 : stride;
+	for (int j = 0; j < net.CVCount(1-d); ++j) {
+	    const int k = p*line*across+j*along;
+	    const int l = k-across, r = k+across;
+	    const auto left = point(net,l), right = point(net,r), mid = point(net,k);
+	    const auto gap = (left-mid)+(right-mid);
+	    const bool mismatch = gap.Length() > guard;
+	    if (mismatch && locked[l] && locked[k] && locked[r])
+		return false;
+	    if (whole) {
+		// Invert midpoint subdivision of [A,T,B]. Each of L,M,R
+		// predicts T with the same weight. Work relative to L
+		// and honor fixed predictions first. Reinsertion checks
+		// agreement if several predictions are fixed.
+		const auto a = left-point(net,l-across);
+		const auto b = (right-left)+(right-point(net,r+across));
+		const auto m = (a+b)*0.5-gap;
+		auto shift = (a+b+m)/3.0;
+		if (locked[l])
+		    shift = a;
+		else if (locked[r])
+		    shift = b;
+		else if (locked[k])
+		    shift = m;
+		changes.push_back({l,left+shift});
+	    } else if (mismatch) {
+		// Least displacement subject to the derivative constraint.
+		// Only L and R survive in the smaller control net.
+		const int weight = (locked[l] ? 0 : 1) + (locked[k] ? 0 : 4) + (locked[r] ? 0 : 1);
+		if (!locked[l])
+		    changes.push_back({l,left-gap/weight});
+		if (!locked[r])
+		    changes.push_back({r,right-gap/weight});
+	    }
+	}
+	return true;
+    }
+
+    using Cuts = std::array<std::vector<int>,2>;
+
+    // Keep the full grid indexing during the search. The trace
+    // control and first knot copy both start at index p*line.
+    bool pack(const ON_NurbsSurface &net, const Cuts &cuts, ON_NurbsSurface &small) const
+    {
+	std::vector<int> keep[2];
+	for (int d : {0,1})
+	    for (int k = 0; k < net.KnotCount(d); ++k)
+		if (k%p >= cuts[d][k/p])
+		    keep[d].push_back(k);
+	const int extra = p-1; // knot count minus control count
+	if (!small.Create(3,false,p+1,p+1,int(keep[0].size())-extra,int(keep[1].size())-extra))
+	    return false;
+	for (int d : {0,1})
+	    for (int k = 0; k < small.KnotCount(d); ++k)
+		if (!small.SetKnot(d,k,net.Knot(d,keep[d][k])))
+		    return false;
+	for (int i = 0; i < small.CVCount(0); ++i)
+	    for (int j = 0; j < small.CVCount(1); ++j)
+		if (!small.SetCV(i,j,ON_3dPoint(net.CV(keep[0][i],keep[1][j]))))
+		    return false;
+	return small.IsValid();
+    }
+
+    bool restore(const ON_NurbsSurface &small, const Cuts &cuts, ON_NurbsSurface &full) const
+    {
+	full = small;
+	for (int d : {0,1}) {
+	    for (int line = 1; line < int(cuts[d].size())-1; ++line)
+		if (cuts[d][line] && !full.InsertKnot(d,line,p))
+		    return false;
+	    if (full.CVCount(d) != s.CVCount(d))
+		return false;
+	}
+	// Intersecting cuts can affect previously projected controls.
+	// Always compare the restored rim to the original grid.
+	for (int k = 0; k < int(locked.size()); ++k)
+	    if (locked[k] && !(point(full,k).DistanceTo(point(s,k)) <= guard))
+		return false;
+	return true;
+    }
+
+    // Each accepted net retains the source indexing, with unused
+    // rows skipped by pack(). Proposals are local, but certification
+    // covers the combined effect of all accepted removals.
+    void simplify(const ON_NurbsSurface &grid, const Score &original, ON_NurbsSurface &net,
+	    ON_NurbsSurface &result) const
+    {
+	Score best = original;
+	Cuts cuts = {std::vector<int>(w+1),std::vector<int>(h+1)};
+	std::vector<Change> changes;
+	for (int d : {0,1}) {
+	    for (int line = 1; line < int(cuts[d].size())-1; ++line) {
+		// Inverse midpoint subdivision requires two intact spans.
+		const int previous = cuts[d][line-1];
+		if (previous == p)
+		    continue;
+		const bool pair = p == 2 && !previous;
+		for (int count = pair ? p : 1; count > 0; --count) {
+		    changes.clear();
+		    if (!project_line(net,d,line,count == p,changes))
+			break;
+		    ON_NurbsSurface adjusted(net), small, full;
+		    for (const auto &c : changes)
+			if (!adjusted.SetCV(c.index%stride,c.index/stride,c.value))
+			    return;
+		    cuts[d][line] = count;
+		    Score score;
+		    if (!pack(adjusted,cuts,small) || !restore(small,cuts,full) ||
+			    !certify(grid,full) || !measure(full,score) ||
+			    score.peak > std::min(best.peak,original.peak)+ON_SQRT_EPSILON ||
+			    score.corners > std::min(best.corners,original.corners)+ON_SQRT_EPSILON ||
+			    score.energy > best.energy) {
+			cuts[d][line] = 0;
+			continue;
+		    }
+		    best = score;
+		    net = std::move(adjusted);
+		    result = std::move(small);
+		    break;
+		}
+	    }
+	}
+    }
+
+    // A freeform face need not have a single projection direction.
+    // Test each changed Bezier panel in its own input tangent frame.
+    bool certify_update(const ON_NurbsSurface &trial, double peak, double &cost) const
+    {
+	cost = 0;
+	for (const auto &joint : joints)
+	    if (!smooth_interval(trial,joint,peak))
+		return false;
+	for (int j = 0; j < h; ++j) {
+	    for (int i = 0; i < w; ++i) {
+		Net before{}, after{};
+		double distance = 0;
+		for (int u = 0; u < order; ++u) {
+		    for (int v = 0; v < order; ++v) {
+			const int k = (degree*j+v)*stride+degree*i+u;
+			before[u][v] = point(s,k);
+			after[u][v] = point(trial,k);
+			distance = std::max(distance,before[u][v].DistanceTo(after[u][v]));
+		    }
+		}
+		if (ZERO(distance))
+		    continue;
+		ON_3dVector axis;
+		ON_3dPoint uv = ON_3dPoint::Origin;
+		for (int d : {0,1}) {
+		    const int k = degree*(d ? j : i);
+		    uv[d] = (s.Knot(d,k)+s.Knot(d,k+degree))*0.5;
+		}
+		if (!active(i,j) || !surface_normal(s,uv,north_east,axis) ||
+			!positive_jacobian(before,axis) || !positive_jacobian(after,axis))
+		    return false;
+		cost = std::max(cost,distance+guard);
+	    }
+	}
+	return cost > 0 && cost <= budget;
+    }
+
+    bool certify(const ON_NurbsSurface &source, const ON_NurbsSurface &trial) const
+    {
+	auto cv = [&](int i, int j) { return ON_3dPoint(source.CV(i,j)); };
+	ON_3dVector axis = ON_3dVector::ZeroVector;
+	for (int i = 0; i < w; ++i)
+	    for (int j = 0; j < h; ++j)
+		axis += ON_CrossProduct(cv(i+1,j+1)-cv(i,j),cv(i,j+1)-cv(i+1,j));
+	if (!axis.Unitize())
+	    return false;
+	for (int j = 0; j < h; ++j) {
+	    for (int i = 0; i < w; ++i) {
+		Net net{}, original{};
+		for (int u = 0; u <= p; ++u)
+		    for (int v = 0; v <= p; ++v)
+			if (!trial.GetCV(p*i+u,p*j+v,net[u][v]))
+			    return false;
+		for (int u : {0,1})
+		    for (int v : {0,1})
+			if (!source.GetCV(i+u,j+v,original[u][v]))
+			    return false;
+		net = elevated_panel(net,p,p);
+		if (!positive_jacobian(net,axis))
+		    return false;
+		if (!active(i,j))
+		    continue;
+		original = elevated_panel(original,1,1);
+		double cost = 0;
+		for (int u = 0; u < order; ++u)
+		    for (int v = 0; v < order; ++v)
+			cost = std::max(cost,net[u][v].DistanceTo(original[u][v]));
+		if (!(bounds[i+j*w]+cost+guard <= budget))
+		    return false;
+	    }
+	}
+	return true;
+    }
+};
+
+bool
+smooth_grid_step(const ON_NurbsSurface &grid, const ON_NurbsSurface &seed,
+	const std::vector<double> &bounds, double tolerance, bool remove_knots,
+	double peak, double &cost, ON_NurbsSurface &result)
+{
+    GridFit fit(seed,bounds,tolerance);
+    GridFit::Score initial;
+    Eigen::VectorXd step;
+    if (!fit.prepare(peak) || !fit.measure(seed,initial) || !fit.solve(step,peak > 0))
+	return false;
+    const double target = initial.energy*energy_ratio;
+    constexpr int attempts = 8;
+    double scale = 1;
+    for (int attempt = 0; attempt < attempts; ++attempt, scale *= 0.5) {
+	ON_NurbsSurface trial(seed);
+	for (size_t k = 0; k < fit.column.size(); ++k) {
+	    const int c = fit.column[k];
+	    if (c < 0)
+		continue;
+	    ON_3dVector delta(step[c],step[c+1],step[c+2]);
+	    delta *= (fit.radius[k]*scale/std::max(1.0,delta.Length()));
+	    if (!trial.SetCV(int(k)%fit.stride,int(k)/fit.stride,fit.point(seed,int(k))+delta))
+		return false;
+	}
+	trial.DestroyRuntimeCache();
+	GridFit::Score score;
+	if (!trial.IsValid() || !fit.measure(trial,score) ||
+		score.peak > initial.peak+ON_SQRT_EPSILON ||
+		score.corners > initial.corners+ON_SQRT_EPSILON ||
+		!(score.energy < target) ||
+		!(peak > 0 ? fit.certify_update(trial,peak,cost) : fit.certify(grid,trial)))
+	    continue;
+	ON_NurbsSurface reduced;
+	if (remove_knots)
+	    fit.simplify(grid,score,trial,reduced);
+	result = reduced.CVCount(0) ? std::move(reduced) : std::move(trial);
+	return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool
+simple_uv_loop(const std::vector<ON_2dPoint> &uv, size_t count)
+{
+    if (count < 3 || count > uv.size())
+	return false;
+    std::vector<Curve> rim(count);
+    for (size_t i = 0; i < count; ++i) {
+	const ON_3dPoint a(uv[i]), b(uv[(i+1)%count]);
+	for (int k = 0; k <= degree; ++k)
+	    rim[i][k] = blend(a,b,double(k)/degree);
+    }
+    return simple_rim(rim,projection_roundoff);
+}
+
+bool
+compact_anchored_grid(const ON_NurbsSurface &grid, double guard,
+	ON_NurbsSurface &result, ON_NurbsSurface &full)
+{
+    // TensorAxis measures the derivative jumps on all rows. Unlike
+    // a free tensor fit, no row has any approximation budget left.
+    BicubicPartition data;
+    data.guard = guard;
+    for (int d : {0,1})
+	for (int i = 0; i <= grid.SpanCount(d); ++i)
+	    data.breaks[d].push_back(grid.Knot(d,degree*i));
+    const std::vector<double> weights(grid.SpanCount(0)*grid.SpanCount(1),1.0);
+    ON_NurbsSurface current(grid);
+    for (int d : {0,1}) {
+	const auto &breaks = data.breaks[d];
+	if (breaks.size() <= 2)
+	    continue;
+	const TensorAxis axis(grid,d,data,weights);
+	std::vector<int> copies(breaks.size(),degree);
+	bool changed = false;
+	for (size_t k = 1; k+1 < breaks.size(); ++k) {
+	    for (double jump : axis.jump[k]) {
+		if (jump > guard)
+		    break;
+		--copies[k];
+		changed = true;
+	    }
+	}
+	if (!changed)
+	    continue;
+	ON_NurbsSurface trial;
+	if (!fit_direction(current,d,breaks,copies,trial))
+	    return false;
+	current = std::move(trial);
+    }
+    if (current.CVCount(0) == grid.CVCount(0) && current.CVCount(1) == grid.CVCount(1))
+	return false;
+    full = current;
+    if (!data.restore(full))
+	return false;
+    for (int i = 0; i < grid.CVCount(0); ++i)
+	for (int j = 0; j < grid.CVCount(1); ++j)
+	    if (!(ON_3dPoint(full.CV(i,j)).DistanceTo(ON_3dPoint(grid.CV(i,j))) <= guard))
+		return false;
+    result = std::move(current);
+    return true;
+}
+
+
+bool
+bounded_join(const Curve &edge, const std::array<ON_3dVector,order> &left,
+	const std::array<ON_3dVector,order> &right, double peak)
+{
+    Normals x,y;
+    return normal_controls(edge,left,0,x) && normal_controls(edge,right,0,y) &&
+	bounded_angle(x,y,peak);
+}
+
+bool
+smooth_knot_grid(ON_NurbsSurface &s, const std::vector<double> &mask,
+	double limit, double crease, double &cost)
+{
+    ON_NurbsSurface result;
+    if (!smooth_grid_step(s,s,mask,limit,false,crease,cost,result))
+	return false;
+    s = std::move(result);
+    return true;
+}
+
+bool
+smooth_trimmed_grid(const ON_NurbsSurface &grid, const std::vector<double> &bounds,
+	double tolerance, size_t max_controls, ON_NurbsSurface &result, bool remove_knots)
+{
+    if (!grid.IsValid() || grid.Dimension() != 3 || grid.IsRational() ||
+	    !(tolerance > 0) || !ON_IsValid(tolerance))
+	return false;
+    for (int d : {0,1}) {
+	if (grid.Degree(d) != 1)
+	    return false;
+	for (int k = 0; k < grid.KnotCount(d); ++k)
+	    if (!EQUAL(grid.Knot(d,k),double(k)))
+		return false;
+    }
+    const size_t w = grid.CVCount(0)-1, h = grid.CVCount(1)-1;
+    // Bound the triplet count for Eigen's signed storage indices.
+    // Each cell contributes at most two joints. Each quadrature
+    // node touches three rows of controls with three coordinates.
+    constexpr int entries_per_cell = 2*order*3*order*3;
+    if (bounds.size() != w*h || bounds.size() > size_t(std::numeric_limits<int>::max()/entries_per_cell))
+	return false;
+    for (double prior : bounds)
+	if (!ON_IsValid(prior) || prior > tolerance)
+	    return false;
+
+    for (int p : {2,degree}) {
+	if ((p*w+1)*(p*h+1) > max_controls)
+	    break;
+	ON_NurbsSurface seed(grid);
+	if (!seed.IncreaseDegree(0,p) || !seed.IncreaseDegree(1,p) ||
+		size_t(seed.CVCount(0)) != p*w+1 || size_t(seed.CVCount(1)) != p*h+1)
+	    continue;
+	double cost = 0;
+	if (smooth_grid_step(grid,seed,bounds,tolerance,remove_knots,0,cost,result))
+	    return true;
     }
     return false;
 }

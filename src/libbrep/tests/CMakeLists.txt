@@ -9,7 +9,7 @@ brlcad_addexec(test_brep_assembly assembly.cpp "libbrep" TEST)
 brlcad_add_test(NAME brep_assembly COMMAND test_brep_assembly)
 
 brlcad_addexec(test_brep_fit opennurbs_fit.cpp "libbrep" TEST)
-foreach(case patch junction ellipsoid torus)
+foreach(case patch junction ellipsoid torus regions)
   brlcad_add_test(NAME brep_fit_${case} COMMAND test_brep_fit ${case})
 endforeach()
 
