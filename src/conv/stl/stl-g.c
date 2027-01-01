@@ -327,10 +327,13 @@ Convert_part_ascii(char line[MAX_LINE_SIZE])
 
 			bu_log("\t(%g %g %g)\n", x, y, z);
 		    }
-		    x *= conv_factor;
-		    y *= conv_factor;
-		    z *= conv_factor;
-		    tmp_face[vert_no++] = bg_vert_tree_add(tree, x, y, z, tol.dist_sq);
+		    if (vert_no < 3) {
+			x *= conv_factor;
+			y *= conv_factor;
+			z *= conv_factor;
+			tmp_face[vert_no] = bg_vert_tree_add(tree, x, y, z, tol.dist_sq);
+		    }
+		    vert_no++;
 		} else {
 		    bu_log("Unrecognized line: %s\n", line1);
 		}
