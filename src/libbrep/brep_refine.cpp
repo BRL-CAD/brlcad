@@ -12,14 +12,328 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "brep/refine.h"
 #include "./refine_internal.h"
+
+namespace {
+
+struct Trace {
+    const ON_Surface *face;
+    const ON_Curve *uv;
+    bool reversed;
+    bool flipped;
+
+    explicit Trace(const ON_BrepTrim &trim) :
+	face(trim.Face()), uv(&trim), reversed(trim.m_bRev3d), flipped(trim.Face()->m_bRev) {}
+};
+
+// Trim parameters on neighboring surfaces may travel at different
+// speeds. Compare normals only at matched physical points.
+bool
+trim_normal(const Trace &trace, double fraction, const ON_3dPoint &target,
+	double tolerance, ON_3dVector &normal)
+{
+    const auto &trim = *trace.uv;
+    const auto &domain = trim.Domain();
+    double t = domain.ParameterAt(trace.reversed ? 1-fraction : fraction);
+    const auto *face = trace.face;
+    constexpr int iterations = 16;
+    // A long trim with knots crowded near an endpoint can stall
+    // Newton iteration from the same fractional parameter. Retry
+    // from the nearest coarse sample without relaxing the gap test.
+    constexpr int scan_intervals = 64;
+    // If Newton cycles across a knot, bisect by the sign of the
+    // tangential residual. It can have other stationary points on
+    // curved edges, so only the physical distance can certify a hit.
+    constexpr int bisect = 2*iterations;
+    double lo = domain.Min(), hi = domain.Max();
+    for (int i = 0; i < bisect + std::numeric_limits<double>::digits; ++i) {
+	if (i >= bisect)
+	    t = lo + (hi-lo)/2;
+	if (i == iterations) {
+	    double distance = std::numeric_limits<double>::infinity();
+	    for (int k = 0; k <= scan_intervals; ++k) {
+		const double x = domain.ParameterAt(double(k)/scan_intervals);
+		const auto q = trim.PointAt(x);
+		const double d = face->PointAt(q.x,q.y).DistanceTo(target);
+		if (d < distance) {
+		    t = x;
+		    distance = d;
+		}
+	    }
+	}
+	const auto uv = trim.PointAt(t);
+	ON_3dPoint p;
+	ON_3dVector du, dv;
+	if (!face->Ev1Der(uv.x,uv.y,p,du,dv))
+	    return false;
+	if (p.DistanceTo(target) <= tolerance) {
+	    normal = ON_CrossProduct(du,dv);
+	    if (trace.flipped)
+		normal = -normal;
+	    return normal.Unitize();
+	}
+	const auto d = trim.DerivativeAt(t);
+	const auto v = d.x*du+d.y*dv;
+	if (!(v*v > 0))
+	    return false;
+	const double residual = (target-p)*v;
+	if (i < bisect)
+	    t = std::clamp(t+residual/(v*v),lo,hi);
+	else if (residual > 0)
+	    lo = t;
+	else
+	    hi = t;
+    }
+    return false;
+}
+
+// Only an unambiguous subsegment of an input crease earns a target
+// bend. A nearby parallel seam or a crossing earns no discount.
+struct Features {
+    const std::vector<brep_crease> &creases;
+    ON_RTree index;
+    double tol;
+
+    Features(const std::vector<brep_crease> &input, double tolerance)
+	: creases(input), tol(tolerance)
+    {
+	for (size_t i = 0; i < creases.size(); ++i) {
+	    const auto &edge = creases[i].segment;
+	    ON_BoundingBox box;
+	    box.Set(edge.from);
+	    box.Set(edge.to,true);
+	    const ON_3dVector margin(tol,tol,tol);
+	    index.Insert(box.m_min-margin,box.m_max+margin,int(i));
+	}
+    }
+
+    double angle(ON_3dPoint a, ON_3dPoint b) const
+    {
+	if (creases.empty() || a.DistanceTo(b) <= tol)
+	    return 0;
+	ON_SimpleArray<int> hits;
+	index.Search(a,a,hits);
+	double result = 0;
+	for (int i = 0; i < hits.Count(); ++i) {
+	    const auto &c = creases[hits[i]];
+	    if (c.segment.MinimumDistanceTo(b) > tol || c.segment.MinimumDistanceTo(a) > tol)
+		continue;
+	    if (!ZERO(result))
+		return 0;
+	    result = c.angle;
+	}
+	return result;
+    }
+};
+
+void
+accumulate_jump(brep_seam_score &score, const ON_3dVector &a, const ON_3dVector &b,
+	const ON_3dVector &tangent, double target, double length)
+{
+    const double cosine = a*b;
+    double angle = std::acos(std::clamp(cosine,-1.0,1.0));
+    if (!ZERO(target) && ON_CrossProduct(a,b)*tangent < 0)
+	angle = -angle;
+    score.integral += length*(angle-target)*(angle-target);
+    score.length += length;
+    if (cosine <= 0)
+	score.obtuse_length += length;
+}
+
+// Count internal jumps on both charts and lofts. Only use full
+// parameter rectangles. A trimmed surface can have unused spans
+// beyond its boundary, where the normals have no physical meaning.
+bool
+grid_jumps(const ON_BrepFace &face, const Features &features, brep_seam_score &score)
+{
+    const auto *s = ON_NurbsSurface::Cast(face.SurfaceOf());
+    if (!s || face.LoopCount() != 1)
+	return true;
+    const auto *loop = face.OuterLoop();
+    if (!loop)
+	return false;
+    for (int i = 0; i < loop->TrimCount(); ++i)
+	if (loop->Trim(i)->m_iso < ON_Surface::W_iso)
+	    return true;
+    for (int d : {0,1}) {
+	std::vector<double> spans(s->SpanCount(1-d)+1);
+	if (!s->GetSpanVector(1-d,spans.data()))
+	    return false;
+	for (int i = s->Degree(d); i < s->KnotCount(d)-s->Degree(d); ) {
+	    const double knot = s->Knot(d,i);
+	    const int copies = s->KnotMultiplicity(d,i);
+	    if (copies <= 0)
+		return false;
+	    i += copies;
+	    if (copies < s->Degree(d))
+		continue;
+	    auto point = [&](double t) { return d ? s->PointAt(t,knot) : s->PointAt(knot,t); };
+	    for (size_t j = 1; j < spans.size(); ++j) {
+		const ON_Interval span(spans[j-1],spans[j]);
+		const auto start = point(span.Min()), end = point(span.Max());
+		double target = features.angle(start,end);
+		// Equal endpoints alone cannot identify a curved span as
+		// the original straight feature.
+		if (!ZERO(target) && s->Degree(1-d) > 1) {
+		    std::unique_ptr<ON_Curve> iso(s->IsoCurve(1-d,knot));
+		    if (!iso || !iso->Trim(span) || !iso->IsLinear(features.tol))
+			target = 0;
+		}
+		constexpr int samples = 8;
+		auto prev = start;
+		for (int k = 0; k < samples; ++k) {
+		    const double t = span.ParameterAt((k+0.5)/samples);
+		    const auto q = point(span.ParameterAt(double(k+1)/samples));
+		    ON_3dVector a,b;
+		    // For increasing v, the left span is west. For
+		    // increasing u, the left span is north.
+		    if (!s->EvNormal(d ? t : knot,d ? knot : t,a,d ? 1 : 2) ||
+			    !s->EvNormal(d ? t : knot,d ? knot : t,b,d ? 4 : 1))
+			return false;
+		    accumulate_jump(score,a,b,face.m_bRev ? prev-q : q-prev,target,q.DistanceTo(prev));
+		    prev = q;
+		}
+	    }
+	}
+    }
+    return true;
+}
+
+bool
+sample_edge(const ON_BrepEdge &e, const Trace *left, const Trace *right,
+	double tolerance, brep_seam_score &score, double &arc, double target = 0)
+{
+    // Weight by chord length so splitting an edge does not give
+    // it more influence. Use the same sampling in both layouts.
+    constexpr int sites = 64;
+    arc = 0;
+    auto prev = e.PointAtStart();
+    for (int j = 0; j < sites; ++j) {
+	const double f = (j+0.5)/sites;
+	const auto p = e.PointAt(e.Domain().ParameterAt(f));
+	const auto next = e.PointAt(e.Domain().ParameterAt((j+1.0)/sites));
+	const double w = prev.DistanceTo(next);
+	prev = next;
+	arc += w;
+	if (!left)
+	    continue;
+	ON_3dVector a, c;
+	if (!trim_normal(*left,f,p,tolerance,a) ||
+		!trim_normal(*right,f,p,tolerance,c))
+	    return false;
+	const auto direction = left->reversed == left->flipped ? next-p : p-next;
+	accumulate_jump(score,a,c,direction,target,w);
+    }
+    return std::isfinite(arc) && std::isfinite(score.integral);
+}
+
+} // namespace
+
+// Pair the straightest continuations first. At an extraordinary
+// junction one incoming seam can continue into at most one exit.
+void
+brep_seam_score::junction(const std::vector<ON_3dVector> &rays)
+{
+    constexpr double continuation = 30 * DEG2RAD;
+    const double limit = -std::cos(continuation);
+    if (rays.size() < 3) {
+	if (rays.size() == 2 && rays[0]*rays[1] > limit)
+	    ++bends;
+	return;
+    }
+    std::vector<std::tuple<double,size_t,size_t>> pairs;
+    for (size_t i = 0; i < rays.size(); ++i)
+	for (size_t j = i+1; j < rays.size(); ++j) {
+	    const double dot = rays[i] * rays[j];
+	    if (dot < limit)
+		pairs.emplace_back(dot,i,j);
+	}
+    std::sort(pairs.begin(),pairs.end());
+    std::vector<bool> used(rays.size());
+    size_t remaining = rays.size();
+    for (const auto &pair : pairs) {
+	const size_t i = std::get<1>(pair), j = std::get<2>(pair);
+	if (!used[i] && !used[j]) {
+	    used[i] = used[j] = true;
+	    remaining -= 2;
+	}
+    }
+    ends += remaining;
+}
+
+bool
+brep_seam_score::measure(const ON_Brep &b, double tolerance, bool allow_boundary, bool shape,
+	const std::vector<brep_crease> *reference)
+{
+    *this = brep_seam_score{};
+    const std::vector<brep_crease> empty;
+    Features features(reference ? *reference : empty,tolerance);
+    faces = b.m_F.Count();
+    for (int i = 0; i < faces; ++i) {
+	const auto *s = ON_NurbsSurface::Cast(b.m_F[i].SurfaceOf());
+	if (!s)
+	    return false;
+	controls += size_t(s->CVCount(0))*s->CVCount(1);
+	if (reference && !grid_jumps(b.m_F[i],features,*this))
+	    return false;
+    }
+    std::vector<double> perimeter(shape ? faces : 0);
+    std::vector<std::vector<ON_3dVector>> rays(shape ? b.m_V.Count() : 0);
+    std::vector<bool> rim(rays.size());
+    for (int i = 0; i < b.m_E.Count(); ++i) {
+	const auto &e = b.m_E[i];
+	const bool free_edge = allow_boundary && e.m_ti.Count() == 1;
+	if (free_edge && !shape)
+	    continue;
+	if (!free_edge && e.m_ti.Count() != 2)
+	    return false;
+	double arc;
+	if (free_edge) {
+	    if (!sample_edge(e,nullptr,nullptr,tolerance,*this,arc))
+		return false;
+	} else {
+	    const Trace left(b.m_T[e.m_ti[0]]), right(b.m_T[e.m_ti[1]]);
+	    const double target = reference && e.IsLinear(tolerance) ?
+		features.angle(e.PointAtStart(),e.PointAtEnd()) : 0;
+	    if (!sample_edge(e,&left,&right,tolerance,*this,arc,target))
+		return false;
+	}
+	if (!shape)
+	    continue;
+	// A free edge contributes to patch shape, but a seam is
+	// allowed to end anywhere on an open sheet's boundary.
+	for (int k = 0; k < e.m_ti.Count(); ++k)
+	    perimeter[b.m_T[e.m_ti[k]].Face()->m_face_index] += arc;
+	if (free_edge) {
+	    rim[e.m_vi[0]] = rim[e.m_vi[1]] = true;
+	} else {
+	    rays[e.m_vi[0]].push_back(e.TangentAt(e.Domain().Min()));
+	    rays[e.m_vi[1]].push_back(-e.TangentAt(e.Domain().Max()));
+	}
+    }
+    for (size_t v = 0; v < rays.size(); ++v)
+	if (!rim[v])
+	    junction(rays[v]);
+    // The area-weighted mean of perimeter squared over area
+    // reduces to this norm squared divided by common source area.
+    for (double p : perimeter)
+	perimeter_norm = std::hypot(perimeter_norm,p);
+    if (!std::isfinite(perimeter_norm))
+	return false;
+    if (!(length > 0))
+	return allow_boundary;
+    mean_square = integral/length;
+    return std::isfinite(mean_square);
+}
 
 namespace {
 
@@ -31,6 +345,7 @@ using on_fit::TrimmedRegion;
 constexpr int degree = 3;
 // Limit dense local solves independently of the size of the input shell.
 constexpr int max_cells = 32;
+constexpr size_t max_charts = 32;
 // Allow for subtracting and restoring a local origin in three coordinates.
 constexpr double translation_roundoff = 8*std::numeric_limits<double>::epsilon();
 
@@ -617,8 +932,20 @@ matches_trim(const ON_Brep &b, const ON_BrepTrim &trim, const ON_NurbsSurface &s
 }
 
 bool
+matches_rim(const ON_Brep &b, const Replacement &r, const ON_NurbsSurface &surface, double tol)
+{
+    for (size_t i = 0; i < r.rim.size(); ++i) {
+	const auto &curve = r.fit.trims[i];
+	if (!matches_trim(b,b.m_T[r.rim[i]],surface,ON_2dPoint(curve.PointAtStart()),
+		    ON_2dPoint(curve.PointAtEnd()),tol))
+	    return false;
+    }
+    return true;
+}
+
+bool
 grid_rim(const ON_Brep &b, const std::vector<Grid> &grids, const std::set<int> &removed,
-	double tol, Replacement &r)
+	Replacement &r)
 {
     struct Segment {
 	int trim;
@@ -640,6 +967,8 @@ grid_rim(const ON_Brep &b, const std::vector<Grid> &grids, const std::set<int> &
     }
     if (rim.empty())
 	return false;
+    r.rim.reserve(rim.size());
+    r.fit.trims.reserve(rim.size());
     const int start = rim.begin()->first;
     const auto origin = rim.begin()->second.start;
     auto uv = origin;
@@ -653,8 +982,6 @@ grid_rim(const ON_Brep &b, const std::vector<Grid> &grids, const std::set<int> &
 	    return false;
 	uv = e.end;
 	const auto &trim = b.m_T[e.trim];
-	if (!matches_trim(b,trim,r.fit.surface,e.start,e.end,tol))
-	    return false;
 	r.rim.push_back(e.trim);
 	r.fit.trims.emplace_back();
 	if (!ON_LineCurve(e.start,e.end).GetNurbForm(r.fit.trims.back()))
@@ -714,16 +1041,15 @@ orient_tiles(const ON_Brep &b, const std::vector<Chart> &charts, const Joins &jo
 	const int opposite = (e.u.side+4-turn[e.a]+2)%4;
 	turn[e.b] = (e.v.side+4-opposite)%4;
     }
-    for (size_t i = 0; i < faces.size(); ++i)
-	if (!tiles[i].load(charts[faces[i]],turn[i]))
-	    return false;
     for (auto &e : seams) {
 	e.u.side = (e.u.side+4-turn[e.a])%4;
 	e.v.side = (e.v.side+4-turn[e.b])%4;
 	if ((e.u.side+2)%4 != e.v.side)
 	    return false;
     }
-
+    for (size_t i = 0; i < faces.size(); ++i)
+	if (!tiles[i].load(charts[faces[i]],turn[i]))
+	    return false;
     return true;
 }
 
@@ -756,6 +1082,7 @@ bool
 place_tiles(const std::vector<Tile> &tiles, const std::vector<Seam> &seams,
 	std::vector<Grid> &grids, size_t &shared)
 {
+    grids.reserve(tiles.size());
     for (const auto &t : tiles)
 	grids.emplace_back(t);
     shared = 0;
@@ -825,8 +1152,10 @@ check_layout(const std::vector<Grid> &grids, int w, int h, size_t shared, std::v
     return contacts == shared;
 }
 
+// Ranking uses only span counts. Defer the edge coincidence tests until
+// a proposal can win, then require matches_rim before replacing any face.
 bool
-merge_grid(const ON_Brep &b, const std::vector<Chart> &charts, const std::vector<int> &faces,
+propose_grid(const ON_Brep &b, const std::vector<Chart> &charts, const std::vector<int> &faces,
 	const std::vector<double> &bounds, const Joins &joins,
 	double budget, double tol, double crease, Replacement &r)
 {
@@ -879,7 +1208,7 @@ merge_grid(const ON_Brep &b, const std::vector<Chart> &charts, const std::vector
 	if (!(limit > 0) || !grids[i].within(s,limit))
 	    return false;
     }
-    if (!regular_grid(s,owner,crease) || !grid_rim(b,grids,removed,tol,r))
+    if (!regular_grid(s,owner,crease) || !grid_rim(b,grids,removed,r))
 	return false;
     // within() allows a grid point to use up to the sewing
     // tolerance, including roundoff. Reserve that amount before
@@ -946,7 +1275,7 @@ control_count(const ON_Brep &b)
     return count;
 }
 
-enum class Merge { None, Tensor, Trimmed, Group };
+enum class Merge { None, Tensor, Trimmed, Group, Routed };
 
 double
 grid_cost(const Replacement &r, const std::vector<Chart> &charts)
@@ -968,7 +1297,6 @@ grow_grids(const ON_Brep &b, std::vector<Chart> &charts, const Joins &joins,
 {
     // Bound knot propagation and rejected work locally, even on
     // arbitrarily large connected meshes.
-    constexpr size_t max_charts = 32;
     std::vector<bool> changed(charts.size(),true);
     for (;;) {
 	std::vector<int> group(charts.size(),-1);
@@ -1002,7 +1330,7 @@ grow_grids(const ON_Brep &b, std::vector<Chart> &charts, const Joins &joins,
 	    if (faces.size() > max_charts)
 		continue;
 	    Replacement r;
-	    if (merge_grid(b,charts,faces,bounds,joins,budget,tol,crease,r))
+	    if (propose_grid(b,charts,faces,bounds,joins,budget,tol,crease,r))
 		candidates.emplace(grid_cost(r,charts),std::move(r));
 	}
 	if (candidates.empty())
@@ -1010,7 +1338,8 @@ grow_grids(const ON_Brep &b, std::vector<Chart> &charts, const Joins &joins,
 	std::fill(changed.begin(),changed.end(),false);
 	for (auto &entry : candidates) {
 	    auto &r = entry.second;
-	    if (std::any_of(r.faces.begin(),r.faces.end(),[&](int f) { return changed[f]; }))
+	    if (std::any_of(r.faces.begin(),r.faces.end(),[&](int f) { return changed[f]; }) ||
+		    !matches_rim(b,r,r.fit.surface,tol))
 		continue;
 	    for (int f : r.faces) {
 		changed[f] = true;
@@ -1061,13 +1390,14 @@ merge_charts(const ON_Brep &b, std::vector<Chart> &charts, const Joins &joins,
 	if (mode == Merge::Tensor)
 	    continue;
 	r = Replacement{};
-	if (merge_grid(b,charts,{i,j},bounds,joins,budget,tol,crease,r))
+	if (propose_grid(b,charts,{i,j},bounds,joins,budget,tol,crease,r))
 	    candidates.emplace(grid_cost(r,charts),std::move(r));
     }
     const size_t first = replacements.size();
     for (auto &entry : candidates) {
 	auto &r = entry.second;
-	if (!charts[r.faces[0]].replaced && !charts[r.faces[1]].replaced)
+	if (!charts[r.faces[0]].replaced && !charts[r.faces[1]].replaced &&
+		matches_rim(b,r,r.fit.surface,tol))
 	    accept(r);
     }
     if (mode == Merge::Group && first < replacements.size())
@@ -1086,16 +1416,216 @@ smooth_grid(const ON_Brep &b, const std::vector<Chart> &charts, Replacement &r,
     for (int f : r.faces)
 	controls += charts[f].controls();
     ON_NurbsSurface trial;
-    if (!on_fit::smooth_trimmed_grid(r.fit.surface,r.grid_bounds,budget,controls,trial,remove_knots))
+    if (!on_fit::smooth_trimmed_grid(r.fit.surface,r.grid_bounds,budget,controls,trial,remove_knots) ||
+	    !matches_rim(b,r,trial,tolerance))
 	return false;
-    for (size_t i = 0; i < r.rim.size(); ++i) {
-	const auto &curve = r.fit.trims[i];
-	if (!matches_trim(b,b.m_T[r.rim[i]],trial,ON_2dPoint(curve.PointAtStart()),
-		    ON_2dPoint(curve.PointAtEnd()),tolerance))
-	    return false;
-    }
     r.fit.surface = std::move(trial);
     return true;
+}
+
+// Compare the old and new common cut at matched points on the original
+// 3D edges. The caller also checks the completed shell, including the
+// outside neighbors whose inward derivatives may change in either fit.
+bool
+cut_score(const ON_Brep &b, const Replacement &a, const Replacement &c,
+	double tol, brep_seam_score &score)
+{
+    std::map<int,Trace> first;
+    for (const auto *r : {&a,&c}) {
+	const auto &s = r->fit.surface;
+	score.controls += size_t(s.CVCount(0))*s.CVCount(1);
+	for (size_t i = 0; i < r->rim.size(); ++i) {
+	    const auto &t = b.m_T[r->rim[i]];
+	    Trace trace(t);
+	    trace.face = &s;
+	    trace.uv = &r->fit.trims[i];
+	    if (r == &a) {
+		first.emplace(t.m_ei, trace);
+		continue;
+	    }
+	    const auto it = first.find(t.m_ei);
+	    double arc;
+	    if (it != first.end() &&
+		    !sample_edge(b.m_E[t.m_ei], &it->second, &trace, tol, score, arc))
+		return false;
+	}
+    }
+    return score.length > 0;
+}
+
+// Score both ends of a changed cut together, including incident
+// boundaries of faces outside the pair. Exempt open sheet rims.
+void
+route_junctions(const ON_Brep &b, const std::vector<bool> &active,
+	const std::set<int> &toggle, brep_seam_score &before, brep_seam_score &after)
+{
+    std::set<int> vertices;
+    for (int e : toggle)
+	for (int end : {0,1})
+	    vertices.insert(b.m_E[e].m_vi[end]);
+    for (int v : vertices) {
+	const auto &edges = b.m_V[v].m_ei;
+	std::vector<ON_3dVector> old_rays, new_rays;
+	bool rim = false;
+	for (int k = 0; k < edges.Count(); ++k) {
+	    const int e = edges[k];
+	    const auto &edge = b.m_E[e];
+	    if (edge.m_ti.Count() == 1) {
+		rim = true;
+		break;
+	    }
+	    const auto ray = edge.m_vi[0] == v ?
+		edge.TangentAt(edge.Domain().Min()) : -edge.TangentAt(edge.Domain().Max());
+	    if (active[e])
+		old_rays.push_back(ray);
+	    if (active[e] != bool(toggle.count(e)))
+		new_rays.push_back(ray);
+	}
+	if (!rim) {
+	    before.junction(old_rays);
+	    after.junction(new_rays);
+	}
+    }
+}
+
+struct RouteMove {
+    int from, to;
+    std::vector<int> tiles;
+};
+
+// Rank by removed ends and bends, then by saved chord length. The
+// finished shell comparison uses the fitted splines.
+using RouteMoves = std::multimap<std::pair<size_t,double>,RouteMove,std::greater<>>;
+
+RouteMoves
+route_moves(const ON_Brep &b, const std::vector<Chart> &charts, const Joins &joins,
+	const std::vector<Replacement> &groups, double tol)
+{
+    RouteMoves moves;
+    // Both groups must remain nontrivial. This keeps the same set
+    // of charts in the independent tangent and degree solves.
+    if (groups.size() < 2 || std::none_of(groups.begin(),groups.end(),
+		[](const Replacement &r) { return r.faces.size() > 2; }))
+	return moves;
+    std::vector<int> owner(charts.size(),-1);
+    for (size_t i = 0; i < groups.size(); ++i)
+	for (int f : groups[i].faces)
+	    owner[f] = int(i);
+    std::vector<bool> active(b.m_E.Count(),true);
+    std::vector<double> perimeter(groups.size());
+    std::vector<std::map<int,int>> neighbors(charts.size());
+    auto chord = [&](int e) {
+	const auto &edge = b.m_E[e];
+	return edge.PointAtStart().DistanceTo(edge.PointAtEnd());
+    };
+    for (const auto &item : joins) {
+	const auto &arcs = item.second;
+	if (arcs.size() != 2)
+	    continue;
+	const int i = arcs[0].face, j = arcs[1].face;
+	if (owner[i] < 0 || owner[j] < 0)
+	    continue;
+	active[item.first] = owner[i] != owner[j];
+	neighbors[i][item.first] = j;
+	neighbors[j][item.first] = i;
+    }
+    for (size_t i = 0; i < groups.size(); ++i)
+	for (int t : groups[i].rim)
+	    perimeter[i] += chord(b.m_T[t].m_ei);
+
+    auto propose = [&](int from, int to, const std::vector<int> &tiles) {
+	if (groups[from].faces.size() < tiles.size()+2 ||
+		groups[to].faces.size()+tiles.size() > max_charts)
+	    return;
+	double left = perimeter[from], right = perimeter[to];
+	std::set<int> toggle;
+	for (int f : tiles) {
+	    for (const auto &arc : charts[f].arcs) {
+		const int e = b.m_T[arc.trim].m_ei;
+		const auto it = neighbors[f].find(e);
+		const int other = it == neighbors[f].end() ? -1 : it->second;
+		if (std::find(tiles.begin(),tiles.end(),other) != tiles.end())
+		    continue;
+		const int group = other < 0 ? -1 : owner[other];
+		if (group == from || group == to)
+		    toggle.insert(e);
+		const double d = chord(e);
+		left += group == from ? d : -d;
+		right += group == to ? -d : d;
+	    }
+	}
+	const double saved = perimeter[from]+perimeter[to]-left-right;
+	if (saved < -tol || std::hypot(left,right) > std::hypot(perimeter[from],perimeter[to])+tol)
+	    return;
+	brep_seam_score old_cut, new_cut;
+	route_junctions(b,active,toggle,old_cut,new_cut);
+	if (new_cut.bends > old_cut.bends || new_cut.ends > old_cut.ends)
+	    return;
+	const size_t gain = old_cut.bends-new_cut.bends + old_cut.ends-new_cut.ends;
+	if (gain)
+	    moves.emplace(std::make_pair(gain,saved),RouteMove{from,to,tiles});
+    };
+    for (size_t i = 0; i < groups.size(); ++i) {
+	if (groups[i].faces.size() < 3)
+	    continue;
+	std::set<std::tuple<int,int,int>> tried;
+	for (int f : groups[i].faces) {
+	    for (const auto &item : neighbors[f]) {
+		const int to = owner[item.second];
+		if (to == int(i) || !tried.emplace(to,f,-1).second)
+		    continue;
+		propose(int(i),to,{f});
+		for (const auto &adj : neighbors[f]) {
+		    const int j = adj.second;
+		    if (owner[j] == int(i) && tried.emplace(to,std::min(f,j),std::max(f,j)).second)
+			propose(int(i),to,{f,j});
+		}
+	    }
+	}
+    }
+
+    return moves;
+}
+
+size_t
+route_groups(const ON_Brep &b, const std::vector<Chart> &charts, const Joins &joins,
+	const std::vector<double> &bounds, double budget, double tol, const brep_refine_options &opt,
+	const RouteMoves &moves, std::vector<Replacement> &groups)
+{
+    std::vector<bool> used(groups.size());
+    size_t count = 0;
+    for (const auto &entry : moves) {
+	const auto &m = entry.second;
+	if (used[m.from] || used[m.to])
+	    continue;
+	auto &a = groups[m.from], &c = groups[m.to];
+	std::vector<int> left, right = c.faces;
+	for (int f : a.faces) {
+	    const bool moved = std::find(m.tiles.begin(),m.tiles.end(),f) != m.tiles.end();
+	    (moved ? right : left).push_back(f);
+	}
+	// Always fit from the original control nets and their individual
+	// remaining budgets. Never fit to the already smoothed supports.
+	Replacement l, r;
+	if (!propose_grid(b,charts,left,bounds,joins,budget,tol,opt.crease,l) ||
+		!propose_grid(b,charts,right,bounds,joins,budget,tol,opt.crease,r) ||
+		!matches_rim(b,l,l.fit.surface,tol) || !matches_rim(b,r,r.fit.surface,tol))
+	    continue;
+	if (opt.smooth) {
+	    smooth_grid(b,charts,l,budget,tol,!opt.keep_knots);
+	    smooth_grid(b,charts,r,budget,tol,!opt.keep_knots);
+	}
+	brep_seam_score before, after;
+	if (!cut_score(b,l,r,tol,after) || !cut_score(b,a,c,tol,before) ||
+		after.controls > before.controls || after.length > before.length+tol ||
+		after.integral > before.integral+tol || after.obtuse_length > before.obtuse_length+tol)
+	    continue;
+	a = std::move(l);
+	c = std::move(r);
+	used[m.from] = used[m.to] = true;
+	++count;
+    }
+    return count;
 }
 
 size_t
@@ -1137,9 +1667,10 @@ smooth_joins(const ON_Brep &b, std::vector<Chart> &charts, const Joins &joins,
 // a sharp or unsupported interval locks its entire basis support.
 size_t
 smooth_rows(std::vector<Chart> &charts, const Joins &joins,
-	std::vector<double> &bounds, double budget, double tolerance)
+	std::vector<double> &bounds, double budget, double tolerance,
+	std::vector<on_fit::TangentArcs> &arcs)
 {
-    std::vector<on_fit::TangentArcs> arcs(charts.size());
+    arcs.resize(charts.size());
     for (const auto &item : joins) {
 	const auto &pair = item.second;
 	if (pair.size() != 2 || pair[0].face == pair[1].face)
@@ -1173,7 +1704,7 @@ bool
 refine(ON_Brep &out, const ON_Brep &source, const std::vector<brep_patch> &patches,
 	const std::vector<bool> &sharp, std::vector<double> bounds,
 	const brep_refine_options &opt, double budget, double tolerance, Merge merge,
-	bu_vls *log)
+	bu_vls *log, ON_Brep *reduced)
 {
     ON_Brep b(source);
     std::vector<Chart> charts(patches.size());
@@ -1183,28 +1714,40 @@ refine(ON_Brep &out, const ON_Brep &source, const std::vector<brep_patch> &patch
 
     std::vector<Replacement> replacements;
     if (merge != Merge::None)
-	merge_charts(b, charts, joins, bounds, budget, tolerance, opt.crease, merge, replacements);
+	merge_charts(b, charts, joins, bounds, budget, tolerance, opt.crease,
+		merge == Merge::Routed ? Merge::Group : merge, replacements);
+    RouteMoves moves;
+    if (merge == Merge::Routed) {
+	moves = route_moves(b,charts,joins,replacements,tolerance);
+	if (moves.empty())
+	    return false;
+    }
     const size_t unions = replacements.size();
+    size_t grids = 0, irregular = 0, rows = 0;
+    if (opt.smooth)
+	for (auto &r : replacements)
+	    smooth_grid(b,charts,r,budget,tolerance,!opt.keep_knots);
+    if (!moves.empty()) {
+	const size_t routed = route_groups(b,charts,joins,bounds,budget,tolerance,opt,moves,replacements);
+	if (!routed)
+	    return false;
+	bu_vls_printf(log,"Rerouted chart boundaries: %zu\n",routed);
+    }
     size_t merged = 0, groups = 0, largest = 0, padding = 0;
     for (const auto &r : replacements) {
 	merged += r.faces.size()-1;
+	if (!r.grid_bounds.empty() && (r.fit.surface.Degree(0) > 1 || r.fit.surface.Degree(1) > 1)) {
+	    ++grids;
+	    if (r.padding)
+		++irregular;
+	}
 	if (r.faces.size() > 2) {
 	    ++groups;
 	    padding += r.padding;
 	}
 	largest = std::max(largest,r.faces.size());
     }
-    size_t smoothed = 0, grids = 0, irregular = 0, rows = 0;
-    if (opt.smooth) {
-	for (auto &r : replacements) {
-	    if (smooth_grid(b,charts,r,budget,tolerance,!opt.keep_knots)) {
-		++grids;
-		if (r.padding)
-		    ++irregular;
-	    }
-	}
-	smoothed = smooth_joins(b,charts,joins,bounds,budget,tolerance,0);
-    }
+    const size_t smoothed = opt.smooth ? smooth_joins(b,charts,joins,bounds,budget,tolerance,0) : 0;
     size_t compacted = 0;
     if (opt.tensor) {
 	for (int i = 0; i < b.m_F.Count(); ++i) {
@@ -1229,28 +1772,56 @@ refine(ON_Brep &out, const ON_Brep &source, const std::vector<brep_patch> &patch
 
     // Preserve knot reduction opportunities. The old trim intervals
     // and budgets remain authoritative only for unreplaced charts.
+    std::vector<on_fit::TangentArcs> arcs;
     if (opt.smooth)
-	rows = smooth_rows(charts,joins,bounds,budget,tolerance);
-    if (!replacements.empty() || compacted || smoothed || rows) {
+	rows = smooth_rows(charts,joins,bounds,budget,tolerance,arcs);
+    auto finish = [&](ON_Brep &candidate) {
 	for (const auto &r : replacements)
-	    if (!replace(b, r))
+	    if (!replace(candidate, r))
 		return false;
-	if (!replacements.empty() && !b.Compact())
+	if (!replacements.empty() && !candidate.Compact())
 	    return false;
-	b.DestroyRuntimeCache();
-	b.SetTrimTypeFlags();
-	b.SetTrimIsoFlags();
-	b.SetTrimTolerances(false);
-	b.SetTrimBoundingBoxes(false);
+	candidate.DestroyRuntimeCache();
+	candidate.SetTrimTypeFlags();
+	candidate.SetTrimIsoFlags();
+	candidate.SetTrimTolerances(false);
+	candidate.SetTrimBoundingBoxes(false);
 	bool oriented = false, open = false;
-	if (!brep_set_edge_endpoint_tolerances(b, tolerance) ||
-		!b.IsValid() || !b.IsValidTopology() || !b.IsValidGeometry() ||
-		!b.IsValidTolerancesAndFlags() || !b.IsManifold(&oriented, &open) ||
-		!oriented || open == out.IsSolid() || b.IsSolid() != out.IsSolid())
+	if (!brep_set_edge_endpoint_tolerances(candidate, tolerance) ||
+		!candidate.IsValid() || !candidate.IsValidTopology() || !candidate.IsValidGeometry() ||
+		!candidate.IsValidTolerancesAndFlags() || !candidate.IsManifold(&oriented, &open) ||
+		!oriented || open == out.IsSolid() || candidate.IsSolid() != out.IsSolid())
 	    return false;
-	if (brep_simplify_planar_patches(b, tolerance) < 0 ||
-		b.m_F.Count() > out.m_F.Count() || control_count(b) > control_count(out))
+	if (on_fit::simplify_valid_planar_patches(candidate, tolerance) < 0 ||
+		candidate.m_F.Count() > out.m_F.Count() || control_count(candidate) > control_count(out))
 	    return false;
+	return true;
+    };
+
+    if (!replacements.empty() || compacted || smoothed || rows) {
+	// Work in assembly order while the per-face bounds and the
+	// tangent intervals still refer to the original charts.
+	std::unique_ptr<ON_Brep> smaller;
+	if (reduced && opt.tensor && opt.smooth && !opt.keep_knots) {
+	    for (int i = 0; i < b.m_F.Count(); ++i) {
+		const auto &c = charts[i];
+		if (c.planar || c.replaced || c.cells() < 2)
+		    continue;
+		ON_NurbsSurface trial;
+		if (!on_fit::reduce_tangent_grid(*c.s,arcs[i],bounds[i],budget,tolerance,trial))
+		    continue;
+		if (!smaller)
+		    smaller = std::make_unique<ON_Brep>(b);
+		auto *support = ON_NurbsSurface::Cast(smaller->m_S[smaller->m_F[i].m_si]);
+		if (support)
+		    *support = std::move(trial);
+	    }
+	}
+	if (!finish(b))
+	    return false;
+	if (smaller && finish(*smaller) && smaller->m_F.Count() == b.m_F.Count() &&
+		control_count(*smaller) < control_count(b))
+	    *reduced = *smaller;
 	out = b;
     }
     bu_vls_printf(log, "Refinement: %zu merged, %zu reduced, %zu smoothed\n",
@@ -1264,27 +1835,58 @@ refine(ON_Brep &out, const ON_Brep &source, const std::vector<brep_patch> &patch
     return true;
 }
 
+bool
+refinement_ready(ON_Brep &out, const std::vector<brep_patch> &patches,
+	const std::vector<double> &bounds, double budget, double tolerance, bu_vls *log, ON_Brep *reduced)
+{
+    if (reduced == &out)
+	return false;
+    if (reduced)
+	reduced->Destroy();
+    if (!log || bounds.size() != patches.size() || patches.size() != size_t(out.m_F.Count()) ||
+	    !(budget > 0 && tolerance > 0) || !out.IsValid())
+	return false;
+    for (double bound : bounds)
+	if (!(bound >= 0 && bound <= budget))
+	    return false;
+    return true;
+}
+
 } // namespace
 
+bool
+brep_route_shell(ON_Brep &out, const std::vector<brep_patch> &patches,
+	const std::vector<bool> &sharp, const std::vector<double> &bounds,
+	const brep_refine_options &opt, double budget, double tolerance, bu_vls *log, ON_Brep *reduced)
+{
+    if (!refinement_ready(out,patches,bounds,budget,tolerance,log,reduced) || !opt.tensor)
+	return false;
+    // refine takes its own working copy before touching the output.
+    return refine(out,out,patches,sharp,bounds,opt,budget,tolerance,Merge::Routed,log,reduced);
+}
 
 void
 brep_refine_shell(ON_Brep &out, const std::vector<brep_patch> &patches,
 	const std::vector<bool> &sharp, const std::vector<double> &bounds,
 	const brep_refine_options &opt, double budget, double tolerance, bu_vls *log)
 {
-    if (!log || bounds.size() != patches.size() || patches.size() != size_t(out.m_F.Count()) ||
-	    !(budget > 0 && tolerance > 0) || !out.IsValid())
+    brep_refine_shell(out,patches,sharp,bounds,opt,budget,tolerance,log,nullptr);
+}
+
+void
+brep_refine_shell(ON_Brep &out, const std::vector<brep_patch> &patches,
+	const std::vector<bool> &sharp, const std::vector<double> &bounds,
+	const brep_refine_options &opt, double budget, double tolerance, bu_vls *log, ON_Brep *reduced)
+{
+    if (!refinement_ready(out,patches,bounds,budget,tolerance,log,reduced))
 	return;
-    for (double bound : bounds)
-	if (!(bound >= 0 && bound <= budget))
-	    return;
     // Compare like with like. Reordering faces during compaction can
     // change which planar neighborhoods simplify successfully.
     const ON_Brep source(out);
-    if (brep_simplify_planar_patches(out, tolerance) < 0)
+    if (on_fit::simplify_valid_planar_patches(out, tolerance) < 0)
 	bu_vls_printf(log, "Kept original planar patches\n");
     auto attempt = [&](Merge mode) {
-	return refine(out, source, patches, sharp, bounds, opt, budget, tolerance, mode, log);
+	return refine(out, source, patches, sharp, bounds, opt, budget, tolerance, mode, log, reduced);
     };
     // Retry from the original shell so rejected groups cannot
     // invalidate smaller unions that passed on their own.

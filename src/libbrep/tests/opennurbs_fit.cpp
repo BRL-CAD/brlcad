@@ -193,6 +193,131 @@ fit_network(Layout layout)
 	brep.m_V.Count() - brep.m_E.Count() + brep.m_F.Count() == (cube ? 2 : 0);
 }
 
+// Raise one generator of a capped cylinder over just the central
+// interval. Its dihedral is about 54 degrees, tapering below the
+// 45 degree threshold on each neighboring ring.
+bool
+test_loft_rails()
+{
+    constexpr int sectors = 12, bands = 5, middle = bands/2;
+    constexpr double step = 0.7, radius = 1.12, budget = 0.16;
+    constexpr int base = (bands+1)*sectors;
+    enum class Fold { isolated, opposite, persistent };
+    std::vector<std::array<int,3>> triangles;
+    for (int i = 0; i < sectors; ++i) {
+	const int next = (i+1)%sectors;
+	for (int j = 0; j < bands; ++j) {
+	    const int a = j*sectors+i, b = j*sectors+next;
+	    triangles.push_back({a,b,b+sectors});
+	    triangles.push_back({a,b+sectors,a+sectors});
+	}
+	triangles.push_back({base,next,i});
+	triangles.push_back({base+1,bands*sectors+i,bands*sectors+next});
+    }
+    for (auto fold : {Fold::isolated,Fold::opposite,Fold::persistent}) {
+	std::vector<ON_3dPoint> points;
+	for (int j = 0; j <= bands; ++j) {
+	    const bool raised = j == middle || j == middle+1 || fold == Fold::persistent;
+	    for (int i = 0; i < sectors; ++i) {
+		const double angle = 2*ON_PI*i/sectors;
+		const bool ridge = !i || (fold == Fold::opposite && i == sectors/2);
+		const double r = raised && ridge ? radius : 1.0;
+		points.emplace_back(r*std::cos(angle),r*std::sin(angle),step*j);
+	    }
+	}
+	points.emplace_back(0,0,0);
+	points.emplace_back(0,0,step*bands);
+	for (auto knots : {brep_anchor_knots::keep,brep_anchor_knots::adaptive}) {
+	    ON_Brep b;
+	    brep_anchor_result report;
+	    const bool ok = brep_fit_anchored(b,points,triangles,budget,45,seam_tol,report,true,knots,true);
+	    if (fold == Fold::persistent) {
+		if (ok || b.m_F.Count())
+		    return false;
+		continue;
+	    }
+	    if (!ok || !b.IsValid() || !b.IsSolid() || report.bound > budget)
+		return false;
+	    if (fold == Fold::opposite) {
+		if (report.lofts != 2 || report.loft_cells != sectors*(bands-1))
+		    return false;
+		continue;
+	    }
+	    if (report.lofts != 1 || report.loft_cells != sectors*bands)
+		return false;
+	    const auto *s = ON_NurbsSurface::Cast(b.m_F[0].SurfaceOf());
+	    if (!s || !s->IsClosed(0) || s->SpanCount(1) != bands)
+		return false;
+	    double v[bands+1];
+	    if (!s->GetSpanVector(1,v))
+		return false;
+	    // Find the rail independently of seam position and grid direction.
+	    const double mid = (v[middle]+v[middle+1])/2;
+	    const ON_3dPoint center(radius,0,step*(middle+0.5));
+	    const double theta = 2*ON_PI/sectors;
+	    const double bend = 2*std::atan2(radius-std::cos(theta),std::sin(theta));
+	    // An internal knot still contributes to the smoothness
+	    // score. A matching signed feature discounts only the bend
+	    // of that span. Reversing the fold must make it worse.
+	    const auto &lo = points[middle*sectors];
+	    const auto &hi = points[(middle+1)*sectors];
+	    std::vector<brep_crease> features;
+	    brep_seam_score plain, matched, opposite;
+	    if (!plain.measure(b,seam_tol,false,false,&features))
+		return false;
+	    features.push_back({ON_Line(lo,hi),bend});
+	    if (!matched.measure(b,seam_tol,false,false,&features))
+		return false;
+	    features.front().angle = -bend;
+	    if (!opposite.measure(b,seam_tol,false,false,&features) ||
+		    !(matched.integral < plain.integral && plain.integral < opposite.integral) ||
+		    !EQUAL(plain.obtuse_length,matched.obtuse_length))
+		return false;
+	    bool found = false;
+	    for (int k = degree; k < s->KnotCount(0)-degree; ++k) {
+		const double u = s->Knot(0,k);
+		if (s->PointAt(u,mid).DistanceTo(center) > seam_tol)
+		    continue;
+		ON_3dVector a,bn;
+		if (s->KnotMultiplicity(0,k) != degree ||
+			!s->EvNormal(u,mid,a,1) || !s->EvNormal(u,mid,bn,2) ||
+			std::abs(a*bn-std::cos(bend)) > seam_tol)
+		    return false;
+		for (double t : {0.0,0.25,0.75,1.0}) {
+		    const auto q = s->PointAt(u,v[middle]+t*(v[middle+1]-v[middle]));
+		    if (std::hypot(q.x-radius,q.y) > seam_tol)
+			return false;
+		}
+		found = true;
+		break;
+	    }
+	    if (!found)
+		return false;
+	}
+    }
+    return true;
+}
+
+
+// At the maximum crease setting a shallow fold is still smooth,
+// but a right angle and an obtuse fold must remain feature edges.
+bool
+test_right_angle_limit()
+{
+    const std::vector<std::array<int,3>> triangles = {{0,1,2},{0,2,3},{1,4,5},{1,5,2}};
+    constexpr double budget = 0.001;
+    for (double run : {1.0,ON_SQRT_EPSILON/2,0.0,-1.0}) {
+	const std::vector<ON_3dPoint> points = {ON_3dPoint(0,0,0),ON_3dPoint(1,0,0),
+	    ON_3dPoint(1,1,0),ON_3dPoint(0,1,0),ON_3dPoint(1+run,0,1),ON_3dPoint(1+run,1,1)};
+	ON_Brep b;
+	brep_anchor_result r;
+	if (!brep_fit_anchored(b,points,triangles,budget,90,ON_ZERO_TOLERANCE,r,false) ||
+		!b.IsValid() || r.bound > budget || r.paired != 2 || r.joints != (run > ON_SQRT_EPSILON ? 1u : 0u))
+	    return false;
+    }
+    return true;
+}
+
 /* Split a cubic boundary with de Casteljau. The two fine patches
  * share an edge and the second runs backwards along the coarse side.
  * An off-center split catches accidental assumptions about equal spans. */
@@ -1560,6 +1685,77 @@ test_continuity()
     return !solve(cubic_controls) && fit.surface.Degree(1) == 1 && rim.size() == 6;
 }
 
+// Each tile of this saddle has enough spans to require the grid
+// merger. Protect one segment of the vertical midline. Greedy growth
+// leaves a step in the cut, but transferring tiles can straighten it.
+bool
+test_route()
+{
+    constexpr int width = 4, height = 3, spans = 5;
+    constexpr int count = width*height, n = spans*degree+1;
+    constexpr double twist = 0.04, budget = 0.01;
+    ON_NurbsSurface grid[count];
+    std::vector<brep_patch> patches(count);
+    // Number each tile's north and east sides consecutively.
+    auto north = [](int id) { return 2*id; };
+    auto east = [&](int id) { return north(id)+1; };
+    for (int id = 0; id < count; ++id) {
+	const int x = id%width, y = id/width;
+	auto &s = grid[id];
+	if (!s.Create(3,false,order,order,n,n))
+	    return false;
+	for (int d : {0,1})
+	    for (int k = 0; k < s.KnotCount(d); ++k)
+		if (!s.SetKnot(d,k,k/degree))
+		    return false;
+	for (int i = 0; i < n; ++i) {
+	    for (int j = 0; j < n; ++j) {
+		const double u = x+double(i)/(n-1), v = y+double(j)/(n-1);
+		if (!s.SetCV(i,j,ON_3dPoint(u,v,twist*u*v)))
+		    return false;
+	    }
+	}
+	auto &p = patches[id];
+	p.surface = &s;
+	p.sides[0] = {{y ? north(id-width) : -1,1,true}};
+	p.sides[1] = {{x+1 < width ? east(id) : -1,1,false}};
+	p.sides[2] = {{y+1 < height ? north(id) : -1,1,false}};
+	p.sides[3] = {{x ? east(id-1) : -1,1,true}};
+    }
+    ON_Brep original;
+    if (!brep_assemble_patches(original,patches,seam_tol))
+	return false;
+    brep_refine_options opt;
+    opt.tensor = 1;
+    std::vector<bool> sharp(2*count);
+    sharp[east(width/2-1)] = true;
+    const std::vector<double> prior(count);
+    ON_Brep baseline(original), trial(original);
+    bu_vls log = BU_VLS_INIT_ZERO;
+    brep_refine_shell(baseline,patches,sharp,prior,opt,budget,seam_tol,&log);
+    const bool routed = brep_route_shell(trial,patches,sharp,prior,opt,budget,seam_tol,&log,nullptr);
+    const bool exhausted = brep_route_shell(original,patches,sharp,std::vector<double>(count,budget),
+	    opt,budget,seam_tol,&log,nullptr);
+    bu_vls_free(&log);
+    brep_seam_score before, after;
+    if (!routed || exhausted || original.m_F.Count() != count || !trial.IsValid() ||
+	    !before.measure(baseline,seam_tol,true,true) || !after.measure(trial,seam_tol,true,true) ||
+	    after.faces != 2 || after.bends || !before.bends || after.controls > before.controls ||
+	    !(after.length < before.length && after.perimeter_norm < before.perimeter_norm))
+	return false;
+    int seams = 0;
+    for (int i = 0; i < trial.m_E.Count(); ++i) {
+	const auto &edge = trial.m_E[i];
+	if (edge.m_ti.Count() != 2)
+	    continue;
+	++seams;
+	for (const auto &p : {edge.PointAtStart(),edge.PointAtEnd()})
+	    if (!NEAR_EQUAL(p.x,width/2.0,seam_tol) || !NEAR_EQUAL(p.z,twist*p.x*p.y,seam_tol))
+		return false;
+    }
+    return seams == height;
+}
+
 // Four single-span panels meet at the origin. The only control
 // affecting both smooth sides of a panel is locked by pairwise fits.
 bool
@@ -1619,6 +1815,78 @@ test_joint_rows()
 	return true;
     };
     return check(false,budget/2,true) && check(false,budget,false) && check(true,0,false);
+}
+
+// The first two strips need cubic traces in both directions. The
+// third is ruled across its width. A large translation makes the
+// roundoff guard exceed sewing tolerance without changing the shape.
+bool
+test_strip_reduction()
+{
+    constexpr int spans = 17; // two strips exceed the small tensor solve
+    constexpr double shift = 1.0e6;
+    constexpr double ripple = 0.005;
+    constexpr double budget = 0.1;
+    ON_NurbsSurface strips[3];
+    std::vector<brep_patch> patches(3);
+    for (int k = 0; k < 3; ++k) {
+	auto &s = strips[k];
+	if (!s.Create(3,false,order,order,order,order) ||
+		!s.MakeClampedUniformKnotVector(0,1) || !s.MakeClampedUniformKnotVector(1,1))
+	    return false;
+	for (int i = 0; i < order; ++i) {
+	    const double x = k-1+double(i)/degree;
+	    for (int j = 0; j < order; ++j) {
+		const double h = (k < 2 && i == 1 ? 0.01 : 0) + (j == 1 ? 0.1 : 0);
+		if (!s.SetCV(i,j,ON_3dPoint(shift+x,double(j)/degree,h+0.1*std::max(0.0,-x))))
+		    return false;
+	    }
+	}
+	for (int i = 1; i < spans; ++i)
+	    if (!s.InsertKnot(1,double(i)/spans,degree))
+		return false;
+	// A piecewise linear offset keeps the span boundaries necessary.
+	for (int j = 0; j < s.CVCount(1); ++j) {
+	    const double t = double(j%degree)/degree;
+	    for (int i = 0; i < order; ++i) {
+		ON_3dPoint p;
+		if (!s.GetCV(i,j,p))
+		    return false;
+		p.z += ripple*((j/degree)%2 ? 1-t : t);
+		if (!s.SetCV(i,j,p))
+		    return false;
+	    }
+	}
+	auto &patch = patches[k];
+	patch.surface = &s;
+	for (auto &side : patch.sides)
+	    side.push_back({-1,1});
+	if (k > 0)
+	    patch.sides[3] = {{k-1,1,true}};
+	if (k < 2)
+	    patch.sides[1] = {{k,1,false}};
+    }
+    ON_Brep full, small;
+    if (!brep_assemble_patches(full,patches,seam_tol))
+	return false;
+    brep_refine_options opt;
+    opt.smooth = opt.tensor = 1;
+    bu_vls log = BU_VLS_INIT_ZERO;
+    brep_refine_shell(full,patches,{false,false},{0,0,0},opt,budget,seam_tol,&log,&small);
+    bu_vls_free(&log);
+    if (full.m_F.Count() != 3 || small.m_F.Count() != 3 || !full.IsValid() ||
+	    !small.IsValid() || full.m_E.Count() != small.m_E.Count())
+	return false;
+    for (int k = 0; k < small.m_F.Count(); ++k) {
+	const auto &face = small.m_F[k];
+	if (full.m_F[k].Degree(0) != degree || face.Degree(0) != (k < 2 ? degree : 1) ||
+		face.Degree(1) != degree)
+	    return false;
+    }
+    for (int i = 0; i < full.m_E.Count(); ++i)
+	if (full.m_E[i].EdgeCurveOf()->DataCRC(0) != small.m_E[i].EdgeCurveOf()->DataCRC(0))
+	    return false;
+    return true;
 }
 
 bool
@@ -1790,6 +2058,49 @@ test_trimmed_grid()
 }
 
 bool
+test_loft_reduction()
+{
+    // Uneven station spacing must survive the round trip. The roof
+    // ridge belongs to both end profiles, the other breaks are redundant.
+    constexpr double u[] = {0,0.25,0.5,1}, v[] = {0,0.125,0.375,1};
+    constexpr int n = 4;
+    ON_NurbsSurface grid(3,false,2,2,n,n);
+    for (int i = 0; i < n; ++i) {
+	grid.SetKnot(0,i,u[i]);
+	grid.SetKnot(1,i,v[i]);
+	for (int j = 0; j < n; ++j)
+	    grid.SetCV(i,j,ON_3dPoint(u[i],v[j],0.5*std::min(u[i],1-u[i])));
+    }
+    ON_NurbsSurface smooth(grid), out;
+    if (!smooth.IncreaseDegree(0,2) || !smooth.IncreaseDegree(1,2))
+	return false;
+    constexpr double budget = 0.01, sewing = 1e-9;
+    std::vector<double> prior((n-1)*(n-1),budget/2);
+    auto compact = [&](bool reduce, ON_3dVector axis) {
+	return on_fit::compact_loft_grid(grid,smooth,prior,budget,sewing,axis,reduce,out);
+    };
+    auto matches = [&]() {
+	constexpr int samples = 16;
+	for (int i = 0; i <= samples; ++i)
+	    for (int j = 0; j <= samples; ++j) {
+		const double a = double(i)/samples, b = double(j)/samples;
+		if (grid.PointAt(a,b).DistanceTo(out.PointAt(a,b)) > sewing)
+		    return false;
+	    }
+	return out.IsValid() && out.SpanCount(0) == 2 && out.SpanCount(1) == 1;
+    };
+    const ON_3dVector up(0,0,1);
+    if (!compact(false,up) || !matches() || out.Degree(0) != 2 || out.Degree(1) != 2 ||
+	    !compact(true,up) || !matches() || out.Degree(0) != 1 || out.Degree(1) != 1 ||
+	    compact(true,-up))
+	return false;
+    // No slack even for the numerical guard in one cell. Rejection
+    // must leave the last accepted surface intact.
+    prior.front() = budget;
+    return !compact(true,up) && matches();
+}
+
+bool
 test_grid_removal()
 {
     // The first two spans have collinear rim controls in both
@@ -1824,6 +2135,16 @@ test_grid_removal()
     }
     if (!grid_hull(grid,out,prior,loose,cut,cut))
 	return false;
+
+    // Tighten one cell beside the first v break. Removing the u
+    // break still works, but the crossing removal must recheck
+    // this cell even after the first proposal was certified.
+    prior[n/2] = loose-tight;
+    if (!fit(loose) || out.SpanCount(0) >= n || out.CVCount(1) != count ||
+	    !out.InsertKnot(0,1,2) || out.CVCount(0) != count ||
+	    !grid_hull(grid,out,prior,loose,cut,cut))
+	return false;
+    prior[n/2] = 0;
 
     // A crosswise ridge can permit matching first derivatives
     // without allowing the entire polynomial break to disappear.
@@ -2310,8 +2631,8 @@ main(int argc, char **argv)
     if (BU_STR_EQUAL(argv[1], "regions"))
 	return test_supports() && test_sewn_shell() && test_spherical() ? 0 : 1;
     if (BU_STR_EQUAL(argv[1], "junction"))
-	return test_junction() && test_sharp_box() && test_joint_rows() && test_joint_tangents() &&
-	    test_trimmed_grid() && test_grid_removal() ? 0 : 1;
+	return test_junction() && test_loft_rails() && test_right_angle_limit() && test_sharp_box() && test_route() && test_joint_rows() && test_joint_tangents() &&
+	    test_trimmed_grid() && test_grid_removal() && test_loft_reduction() && test_strip_reduction() ? 0 : 1;
     if (BU_STR_EQUAL(argv[1], "patch"))
 	return test_patch() && test_rational() && test_disk() && test_triangle_seed() && test_disk_seed()
 	    && test_chart_subdivisions() && test_quad_seed() && test_transitions()

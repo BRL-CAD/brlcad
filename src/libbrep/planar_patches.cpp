@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "brep.h"
+#include "./refine_internal.h"
 
 
 namespace {
@@ -328,8 +329,18 @@ int
 brep_simplify_planar_patches(ON_Brep &brep, double tolerance,
 	const std::vector<int> &protected_edges)
 {
+    if (!brep.IsValid())
+	return -1;
+    return on_fit::simplify_valid_planar_patches(brep,tolerance,protected_edges);
+}
+
+
+int
+on_fit::simplify_valid_planar_patches(ON_Brep &brep, double tolerance,
+	const std::vector<int> &protected_edges)
+{
     bool oriented = false, open = false;
-    if (!(std::isfinite(tolerance) && tolerance > 0) || !brep.IsValid() ||
+    if (!(std::isfinite(tolerance) && tolerance > 0) ||
 	    !brep.IsManifold(&oriented, &open) || !oriented)
 	return -1;
     const std::set<int> keep(protected_edges.begin(), protected_edges.end());

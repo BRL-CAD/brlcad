@@ -379,6 +379,19 @@ BREP_EXPORT bool
 smooth_trimmed_grid(const ON_NurbsSurface &grid, const std::vector<double> &bounds,
 	double tolerance, size_t max_controls, ON_NurbsSurface &result, bool remove_knots = true);
 
+/** Compact a smoothed, fully split loft on the original bilinear
+ * grid's possibly nonuniform parameters. The rails run along v.
+ * Preserve all four traces and the inward derivatives on the rails.
+ * Ends must be free or sharp, with any crease checked by the caller.
+ * Bounds are u-fast distance certificates for the bilinear cells.
+ * Recheck the total displacement and projected regularity on those
+ * cells, and compare sampled normal jumps to the unreduced surface.
+ * Return false without changing result if no smaller net qualifies. */
+BREP_EXPORT bool
+compact_loft_grid(const ON_NurbsSurface &grid, const ON_NurbsSurface &smooth,
+	const std::vector<double> &bounds, double tolerance, double sewing,
+	ON_3dVector axis, bool lower_degree, ON_NurbsSurface &result);
+
 /** Sufficient control hull test for a positive projected Jacobian
  * throughout a unit-domain polynomial bicubic Bezier surface.
  * False includes inconclusive subdivision and invalid inputs. */

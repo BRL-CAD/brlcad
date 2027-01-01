@@ -19,6 +19,11 @@
 
 namespace on_fit {
 
+// For refinement immediately after ON_Brep::IsValid(). No edits may
+// intervene. Manifold checks and validation of changed results stay here.
+int simplify_valid_planar_patches(ON_Brep &brep, double tolerance,
+	const std::vector<int> &protected_edges = {});
+
 // Conservative coordinate roundoff for basis changes and projections.
 constexpr double projection_roundoff = 256*std::numeric_limits<double>::epsilon();
 
@@ -85,7 +90,7 @@ bool bounded_join(const std::array<ON_3dPoint,4> &edge,
 // Remove redundant knot copies from a fully split anchored grid.
 // Bound roundoff by reinsertion against every original control.
 bool compact_anchored_grid(const ON_NurbsSurface &grid, double guard,
-	ON_NurbsSurface &result, ON_NurbsSurface &full);
+	const std::vector<bool> &protected_u, ON_NurbsSurface &result, ON_NurbsSurface &full);
 
 // Fully split, polynomial bicubic panels. Mask is zero on active
 // spans, negative outside trims. Crease is a unit normal chord.
@@ -106,6 +111,11 @@ struct TangentMove {
 
 using TangentArcs = std::vector<TangentArc>;
 using TangentMoves = std::vector<TangentMove>;
+
+// Test a lower-degree representation after the tangent fit. Keep
+// the full UV partition and check all original span allowances.
+bool reduce_tangent_grid(const ON_NurbsSurface &s, const TangentArcs &arcs,
+	double prior, double budget, double sewing, ON_NurbsSurface &out);
 
 // Solve all first interior rows against common planes sampled on
 // paired knot intervals. Boundary rows are never variables.

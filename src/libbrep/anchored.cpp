@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -77,6 +78,7 @@ struct Panel {
     double bound = 0;
     int column = -1;
     double lift = 0;
+    bool fixed_rail = false;
 
     int vars() const { return count == 3 ? 1 : 4; }
     int next(int i) const { return (i+1)%count; }
@@ -113,6 +115,8 @@ struct Shell {
     const std::vector<Tri> &faces;
     const double limit;
     const double guard;
+    bool lofts = false;
+    const std::vector<Vec> *directions = nullptr;
     double peak = 0;
     std::vector<Vec> normals;
     std::map<Key,Edge> edges;
@@ -180,12 +184,15 @@ Shell::prepare(double crease)
 	}
 	return a;
     };
-    const double threshold = std::cos(crease*DEG2RAD);
+    // At the upper limit, roundoff in the two triangle normals
+    // can make a perpendicular crease look slightly acute. Keep
+    // these edges out of the strictly acute continuity solve.
+    const double threshold = std::max(ON_SQRT_EPSILON,std::cos(crease*DEG2RAD)+ON_EPSILON);
     peak = 2*std::sin(0.5*crease*DEG2RAD);
     auto next = [](int c) { return c/3*3+(c+1)%3; };
     for (auto &item : edges) {
 	auto &e = item.second;
-	if (e.second < 0 || !(crease > 0) || normals[e.first/3]*normals[e.second/3] <= threshold+ON_EPSILON)
+	if (e.second < 0 || !(crease > 0) || normals[e.first/3]*normals[e.second/3] <= threshold)
 	    continue;
 	e.smooth = true;
 	parent[root(e.first)] = root(next(e.second));
@@ -315,6 +322,17 @@ surface(const Net &net)
     return s;
 }
 
+// Accumulate Bernstein sums in coordinate order without constructing
+// two temporary OpenNURBS vectors per coefficient.
+inline void
+add_difference(Vec &sum, double weight, const Point &a, const Point &b)
+{
+    sum.x += weight*(a.x-b.x);
+    sum.y += weight*(a.y-b.y);
+    sum.z += weight*(a.z-b.z);
+}
+
+
 bool
 Shell::certify(Panel &p) const
 {
@@ -335,19 +353,22 @@ Shell::certify(Panel &p) const
 	// The sum of endpoint normal departures permits curvature
 	// between samples. The Bernstein envelope vanishes at vertices.
 	double bend = 0;
-	for (int k = 0; k < 3; ++k) {
-	    const auto &e = edges.at(key(t[k],t[(k+1)%3]));
-	    bend = std::max(bend,e.bend());
+	if (!lofts) {
+	    for (int k = 0; k < 3; ++k) {
+		const auto &e = edges.at(key(t[k],t[(k+1)%3]));
+		bend = std::max(bend,e.bend());
+	    }
 	}
 	constexpr int n = 2*degree;
 	for (const auto &row : r.rows) {
 	    const int j = row.copies[1], k = row.copies[2];
 	    Vec delta = -(j*ab+k*ac)/n;
 	    for (size_t q = 0; q < row.weight.size(); ++q)
-		delta += row.weight[q]*(p.net[q]-a);
+		add_difference(delta,row.weight[q],p.net[q],a);
 	    const double d = delta.Length();
-	    const double envelope = row.envelope(bend);
-	    if (!(d <= envelope+guard && d+guard <= limit))
+	    // The relative loft fit uses the component distance budget.
+	    // Only the curvature-adaptive mode adds a local envelope.
+	    if (!(d+guard <= limit) || (!lofts && d > row.envelope(bend)+guard))
 		return false;
 	    p.bound = std::max(p.bound,d+guard);
 	}
@@ -418,6 +439,18 @@ Shell::layout(brep_anchor_result &report)
 }
 
 
+// Prefer quads whose opposite sides track a local branch and
+// whose other two sides follow a cross-section. Squared projections
+// ignore the arbitrary orientation of a skeleton chain. Averaging
+// over corners lets the vote fade at bends and junctions.
+static double
+alignment_cost(const Vec &u, const Vec &v, const Vec &direction)
+{
+    const double a = u*direction, b = v*direction;
+    return std::max(0.0,direction.LengthSquared()-std::abs(a*a-b*b));
+}
+
+
 void
 Shell::pair_panels(std::vector<Panel> &original, brep_anchor_result &report)
 {
@@ -456,7 +489,22 @@ Shell::pair_panels(std::vector<Panel> &original, brep_anchor_result &report)
 	const double mismatch = ((a-b)+(c-d)).Length();
 	const double ac = a.DistanceTo(c), bd = b.DistanceTo(d);
 	const double skew = mismatch <= guard ? std::abs(ac-bd)/(ac+bd) : 0;
-	candidates.emplace(Score{mismatch <= guard ? 0 : mismatch/ac,skew},&e);
+	if (lofts) {
+	    // Keep neighboring ring stations aligned. A short diagonal
+	    // alone can cut across a whole row of rectangular cells.
+	    const double perimeter = a.DistanceTo(b)+b.DistanceTo(c)+c.DistanceTo(d)+d.DistanceTo(a);
+	    double cost = (mismatch+std::abs(ac-bd))/perimeter;
+	    if (directions) {
+		Vec u = (b-a)+(c-d), v = (d-a)+(c-b);
+		if (u.Unitize() && v.Unitize()) {
+		    const int ids[] = {vertex(e.first),vertex(e.first,2),vertex(e.second),vertex(e.second,2)};
+		    for (int id : ids)
+			cost += alignment_cost(u,v,(*directions)[id])/4;
+		}
+	    }
+	    candidates.emplace(Score{cost,skew},&e);
+	} else
+	    candidates.emplace(Score{mismatch <= guard ? 0 : mismatch/ac,skew},&e);
     }
     std::vector<bool> used(faces.size());
     for (const auto &candidate : candidates) {
@@ -516,8 +564,8 @@ partials(const Panel &p, int side, double t, Vec &tangent, Vec &inward)
     for (int k = 0; k < order; ++k) {
 	for (int l = 0; l < degree; ++l) {
 	    const int i = k*order+l, h = l*order+k;
-	    du += degree*dx[l]*y[k]*(p.net[i+1]-p.net[i]);
-	    dv += degree*dy[l]*x[k]*(p.net[h+order]-p.net[h]);
+	    add_difference(du,degree*dx[l]*y[k],p.net[i+1],p.net[i]);
+	    add_difference(dv,degree*dy[l]*x[k],p.net[h+order],p.net[h]);
 	}
     }
     tangent = tx*du+ty*dv;
@@ -697,18 +745,15 @@ energy(const std::vector<Panel> &panels, const Joint &joint, double *maximum = n
 }
 
 
-bool
-fit_joints(Shell &shell, brep_anchor_result &report)
+void
+map_joints(Shell &shell, brep_anchor_result &report)
 {
     auto &panels = shell.panels;
     shell.across.resize(panels.size());
     std::map<Key,Side> first;
     auto &joints = shell.joints;
-    int columns = 0;
     for (int i = 0; i < int(panels.size()); ++i) {
-	Panel &p = panels[i];
-	p.column = columns;
-	columns += p.vars();
+	const Panel &p = panels[i];
 	for (int j = 0; j < p.count; ++j) {
 	    const auto id = key(p.id[j],p.id[p.next(j)]);
 	    auto &edge = shell.edges.at(id);
@@ -733,14 +778,29 @@ fit_joints(Shell &shell, brep_anchor_result &report)
 	    }
 	}
     }
+    report.joints = joints.size();
+}
+
+
+bool
+fit_joints(Shell &shell, brep_anchor_result &report)
+{
+    const auto &joints = shell.joints;
     if (joints.empty())
 	return true;
-    report.joints = joints.size();
+    auto &panels = shell.panels;
+    int columns = 0;
+    for (auto &p : panels) {
+	if (p.fixed_rail)
+	    continue;
+	p.column = columns;
+	columns += p.vars();
+    }
     std::vector<Equation> rows;
     double before = 0;
     for (const auto &j : joints) {
 	equations(panels,j,rows,[&](int i, int k) {
-	    return Motion{panels[i].column+k,panels[i].axis};
+	    return panels[i].fixed_rail ? Motion{} : Motion{panels[i].column+k,panels[i].axis};
 	});
 	before += energy(panels,j);
     }
@@ -751,6 +811,8 @@ fit_joints(Shell &shell, brep_anchor_result &report)
     constexpr int attempts = 8;
     for (size_t i = 0; i < panels.size(); ++i) {
 	const auto &p = panels[i];
+	if (p.fixed_rail)
+	    continue;
 	double step = 1;
 	for (int k = 0; k < attempts; ++k, step *= 0.5) {
 	    Panel candidate = p;
@@ -804,6 +866,14 @@ struct Cell {
 	return p.support_vertex(local(corner));
     }
 
+    Cell neighbor(const Shell &shell, int side) const
+    {
+	const auto &other = shell.across[panel][local(side)];
+	// The mate runs in reverse, so its local side must correspond
+	// to the opposite side of the new grid cell.
+	return {other.panel,(other.side+6-side)%4};
+    }
+
     int index(int u, int v) const
     {
 	switch (rotation) {
@@ -822,10 +892,12 @@ struct Cell {
 struct Region {
     const Shell &shell;
     const Vec axis;
+    bool closed = false;
     int width = 1, height = 1;
     std::vector<Cell> cells;
     std::set<int> anchors;
     std::map<Key,double> cuts;
+    std::vector<bool> protected_u;
     std::array<std::vector<double>,2> parameters;
 
     // Anchor coordinates are shared by every row or column. Normalize
@@ -872,15 +944,13 @@ struct Region {
 	}
     }
 
-    Cell neighbor(Cell c, int side) const
-    {
-	const auto &other = shell.across[c.panel][c.local(side)];
-	// The mate runs in reverse, so its local side must correspond
-	// to the opposite side of the new grid cell.
-	return {other.panel,(other.side+6-side)%4};
-    }
-
     int length(int side) const { return side%2 ? height : width; }
+
+    Vec projection(const Cell &c) const
+    {
+	// No single projection can be regular all the way around a tube.
+	return closed ? shell.panels[c.panel].axis : axis;
+    }
 
     bool grow(int side, std::vector<bool> &used)
     {
@@ -892,14 +962,14 @@ struct Region {
 	std::vector<Cell> row;
 	std::set<int> added;
 	for (int k = 0; k < length(side); ++k) {
-	    const auto c = neighbor(cells[index(side,k)],side);
+	    const auto c = cells[index(side,k)].neighbor(shell,side);
 	    if (c.panel < 0 || used[c.panel] || std::any_of(row.begin(),row.end(),
 			[&](Cell a) { return a.panel == c.panel; }))
 		return false;
 	    if (k) {
 		// Test every transverse contact too. A crease, incompatible
 		// orientation or inconsistent cycle stops the entire row.
-		const auto next = neighbor(row.back(),(side+1)%4);
+		const auto next = row.back().neighbor(shell,(side+1)%4);
 		if (next.panel != c.panel || next.rotation != c.rotation)
 		    return false;
 	    }
@@ -976,6 +1046,215 @@ row_point(Panel &p, int side, int t, int inward)
     const int c = corners_ccw[(side+3)%4];
     auto index = [](int corner) { return (corner&1)+order*(corner>>1); };
     return p.net[degree*index(a)+t*(index(b)-index(a))+inward*(index(c)-index(a))];
+}
+
+
+// An isolated crease ends inside a connected normal fan at each
+// vertex. Keep the endpoint handles shared with the adjoining rings,
+// but match the source tangent plane halfway along the straight rail.
+// The cubic Bernstein weights there are proportional to 1,3,3,1.
+// Pair each inner handle with its nearest endpoint to cancel their
+// combined normal component without changing any boundary curve.
+static bool
+rail_panel(const Shell &shell, int index, int side, Panel &p)
+{
+    p = shell.panels[index];
+    const int a = p.id[side], b = p.id[p.next(side)];
+    const auto &e = shell.edges.at(key(a,b));
+    const Vec &n = shell.normals[(shell.vertex(e.first) == a ? e.first : e.second)/3];
+    for (int k = 1; k < degree; ++k) {
+	auto &handle = row_point(p,side,k,1);
+	const auto &end = row_point(p,side,k == 1 ? 0 : degree,1);
+	handle -= (((handle-shell.points[a])+(end-shell.points[a])/degree)*n)*n;
+    }
+    if (!shell.certify(p))
+	return false;
+    for (int j = 0; j < p.count; ++j) {
+	const int id = shell.edges.at(key(p.id[j],p.id[p.next(j)])).joint;
+	if (id < 0)
+	    continue;
+	const auto &joint = shell.joints[id];
+	const auto &other = joint.a.panel == index ? joint.b : joint.a;
+	if (!shell.compatible(p,j,shell.panels[other.panel],other.side))
+	    return false;
+    }
+    p.fixed_rail = true;
+    return true;
+}
+
+
+// Only the circumferential walk may cross a protected rail. Keep
+// these contacts out of the tangent fit and ordinary chart growth.
+static void
+loft_regions(Shell &shell, std::vector<bool> &used, std::vector<Region> &regions,
+	brep_anchor_result &report)
+{
+    using Row = std::vector<Cell>;
+    const auto &panels = shell.panels;
+    std::vector<std::array<bool,4>> seen(panels.size());
+    std::map<Key,Cell> rails;
+    for (int i = 0; i < int(panels.size()); ++i) {
+	const auto &p = panels[i];
+	if (p.count != 4)
+	    continue;
+	for (int j = 0; j < 4; ++j) {
+	    if (shell.across[i][j].panel >= 0)
+		continue;
+	    const int a = p.id[j], b = p.id[p.next(j)];
+	    const auto &e = shell.edges.at(key(a,b));
+	    if (e.second >= 0 && !e.smooth && shell.normals[e.first/3]*shell.normals[e.second/3] > ON_SQRT_EPSILON)
+		rails.emplace(Key{b,a},Cell{i,(j+1)%4});
+	}
+    }
+    auto around = [&](Cell c) {
+	auto q = c.neighbor(shell,1);
+	if (q.panel >= 0)
+	    return q;
+	const auto &p = panels[c.panel];
+	auto it = rails.find({c.vertex(p,1),c.vertex(p,2)});
+	return it == rails.end() ? q : it->second;
+    };
+
+    std::vector<Row> rings;
+    std::map<size_t,Cell> interrupted;
+    for (int i = 0; i < int(panels.size()); ++i) {
+	if (panels[i].count != 4)
+	    continue;
+	for (int d = 0; d < 4; ++d) {
+	    if (seen[i][d])
+		continue;
+	    Row ring;
+	    Cell rail{-1,0}, c{i,d};
+	    bool multiple = false;
+	    while (c.panel >= 0 && panels[c.panel].count == 4 && !seen[c.panel][c.rotation]) {
+		seen[c.panel][c.rotation] = true;
+		ring.push_back(c);
+		if (c.neighbor(shell,1).panel < 0) {
+		    multiple = rail.panel >= 0;
+		    rail = c;
+		}
+		c = around(c);
+	    }
+	    if (c.panel == i && c.rotation == d && ring.size() >= 3 && !multiple) {
+		if (rail.panel >= 0)
+		    interrupted.emplace(rings.size(),rail);
+		rings.push_back(std::move(ring));
+	    }
+	}
+    }
+
+    // A change of section size, a second use of a vertex, or an
+    // inconsistent rotational offset ends the sweep. Require at least
+    // two intervals, so an isolated belt cannot fragment a larger chart.
+    constexpr size_t min_rows = 2;
+    std::map<Key,size_t> owner;
+    for (size_t i = 0; i < rings.size(); ++i)
+	for (auto c : rings[i])
+	    owner.emplace(Key{c.panel,c.rotation},i);
+    const size_t none = rings.size();
+    auto next = [&](const Row &row, int side) {
+	auto start = row.front().neighbor(shell,side);
+	auto it = owner.find({start.panel,start.rotation});
+	if (it == owner.end() || rings[it->second].size() != row.size())
+	    return none;
+	auto c = start;
+	for (auto p : row) {
+	    auto q = p.neighbor(shell,side);
+	    if (q.panel != c.panel || q.rotation != c.rotation)
+		return none;
+	    c = around(c);
+	}
+	return it->second;
+    };
+    // Cache the two constrained panels, but do not change the shell
+    // until a complete run wins the competition for its cells.
+    std::map<Key,Panel> projected;
+    auto constrain = [&](Cell c, int side) {
+	const Key id{c.panel,c.local(side)};
+	auto entry = projected.try_emplace(id);
+	auto &p = entry.first->second;
+	return entry.second ? rail_panel(shell,id.first,id.second,p) : p.fixed_rail;
+    };
+    // Require an ordinary, aligned ring immediately before and after
+    // the interruption. Never swallow a persistent ridge or an end.
+    for (const auto &entry : interrupted) {
+	auto &ring = rings[entry.first];
+	const auto rail = entry.second;
+	const size_t a = next(ring,0), b = next(ring,2);
+	if (a != none && b != none && !interrupted.count(a) && !interrupted.count(b) &&
+		constrain(rail,1) && constrain(around(rail),3))
+	    continue;
+	for (auto c : ring)
+	    owner.erase({c.panel,c.rotation});
+	ring.clear();
+    }
+    std::multimap<size_t,size_t,std::greater<size_t>> candidates;
+    for (size_t i = 0; i < rings.size(); ++i) {
+	if (rings[i].empty() || next(rings[i],0) != none)
+	    continue;
+	size_t count = 0;
+	for (size_t j = i; j != none; j = next(rings[j],2))
+	    ++count;
+	if (count >= min_rows)
+	    candidates.emplace(count*rings[i].size(),i);
+    }
+    for (const auto &candidate : candidates) {
+	const Row &first = rings[candidate.second];
+	const int width = int(first.size());
+	Row cells;
+	std::set<int> points, members;
+	for (auto c : first)
+	    points.insert(c.vertex(panels[c.panel],0));
+	if (points.size() != first.size())
+	    continue;
+	Cell start = first.front();
+	bool ok = true;
+	for (size_t k = 0; ok && k < candidate.first; k += width) {
+	    Cell c = start;
+	    for (int j = 0; j < width; ++j) {
+		if (used[c.panel] || !members.insert(c.panel).second ||
+			!points.insert(c.vertex(panels[c.panel],3)).second) {
+		    ok = false;
+		    break;
+		}
+		cells.push_back(c);
+		c = around(c);
+	    }
+	    start = start.neighbor(shell,2);
+	}
+	if (!ok)
+	    continue;
+	// Place the seam on an unprotected column so each preserved
+	// fold is represented by a full-multiplicity interior knot.
+	std::vector<bool> locked(width);
+	for (size_t k = 0; k < cells.size(); ++k)
+	    if (cells[k].neighbor(shell,3).panel < 0)
+		locked[k%width] = true;
+	const auto seam = std::find(locked.begin(),locked.end(),false);
+	if (seam == locked.end())
+	    continue;
+	const auto offset = seam-locked.begin();
+	if (offset) {
+	    std::rotate(locked.begin(),seam,locked.end());
+	    for (auto row = cells.begin(); row != cells.end(); row += width)
+		std::rotate(row,row+offset,row+width);
+	}
+	for (auto c : cells) {
+	    used[c.panel] = true;
+	    for (int side : {1,3})
+		if (c.neighbor(shell,side).panel < 0)
+		    shell.panels[c.panel] = projected.at({c.panel,c.local(side)});
+	}
+	regions.emplace_back(shell,cells.front().panel);
+	auto &r = regions.back();
+	r.closed = true;
+	r.protected_u.swap(locked);
+	r.width = width;
+	r.height = int(cells.size()/width);
+	r.cells.swap(cells);
+	++report.lofts;
+	report.loft_cells += r.cells.size();
+    }
 }
 
 
@@ -1150,8 +1429,12 @@ struct KnotTrial {
 	    if ((e.ratio > 0 && !project(j,false)) || !shell.compatible(a,k,b,j.b.side))
 		return false;
 	    after += energy(shell.panels,j,&worst);
+	    // Neither the peak nor the sum of squared angles can fall
+	    // as the remaining joins are checked.
+	    if (!(worst <= peak+ON_SQRT_EPSILON && after <= before+ON_EPSILON))
+		return false;
 	}
-	return worst <= peak+ON_SQRT_EPSILON && after <= before+ON_EPSILON;
+	return true;
     }
 
     // Couple the two inner rows with opposite displacements. This
@@ -1260,6 +1543,11 @@ struct KnotTrial {
 	for (auto line = first; line != last; ++line)
 	    if (!prepare(*line))
 		return false;
+	// A transverse edit may propagate into either side of a rail.
+	// Keep both solved nets, including their one-sided derivatives.
+	for (const auto &entry : previous)
+	    if (entry.second.fixed_rail)
+		return false;
 	double before = 0, peak = 0;
 	for (int id : affected)
 	    before += energy(shell.panels,shell.joints[id],&peak);
@@ -1324,12 +1612,13 @@ reduce_lines(Shell &shell, std::vector<Region> &regions, double bound, brep_anch
 {
     // Keep the original triangle envelopes and shell maximum. A
     // proposal cannot buy extra displacement by changing a tangent.
-    for (auto &item : shell.edges)
-	item.second.original_bend = item.second.bend();
+    if (!shell.lofts)
+	for (auto &item : shell.edges)
+	    item.second.original_bend = item.second.bend();
     std::vector<Vec> axes(shell.panels.size());
     for (const auto &r : regions)
 	for (const auto &c : r.cells)
-	    axes[c.panel] = r.axis;
+	    axes[c.panel] = r.projection(c);
 
     // Keep the uniform solution as a floor. Only revisit unresolved
     // lines after all neighboring regions have locked their joins.
@@ -1351,6 +1640,9 @@ reduce_lines(Shell &shell, std::vector<Region> &regions, double bound, brep_anch
 		    const int slot = c.local(1+d);
 		    const int side = p.count == 3 && slot == 3 ? 2 : slot;
 		    const int id = shell.edges.at(key(p.id[side],p.id[p.next(side)])).joint;
+		    // A single protected rail fixes the entire knot line.
+		    if (id < 0)
+			break;
 		    line.segments.push_back({id,shell.joints[id].a.panel != c.panel});
 		}
 		if (int(line.segments.size()) != length)
@@ -1426,6 +1718,12 @@ Shell::assemble(ON_Brep &b, double tol, bool consolidate, brep_anchor_knots knot
 	std::stable_sort(seeds.begin(),seeds.end(),[&](int i, int j) { return neighbors(i) < neighbors(j); });
     }
     std::vector<Region> regions;
+    if (lofts) {
+	loft_regions(*this,used,regions,report);
+	// Fix the rail tangents before solving the remaining smooth joins.
+	if (regions.empty() || !fit_joints(*this,report))
+	    return false;
+    }
     for (int seed : seeds) {
 	if (used[seed])
 	    continue;
@@ -1440,14 +1738,15 @@ Shell::assemble(ON_Brep &b, double tol, bool consolidate, brep_anchor_knots knot
 			changed = true;
 	    } while (changed);
 	}
+	regions.push_back(std::move(region));
+    }
+    for (const auto &region : regions) {
 	if (region.cells.size() > 1) {
 	    ++report.groups;
 	    report.removed += region.cells.size()-1;
 	    report.largest = std::max(report.largest,region.cells.size());
 	    report.interior += (region.width-1)*(region.height-1);
 	}
-
-	regions.push_back(std::move(region));
     }
     report.rms_reduced = report.rms_after;
     double bound = 0;
@@ -1464,6 +1763,15 @@ Shell::assemble(ON_Brep &b, double tol, bool consolidate, brep_anchor_knots knot
 	    ON_2dPoint uv;
 	};
 	std::vector<Corner> rim;
+	if (lofts) {
+	    auto &source = report.face_sources.emplace_back();
+	    for (const auto &c : region.cells) {
+		const auto &p = panels[c.panel];
+		source.push_back({p.id[0],p.id[1],p.id[2]});
+		if (p.count == 4)
+		    source.push_back({p.id[0],p.id[2],p.id[3]});
+	    }
+	}
 	for (int side = 0; side < 4; ++side) {
 	    for (int k = 0; k < region.length(side); ++k) {
 		const int at = region.index(side,k);
@@ -1474,8 +1782,11 @@ Shell::assemble(ON_Brep &b, double tol, bool consolidate, brep_anchor_knots knot
 		const int uv = corners_ccw[side];
 		rim.push_back({id,ON_2dPoint(region.parameters[0][at%region.width+(uv&1)],
 			    region.parameters[1][at/region.width+(uv>>1)])});
-		if (vertices[id] < 0)
+		if (vertices[id] < 0) {
 		    vertices[id] = b.NewVertex(points[id],tol).m_vertex_index;
+		    if (lofts)
+			report.vertex_source.push_back(id);
+		}
 	    }
 	}
 	auto s = std::make_unique<ON_NurbsSurface>();
@@ -1483,7 +1794,7 @@ Shell::assemble(ON_Brep &b, double tol, bool consolidate, brep_anchor_knots knot
 	    return false;
 	if (remove_knots && region.cells.size() > 1) {
 	    ON_NurbsSurface small, full;
-	    if (on_fit::compact_anchored_grid(*s,std::min(guard,tol),small,full)) {
+	    if (on_fit::compact_anchored_grid(*s,std::min(guard,tol),region.protected_u,small,full)) {
 		// Recheck the actual representation, including the
 		// combined effect of crossing knot removals.
 		for (const auto &item : region.cuts) {
@@ -1514,7 +1825,7 @@ Shell::assemble(ON_Brep &b, double tol, bool consolidate, brep_anchor_knots knot
 		return false;
 	    }
 	    for (const auto &c : region.cells)
-		if (!on_fit::bicubic_regular(surface(panels[c.panel].net),region.axis))
+		if (!on_fit::bicubic_regular(surface(panels[c.panel].net),region.projection(c)))
 		    return false;
 	}
 	auto &face = b.NewFace(b.AddSurface(s.release()));
@@ -1613,23 +1924,36 @@ brep_fit_regions(const std::vector<ON_3dPoint> &points, const std::vector<std::a
 bool
 brep_fit_anchored(ON_Brep &out, const std::vector<ON_3dPoint> &points,
 	const std::vector<std::array<int,3>> &triangles, double limit,
-	double crease, double tolerance, brep_anchor_result &result, bool consolidate, brep_anchor_knots knots)
+	double crease, double tolerance, brep_anchor_result &result, bool consolidate, brep_anchor_knots knots, bool lofts,
+	const std::vector<Vec> &directions)
 {
     result = {};
     double guard;
-    if (!ON_IsValid(tolerance) || !(tolerance > 0) ||
+    if ((lofts && !consolidate) || !ON_IsValid(tolerance) || !(tolerance > 0) ||
 	    !valid_input(points,triangles,limit,crease,guard))
 	return false;
     Shell shell(points,triangles,limit,guard);
+    shell.lofts = lofts;
+    if (!directions.empty()) {
+	if (!lofts || directions.size() != points.size())
+	    return false;
+	for (const auto &v : directions)
+	    if (!v.IsValid() || !(v.LengthSquared() <= 1+ON_SQRT_EPSILON))
+		return false;
+	shell.directions = &directions;
+    }
     brep_anchor_result report;
     ON_Brep b;
-    if (!shell.prepare(crease) || !shell.layout(report) || !fit_joints(shell,report))
+    if (!shell.prepare(crease) || !shell.layout(report))
 	return false;
-    auto finish = [&](const Shell &fit, brep_anchor_result stats) {
+    map_joints(shell,report);
+    if (!lofts && !fit_joints(shell,report))
+	return false;
+    auto finish = [&](const Shell &fit, brep_anchor_result &stats) {
 	for (const auto &p : fit.panels)
 	    stats.bound = std::max(stats.bound,p.bound);
 	out = b;
-	result = stats;
+	result = std::move(stats);
 	return true;
     };
     // A failed tensor conversion or shell-wide check must not

@@ -24,6 +24,35 @@
 #ifdef __cplusplus
 extern "C++" {
 
+/** A straight feature of the reference mesh. The signed angle in
+ * radians uses the directed edge and the normals of its left and right
+ * triangles. Reversing both the edge and the order leaves it unchanged. */
+struct brep_crease {
+    ON_Line segment;
+    double angle;
+};
+
+/** Sample the sewn edge network. Free edges contribute to face
+ * perimeters but are excluded from internal length and normal jumps.
+ * Junctions on a sheet boundary are exempt. */
+struct BREP_EXPORT brep_seam_score {
+    int faces = 0;
+    size_t controls = 0;
+    double length = 0;
+    double integral = 0;
+    double obtuse_length = 0;
+    double perimeter_norm = 0;
+    size_t ends = 0;
+    size_t bends = 0;
+    double mean_square = 0;
+
+    void junction(const std::vector<ON_3dVector> &outward);
+    // A reference requests signed crease residuals and includes
+    // internal full-multiplicity knots on full-domain grids.
+    bool measure(const ON_Brep &b, double tolerance, bool allow_boundary = false, bool shape = false,
+	    const std::vector<brep_crease> *reference = nullptr);
+};
+
 struct brep_refine_options {
     double crease = 45;
     int tensor = 0;
@@ -34,16 +63,42 @@ struct brep_refine_options {
 /** Refine a newly assembled shell in brep_assemble_patches order.
  * Sharp flags are indexed by segment ID. Each patch bound already
  * consumed part of the common model-space budget. Sewing tolerance
- * is independent of this budget. Rejected fits keep the baseline. */
+ * is independent of this budget. Rejected fits keep the baseline.
+ */
 BREP_EXPORT void
 brep_refine_shell(ON_Brep &out, const std::vector<brep_patch> &patches,
 	const std::vector<bool> &sharp, const std::vector<double> &bounds,
 	const brep_refine_options &opt, double budget, double tolerance, bu_vls *log);
 
+/** Also return a candidate with reduced degree after tangent fitting.
+ * Pass a separate output. If nonempty, compare its seams against the
+ * full fit before use. */
+BREP_EXPORT void
+brep_refine_shell(ON_Brep &out, const std::vector<brep_patch> &patches,
+	const std::vector<bool> &sharp, const std::vector<double> &bounds,
+	const brep_refine_options &opt, double budget, double tolerance, bu_vls *log,
+	ON_Brep *reduced);
+
+/** Try to straighten the shared cuts of a grouped chart fit. Supply
+ * the original assembly and budgets, before any refinement. On success
+ * compare the result against the original fit before adopting it. */
+BREP_EXPORT bool
+brep_route_shell(ON_Brep &out, const std::vector<brep_patch> &patches,
+	const std::vector<bool> &sharp, const std::vector<double> &bounds,
+	const brep_refine_options &opt, double budget, double tolerance, bu_vls *log,
+	ON_Brep *reduced);
+
 // Adaptive spacing includes the uniform reduction as a fallback.
 enum class brep_anchor_knots { keep, uniform, adaptive };
 
 struct brep_anchor_result {
+    size_t lofts = 0;
+    size_t loft_cells = 0;
+    // Only for loft trials. The first lofts faces are the closed bands.
+    // Preserve input indices through pairing and consolidation so a
+    // residual fit never has to infer adjacency from coincident points.
+    std::vector<int> vertex_source;
+    std::vector<std::vector<std::array<int,3>>> face_sources;
     size_t paired = 0;
     size_t groups = 0;
     size_t removed = 0;
@@ -72,12 +127,23 @@ struct brep_anchor_result {
  * Both reduction modes may adjust shared smooth edge derivatives.
  * Simultaneous counts joins reduced in batches of two or more lines.
  * rms_reduced uses the same joins after all accepted removals.
+ * With lofts enabled, require consolidation and at least one closed
+ * run of quad rings. This mode uses the full distance allowance
+ * between fixed vertices instead of a curvature-dependent envelope.
+ * A single protected longitudinal edge between two smooth rings
+ * can become an internal cubic knot of multiplicity three. Both
+ * tangent planes match the input at the midpoint of the edge.
+ * loft_cells counts paired triangles in the resulting lofts as quads.
+ * Optional per-vertex directions bias loft pairing toward transverse
+ * sections. Their lengths in [0,1] express confidence, with zero at
+ * ambiguous junctions. They never change the geometric tests.
  * Leave output unchanged on failure. */
 BREP_EXPORT bool
 brep_fit_anchored(ON_Brep &out, const std::vector<ON_3dPoint> &points,
 	const std::vector<std::array<int,3>> &triangles, double limit,
 	double crease, double tolerance, brep_anchor_result &result,
-	bool consolidate = true, brep_anchor_knots knots = brep_anchor_knots::adaptive);
+	bool consolidate = true, brep_anchor_knots knots = brep_anchor_knots::adaptive,
+	bool lofts = false, const std::vector<ON_3dVector> &directions = {});
 
 /** A single-span bicubic graph over an oriented triangle disk.
  * Triangles index the input mesh. The first rim_size entries of
