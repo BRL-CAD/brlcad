@@ -504,6 +504,37 @@ rt_brep_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct
 }
 
 
+/* A closed reference sheet can still be a plate.  Legacy B-Reps have
+ * no explicit placement and retain the original topology-based default. */
+static const char *
+brep_plate_placement(const struct rt_db_internal *ip)
+{
+    if (ip->idb_avs.magic != BU_AVS_MAGIC)
+	return NULL;
+    return bu_avs_get(&ip->idb_avs, "_plate_mode_placement");
+}
+
+
+static bool
+brep_surface_mode(const struct rt_db_internal *ip)
+{
+    return ip->idb_avs.magic == BU_AVS_MAGIC &&
+	BU_STR_EQUAL(bu_avs_get(&ip->idb_avs, "_brep_surface_mode"), "1");
+}
+
+
+static void
+brep_sheet_settings(struct brep_specific *bs, const struct rt_db_internal *ip)
+{
+    bs->surface_mode = brep_surface_mode(ip);
+    bs->plate_mode = rt_brep_plate_mode(ip);
+    if (!bs->plate_mode)
+	return;
+    bs->plate_mode_append = BU_STR_EQUAL(brep_plate_placement(ip), "append");
+    rt_brep_plate_mode_getvals(&bs->plate_mode_thickness, &bs->plate_mode_nocos, ip);
+}
+
+
 /**
  * Given a pointer of a GED database record, and a transformation
  * matrix, determine if this is a valid NURB, and if so, prepare the
@@ -512,9 +543,6 @@ rt_brep_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct
 int
 rt_brep_prep(struct soltab *stp, struct rt_db_internal* ip, struct rt_i* rtip)
 {
-    int plate_mode;
-    //int64_t start;
-
     TRACE1("rt_brep_prep");
     /* This prepares the NURBS specific data structures to be used
      * during intersection... i.e. acceleration data structures and
@@ -536,19 +564,12 @@ rt_brep_prep(struct soltab *stp, struct rt_db_internal* ip, struct rt_i* rtip)
     if (bs == NULL) {
 	bs = brep_specific_new();
 	bs->brep = bi->brep;
-	plate_mode = rt_brep_plate_mode(ip);
-	bi->brep = NULL;
 	stp->st_specific = (void *)bs;
     } else {
 	bi->brep = bs->brep;
-	plate_mode = rt_brep_plate_mode(ip);
-	bi->brep = NULL;
     }
-
-    if (plate_mode) {
-	bs->plate_mode = 1;
-	rt_brep_plate_mode_getvals(&bs->plate_mode_thickness, &bs->plate_mode_nocos, ip);
-    }
+    brep_sheet_settings(bs, ip);
+    bi->brep = NULL;
 
     ON_TextLog err(stderr);
     if (!bs->brep->IsValid(&err)) {
@@ -1399,11 +1420,9 @@ rt_brep_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct
 	}
     }
 
-    if (bs->plate_mode) {
-
-	/* Newer plate mode enabled version of logic, causing problems
-	 * with NIST3 (see regress/nurbs test)
-	 */
+    if (bs->surface_mode || bs->plate_mode) {
+	/* Surface BOTs report a zero-length segment per hit, even if
+	 * their reference sheet encloses a volume. */
 
 	size_t nhits = hits.size();
 	if (nhits > 0) {
@@ -1414,30 +1433,29 @@ rt_brep_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct
 		const brep_hit& in = *i;
 		const brep_hit& out = *i;
 
-		double los = brep_platemode_thickness(*rp, in, *bs);
+		const double los = bs->surface_mode ? 0.0 : brep_platemode_thickness(*rp, in, *bs);
 
 		struct seg* segp;
 		RT_GET_SEG(segp, ap->a_resource);
 		segp->seg_stp = stp;
 
 		/* set in hit */
-		segp->seg_in.hit_dist = in.dist - (los*0.5);
-		// segment is centered on the hit point
+		segp->seg_in.hit_dist = bs->plate_mode_append ? in.dist : in.dist - (los*0.5);
 		segp->seg_in.hit_surfno = in.face.m_face_index;
 		VSET(segp->seg_in.hit_vpriv, in.uv[0], in.uv[1], 0.0);
-		VMOVE(segp->seg_in.hit_normal, in.normal);
+		if (bs->surface_mode && VDOT(in.normal, rp->r_dir) > 0) {
+		    VREVERSE(segp->seg_in.hit_normal, in.normal);
+		} else {
+		    VMOVE(segp->seg_in.hit_normal, in.normal);
+		}
 		VJOIN1(segp->seg_in.hit_point, rp->r_pt, segp->seg_in.hit_dist, rp->r_dir);
 		segp->seg_in.hit_rayp = &ap->a_ray;
 
-		VMOVE(segp->seg_out.hit_point, out.point);
-		VMOVE(segp->seg_out.hit_normal, out.normal);
-		segp->seg_out.hit_dist = out.dist;
-
-		/* set out hit */
-		segp->seg_out.hit_dist = out.dist + (los*0.5); // centered
+		/* Appended plates start at the reference face along the ray. */
+		segp->seg_out.hit_dist = segp->seg_in.hit_dist + los;
 		segp->seg_out.hit_surfno = out.face.m_face_index;
 		VSET(segp->seg_out.hit_vpriv, out.uv[0], out.uv[1], 0.0);
-		VREVERSE(segp->seg_out.hit_normal, out.normal);
+		VREVERSE(segp->seg_out.hit_normal, segp->seg_in.hit_normal);
 		segp->seg_out.hit_rayp = &ap->a_ray;
 		VJOIN1(segp->seg_out.hit_point, rp->r_pt, segp->seg_out.hit_dist, rp->r_dir);
 
@@ -3807,8 +3825,13 @@ rt_brep_plate_mode(const struct rt_db_internal *ip)
 	return 0;
     }
 
+    if (brep_surface_mode(ip))
+	return 0;
+    const char *placement = brep_plate_placement(ip);
+    if (BU_STR_EQUAL(placement, "center") || BU_STR_EQUAL(placement, "append"))
+	return 1;
+
     if (bi->brep->IsSolid()) {
-	// Is solid, not plate mode
 	return 0;
     }
 
@@ -3856,11 +3879,8 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
 
 	brep_specific * const specific = brep_specific_new();
 	stp->st_specific = specific;
-	specific->plate_mode = rt_brep_plate_mode(ip);
+	brep_sheet_settings(specific, ip);
 	std::swap(specific->brep, static_cast<rt_brep_internal *>(ip->idb_ptr)->brep);
-	if (specific->plate_mode) {
-	    rt_brep_plate_mode_getvals(&specific->plate_mode_thickness, &specific->plate_mode_nocos, ip);
-	}
 	specific->bvh = new BBNode(specific->brep->BoundingBox());
 	specific->is_solid = specific->brep->IsSolid(); // recompute solidity
 

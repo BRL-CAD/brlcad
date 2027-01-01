@@ -133,7 +133,9 @@ RT_EXPORT extern int rt_brep_normalize(struct rt_db_internal *ip, double pmax);
 
 
 /* Report if the brep is a plate mode object: returns 1 if plate mode, otherwise 0.
- * (Invalid openNURBS objects are not considered plate mode) */
+ * Explicit _plate_mode_placement (center or append) also selects plate mode
+ * for closed reference sheets. Explicit _brep_surface_mode=1 selects
+ * zero-length surface hits instead. Invalid B-Reps are never plate mode. */
 RT_EXPORT extern int rt_brep_plate_mode(const struct rt_db_internal *ip);
 
 /* Get plate mode settings if  brep is a plate mode object. Note: default

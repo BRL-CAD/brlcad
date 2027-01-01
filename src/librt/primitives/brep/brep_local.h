@@ -34,8 +34,10 @@ struct brep_specific {
     ON_Brep* brep;
     BrepBoundingVolume* bvh;
     int is_solid;
+    int surface_mode;
     int plate_mode;
     int plate_mode_nocos;
+    int plate_mode_append;
     double plate_mode_thickness;
 };
 
