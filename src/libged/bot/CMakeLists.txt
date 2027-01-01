@@ -54,6 +54,13 @@ if(BRLCAD_ENABLE_BOT_BREP)
       "with -DBRLCAD_ENABLE_BOT_BREP=OFF to omit the command.")
   endif()
 
+  # The plugin incorporates template code even when no Metriko files ship.
+  cmake_path(IS_PREFIX BRLCAD_EXT_NOINSTALL_DIR "${Metriko_DIR}" NORMALIZE _metriko_from_bext)
+  if(_metriko_from_bext)
+    set_property(GLOBAL APPEND PROPERTY BRLCAD_BEXT_INCORPORATED_COMPONENTS metriko)
+  endif()
+  unset(_metriko_from_bext)
+
   list(APPEND BOT_LIBS libbrep librt)
   list(APPEND BOT_SRCS to_brep.cpp ${bot_fit_sources})
   set_property(SOURCE bot.cpp APPEND PROPERTY COMPILE_DEFINITIONS BOT_BREP)

@@ -107,6 +107,7 @@ set(arguments
   --component-manifest "${TEST_ROOT}/components.json"
   --dependency-sbom "${TEST_ROOT}/dependencies.spdx.json"
   --incorporated-component eigen
+  --incorporated-component zlib
   --output "${output}"
   --version 1.0.0
   --revision 0123456789abcdef
@@ -171,6 +172,7 @@ foreach(index RANGE ${package_last})
   string(JSON package_id GET "${sbom}" packages ${index} SPDXID)
   if(package_id STREQUAL "SPDXRef-Package-zlib")
     string(JSON zlib_package_analyzed GET "${sbom}" packages ${index} filesAnalyzed)
+    string(JSON zlib_comment GET "${sbom}" packages ${index} comment)
   elseif(package_id STREQUAL "SPDXRef-Package-eigen")
     set(eigen_package_found TRUE)
     string(JSON eigen_package_analyzed GET "${sbom}" packages ${index} filesAnalyzed)
@@ -182,6 +184,11 @@ foreach(index RANGE ${package_last})
 endforeach()
 if(NOT zlib_package_analyzed)
   message(FATAL_ERROR "Installed dependency package is not marked as analyzed")
+endif()
+# A library incorporated into a binary may also own a license file.
+if(NOT zlib_comment MATCHES "installed files attributed to bext project zlib" OR
+    NOT zlib_comment MATCHES "incorporated into BRL-CAD binaries from bext project zlib")
+  message(FATAL_ERROR "Missing file ownership or incorporation in the package comment")
 endif()
 if(NOT eigen_package_found OR eigen_package_analyzed)
   message(FATAL_ERROR "Incorporated dependency package is not retained without analyzed files")

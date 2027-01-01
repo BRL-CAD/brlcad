@@ -473,15 +473,21 @@ generate_sbom(const options &opts)
             const std::string &project = package_component->second;
             const auto count = component_counts.find(project);
             std::string comment = package.value("comment", "");
-            if (!comment.empty()) {
-                comment += "; ";
-            }
+            auto append_comment = [&comment](const std::string &text) {
+                if (!comment.empty()) {
+                    comment += "; ";
+                }
+                comment += text;
+            };
             if (count != component_counts.end()) {
-                package["comment"] = comment + "installed files attributed to bext project " + project + ": " +
-                    std::to_string(count->second);
-            } else {
-                package["comment"] = comment + "incorporated into BRL-CAD binaries from bext project " + project;
+                append_comment("installed files attributed to bext project " + project + ": " +
+                        std::to_string(count->second));
             }
+            // An incorporated library may also install a license notice.
+            if (opts.incorporated_components.count(project) && primary_package_ids.at(project) == package_id) {
+                append_comment("incorporated into BRL-CAD binaries from bext project " + project);
+            }
+            package["comment"] = comment;
             selected_ids.insert(package_id);
             selected_packages.push_back(std::move(package));
             resolved_projects.insert(project);
