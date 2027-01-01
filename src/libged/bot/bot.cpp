@@ -1382,6 +1382,9 @@ BOT_COMPAT_WRAPPER(bot_vertex_fuse, "bot vertex-fuse", "7.48", ged_bot_vertex_fu
 
 
 const struct bu_cmdtab _bot_cmds[] = {
+#ifdef BOT_BREP
+    { "brep",       _bot_cmd_brep},
+#endif
     { "check",      _bot_cmd_check},
     { "chull",      _bot_cmd_chull},
     { "condense",   _bot_cmd_condense},

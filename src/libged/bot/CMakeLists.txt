@@ -3,9 +3,6 @@ BRLCAD_Find_Package(TinyGLTF REQUIRED)
 
 set(BOT_LIBS libged libbg libbu tinygltf::tinygltf OpenVDB::openvdb ${WINSOCK_LIB})
 
-# TODO - investigate https://github.com/nissmar/VSA to see if it could be
-# a viable way to simplify large, complex BoT primitives...
-
 set(
   BOT_SRCS
   bot_condense.c
@@ -42,14 +39,53 @@ set(
   subdivide.cpp
 )
 
+# Large template instantiations can exceed the standard COFF section limit.
+check_cxx_flag(bigobj VARS BOT_BIGOBJ_FLAG)
+
+set(bot_fit_sources brep_fit.cpp brep_loft.cpp brep_periodic.cpp brep_section.cpp)
+if(BRLCAD_ENABLE_BOT_BREP)
+  # Only bext's C++17 package provides the complete chart and loft API.
+  find_package(Metriko CONFIG QUIET COMPONENTS NURBS
+    PATHS "${BRLCAD_EXT_NOINSTALL_DIR}" NO_DEFAULT_PATH)
+  if(NOT Metriko_FOUND OR NOT Metriko_NURBS_FOUND OR NOT TARGET Metriko::metriko)
+    message(FATAL_ERROR
+      "bot brep requires Metriko with NURBS support. Rebuild bext with "
+      "ENABLE_METRIKO=ON and its noinstall tree, or configure BRL-CAD "
+      "with -DBRLCAD_ENABLE_BOT_BREP=OFF to omit the command.")
+  endif()
+
+  list(APPEND BOT_LIBS libbrep librt)
+  list(APPEND BOT_SRCS to_brep.cpp ${bot_fit_sources})
+  set_property(SOURCE bot.cpp APPEND PROPERTY COMPILE_DEFINITIONS BOT_BREP)
+  set_property(SOURCE ${bot_fit_sources} PROPERTY SKIP_UNITY_BUILD_INCLUSION ON)
+  set_property(SOURCE brep_loft.cpp brep_periodic.cpp brep_section.cpp APPEND PROPERTY COMPILE_OPTIONS ${BOT_BIGOBJ_FLAG})
+
+  # Keep the Metriko template build flags local to the chart fitter.
+  set_property(SOURCE brep_fit.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+    "$<TARGET_PROPERTY:Metriko::metriko,INTERFACE_INCLUDE_DIRECTORIES>")
+  set_property(SOURCE brep_fit.cpp APPEND PROPERTY COMPILE_OPTIONS
+    "$<TARGET_PROPERTY:Metriko::metriko,INTERFACE_COMPILE_OPTIONS>")
+
+  find_package_opencv()
+  if(OpenCV_FOUND)
+    list(APPEND BOT_LIBS ${OpenCV_LIBRARIES})
+    list(APPEND BOT_SRCS brep_summary.cpp)
+    set_property(SOURCE to_brep.cpp APPEND PROPERTY COMPILE_DEFINITIONS BOT_BREP_SUMMARY)
+    set_property(SOURCE brep_summary.cpp PROPERTY SKIP_UNITY_BUILD_INCLUSION ON)
+    set_property(SOURCE brep_summary.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${OpenCV_INCLUDE_DIRS}")
+  else()
+    cmakefiles(brep_summary.cpp)
+  endif()
+else()
+  cmakefiles(to_brep.cpp brep_summary.cpp ${bot_fit_sources})
+endif()
+
 # The OpenVDB LeafManager sentinel can trigger a false positive under LTO.
 check_cxx_flag(fno-lto VARS BOT_OPENVDB_NO_LTO_FLAG)
-# OpenVDB templates can exceed the standard COFF section limit in Debug builds.
-check_cxx_flag(bigobj VARS BOT_OPENVDB_BIGOBJ_FLAG)
 set_property(
   SOURCE bot_flood_exterior.cpp bot_flood_occupancy.cpp
   APPEND PROPERTY COMPILE_OPTIONS
-    ${OPENVDB_NO_WARNINGS_FLAG} ${BOT_OPENVDB_NO_LTO_FLAG} ${BOT_OPENVDB_BIGOBJ_FLAG}
+    ${OPENVDB_NO_WARNINGS_FLAG} ${BOT_OPENVDB_NO_LTO_FLAG} ${BOT_BIGOBJ_FLAG}
 )
 
 # altivec vectorization is broken in our bundled version of eigen.
@@ -74,6 +110,9 @@ cmakefiles(
   concurrentqueue.h
   dump/ged_bot_dump.h
   ged_bot.h
+  brep_fit.h
+  brep_loft.h
+  brep_summary.h
 )
 
 # Local Variables:

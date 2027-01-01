@@ -17,6 +17,11 @@ bot [-v] [-V] [-C [0-255|0-255|0-255]] {subcommand} {subcommand arguments}
 
 [source]
 ----
+brep [--layout auto|charts|sphere|loft] [--no-loft] [--adaptive mm [--no-consolidate] [--no-reparameterize] | -r fraction] [-a degrees] [-f] [-s] [--no-fit] [--skeleton] [--no-regrowth] [--no-coherence] [--no-balance] [--no-route] [--no-degree-reduction] [--control-growth fraction] [--no-exchanges] [--no-reassign] [--no-smooth] [--no-knot-removal] [-d fraction] [--tube-radius fraction] [--summary file.png] {input_bot} {output_brep}
+----
+
+[source]
+----
 check [degen_faces | extra_edges | flipped_edges | manifold | open_edges | solid] {objname}
 ----
 
@@ -126,7 +131,8 @@ plot {objname} {face_index} [face_index ...]
 
 [source]
 ----
-remesh {input_bot} {output_bot}
+remesh [--vdb] {input_bot} [{output_bot}]
+remesh [--vdb] -o {output_bot} {input_bot}
 ----
 
 [source]
@@ -225,6 +231,514 @@ Set the RGB plotting color used by visualization-oriented subcommands.
 == SUBCOMMANDS
 
 
+*brep*::
+Creates a new trimmed NURBS B-Rep from a solid, surface or plate BoT in a
+version 5 database. The input is unchanged. The command refuses to
+overwrite an existing object. Shared edges use one 3D curve. Free
+sheet edges remain open.
++
+Conversion smoothing changes geometry. The default chart fit tries
+both merging (*-f*) and smoothing (*-s*) within one allowance. Using
+*-s* alone skips merging and the chart search. The input's stored
+BoT normals do not control B-Rep shading.
++
+For smoother highlights without changing geometry, set the region's
+shader, for example `shader skin.r plastic "{brep_smooth 16 brep_angle 35}"`.
+The maximum radius is 16 mm and the lighting crease threshold is
+35 degrees. These are independent of *-r* and *-a*. The default
+radius is zero (off). See *shader*(nged). To refine an existing
+B-Rep with its own displacement allowance, see *smooth* in *brep*(nged).
+For a visual comparison of both approaches see the
+link:../articles/bot_brep.html[conversion article].
++
+The default *--layout auto* fits feature charts to each connected
+component using BRL-CAD's extensions to Metriko. These group triangles
+on the cleaned input and can follow open boundaries. Conversion skips
+Metriko's separate closed-mesh quad remesher. For a solid shell with
+no handles or protected creases, the command also tries a spherical
+fit at the same allowance.
+It prefers a spherical fit with no more faces, lower length-weighted
+RMS normal jump and no increase in the length of joins with jumps of
+90 degrees or more. The product of mean squared jump and control
+count must also decrease. A failed trial or inconclusive comparison
+leaves a valid chart fit in place.
++
+For open plate and surface components, *--layout auto* also tries
+crease-bounded panels and periodic lofts. A panel must project without folds onto a
+plane. The fitter uses a plane or a trimmed bicubic height surface
+and can leave small groups of triangles at difficult joins. A shared
+edge has one 3D curve. Its vertices can move within the same *-r*
+allowance as the rest of the panel. The distance check covers the
+triangle interiors in both directions.
++
+Two opposing panels that share two separate sharp edge chains can
+also fit as a pair. A paired loft preserves the original boundary
+segments and shares refinement stations along the two chains.
+Each skin starts as one piecewise bilinear NURBS face. By default
+the fitter tries a biquadratic or bicubic surface to reduce slope
+changes across interior knots. It then tries to remove redundant
+knots and lower the degree independently in each direction. The
+smaller grid must preserve all boundary curves and the tangent planes
+along the two shared rails. The approach angle at a free end or a
+sharp cap can change. The fitter checks the cap creases, separation
+of the skins, sampled normal jumps and the total distance allowance
+on each original cell. Smoothing can add controls and does not
+guarantee tangent continuity.
++
+If the initial grid is too large, a paired loft can split both skins
+at one station. Each skin then has two faces sharing a cross section.
+This allows local refinement. The fitter checks sampled peak and
+length-weighted RMS normal jumps at the new join and across the skin.
+A split can give fewer faces but many more controls than the charts.
+The command reports *split paired loft* when it selects this layout.
++
+Use *--no-degree-reduction* to try knot removal alone or
+*--no-knot-removal* to keep the full smoothed grids. Use *--no-smooth*
+to keep the bilinear pair or *--no-loft* to skip the trial.
++
+The loft trial reports the fraction of the repaired component area
+covered by fitted panels and the fraction covered by panels that each
+span at least 10%. If those larger panels together cover more than
+50%, automatic selection favors them for editing even when the total
+face or control count increases. A layout of six or fewer faces
+already has a majority in large faces, so a loft cannot replace it
+with more faces. Without a majority the loft must reduce both
+face count and the sum of surface control count plus four per face.
+Residual facets, transition faces and charted ends do not contribute
+to the coverage percentages.
+Use *--no-loft* to skip both the sheet trials and the solid ring search.
+The comparison between charts and spherical layouts remains available.
++
+A periodic loft can span an open sleeve or a rounded end with one
+pole. A partially wrapped strip can use the same type of support
+with the gap trimmed away. A full wrap can retain interior openings
+when a seam can run between them. The seam uses a single shared edge.
+A partial loft can join a separately charted end through ruled faces
+that share the section splines and the matching chart edges. The fitter bounds distances
+from the mesh to the trimmed face and back. The default angle allows
+a short chain of sharp turns at the pole only if sampling the fitted
+surface on the original triangles reproduces their normal directions
+within a displacement-based allowance. Explicit *-a* keeps crease
+protection strict. *--no-loft* also skips the periodic trial.
++
+With the default angle, automatic fitting may replace narrow free
+triangles near a crease by their base segments, charging the change
+to *-r*. It can also ignore apparent folds around tiny facets or a
+narrow rim triangle whose two neighbors agree. These exceptions use
+at most one eighth of the distance allowance as the size threshold.
+Set *-a* explicitly to preserve such features.
++
+With the default angle, automatic fitting can also recover a single
+polygon from a nearly flat disk triangulated entirely from its rim.
+This can remove apparent creases on narrow triangles that fold back
+over the disk. The projected outline must be simple, and both
+directions of the distance check must pass. The output reports
+*Selected polygonal sheet* when this happens. Supply *-a 45* to
+keep the default angle and disable this exception, or *--no-loft*
+to skip the sheet trials.
++
+Use *--layout charts* to select chart fitting directly.
+With a positive relative budget, *-f*, *-s*, *--no-fit* and positive
+*-d* select charts even with *--layout auto*. On solids,
+*--no-smooth* and *--no-knot-removal* also select charts.
+On sheets, either option allows the automatic loft comparison.
+Changing *-a* or the search options below leaves
+automatic comparison enabled. The following search options require chart fitting (default or *-f*)
+when comparing charts. *--no-degree-reduction* also affects paired
+lofts. *--skeleton* and *--control-growth* have additional uses for
+lofts described below. The search options are *--no-exchanges*, *--no-regrowth*, *--no-coherence*,
+*--no-reassign*, *--no-balance*, *--no-route*, *--no-degree-reduction*,
+*--control-growth* and *--skeleton*.
++
+Use *--layout loft* on a closed solid to request a surface through
+closed sections. One method pairs triangles into rings of matching size
+and orientation over at least two intervals. A crease across the
+sweep stops growth. A single protected edge along the sweep may
+lie inside a loft if the normal change is below 90 degrees and
+both adjacent rings match without creases. The straight segment
+stays at an internal knot. The two tangent planes match the input
+at its midpoint and can vary toward its ends. This rule also
+applies with explicit *-a*. Use *--no-loft* with automatic layout
+to skip both methods.
++
+A *Section loft trial* cuts across triangles in a band with two
+closed rims and no protected interior creases. The rims can have
+different vertex counts. The fitter checks for folds and bounds
+the displacement across every triangle covered by the surface.
+If measuring angles around a single axis fails, the fitter tries
+spacing parameters by distance around each rim and relaxing the
+interior coordinates. It can move a cut inward by one mesh layer.
+Triangles outside the new cut remain part of the solid.
+With *--skeleton*, branch directions help locate additional bands.
++
+A *Mixed loft trial* combines cut sections with paired rings on
+the same shell. The fitter can extend a band across a change in
+triangle density. It checks the shared rims and compares the
+assembled solid using the same distance and bend criteria.
+If a combination loses, a *Single-extension loft trial* can retry one
+extension alone. The fitter ranks extensions by estimated bend
+reduction across the newly covered area and checks the complete
+solid again. Both trials are automatic parts of loft fitting.
++
+The fitter also tries quadratic profiles with cubic splines along
+the sweep. Both end polygons stay fixed. The *higher-order sections*
+line compares this trial with the piecewise bilinear fit using
+the same adjacent charts. Smoothing must reduce squared bend error
+without increasing the length of joins with normal jumps of at
+least 90 degrees. A curved surface may need more controls. A failed
+trial leaves the bilinear fit available. Neither version guarantees
+smooth tangents at the rims.
++
+The *section reduction* line compares a smaller control net with
+the initial higher-order fit. The fitter can align knot positions
+on opposite rims without moving their edges, or change the number
+of spans along the sweep. It repeats the distance and orientation
+checks. The assembled shell must save controls without increasing
+either bend measure. Use *--layout loft --no-knot-removal* to
+skip this step and keep the full loft grids.
++
+The initial paired fit interpolates the cleaned vertices. Each connected
+area between lofts can then be replaced by fewer chart faces. The
+charts must follow the same cubic or straight rim edges and stay within the
+relative distance allowance, including the displacement needed to
+match each rim. Interior vertices can move. A chart midpoint splits
+the corresponding trim without changing the loft. The fitter keeps
+the initial faces where a chart fails and requires a closed, oriented
+solid after joining. Shared curves do not guarantee tangent continuity.
++
+If a connecting region still contains individual triangles, the
+fitter can try absorbing a neighboring two-row loft into the charts.
+The complete shell must use fewer faces and no more surface controls.
+Neither the integrated squared bend error nor the length of joins
+with jumps of at least 90 degrees may increase beyond roundoff.
+The *Loft transitions* line reports the number of refits and how
+many lofts remain. Longer lofts and the last loft on a shell stay
+in place.
++
+For solids this layout accepts *-r*, *-a* from 0 to 90 degrees, *--skeleton*
+and *--no-knot-removal*. Every shell must admit a loft.
+For a surface or plate, *--layout loft* requires *--skeleton* and an
+open tube on every component. Use automatic layout with *--skeleton*
+to keep other fitting methods available on the remaining components.
+A failed fit leaves no new object. Use *--adaptive* instead to keep all
+cleaned vertices fixed.
++
+Automatic selection can also try solid lofts for crease angles up to
+90 degrees. To replace a valid fit the complete shell must use fewer
+faces without increasing the control count, integrated squared bend error
+or the length of joins with jumps of 90 degrees or greater. The
+comparison includes shared edges and interior knots where the normal
+can jump on faces using the entire parameter rectangle. The target
+bend is zero except along straight segments matching one protected
+input edge, where the target is the original signed angle.
++
+Use *--layout sphere* to request a smooth fit on every shell of an
+outward-oriented genus-zero solid. This bypasses crease protection,
+accepts only *-r* as a fitting option and fails without writing a
+result if any shell cannot be fitted. The spherical fitter checks
+positions and orientation at finite samples. It does not certify a
+continuous distance bound. The control budget allows one bicubic net
+per triangle or the initial six rational faces, whichever is larger.
++
+Use *-r 0* to construct planar faces from the triangles and
+combine compatible coplanar neighbors. An explicit *--layout* requires
+a positive relative allowance and cannot be combined with *--adaptive*.
++
+Choose *-r* for a relative allowance on each component, or
+*--adaptive* for a limit in millimeters with fixed vertices. Increasing
+*-a* protects fewer creases. It does not increase either allowance.
++
+The command separates disconnected vertex fans, resolves unambiguous
+collinear splits, and removes degenerate or duplicate triangles where
+possible. Solid shells must close. For unoriented solids the command
+uses containment to orient disjoint shells. A shell inside an odd number
+of other shells bounds a cavity. A shell inside a cavity bounds material
+again. Ambiguous nesting can prevent conversion.
+The result must pass OpenNURBS validity and oriented manifold checks.
+These checks do not exclude self-intersections.
++
+Plate and plate-nocos inputs require one positive thickness and a single
+placement (centered or appended) across all faces. The output retains
+those ray intersection settings, even for a closed reference sheet.
+Plate conversion does not extrude the sheet.
++
+Surface BoTs use the same sheet construction without thickness. Even a
+closed reference sheet retains surface semantics. Each ray hit has
+coincident entry and exit distances. The output stores
+`_brep_surface_mode=1` for this purpose. Unoriented input gets a
+consistent winding within each connected sheet, but its overall normal
+direction is arbitrary.
++
+Use *--adaptive* _mm_ when the vertices sample a smooth shape and the
+triangle interiors are only approximations. The positive limit in
+millimeters bounds displacement from the cleaned mesh at corresponding
+points on every triangle. The allowance vanishes at vertices and grows
+between them according to the departure of nearby edges from the
+estimated tangent planes. The surface can move to either side of the
+mesh. Sewing tolerance is independent of this limit.
++
+In this mode *-a* sets the crease angle from 0 to 90 degrees (default 45).
+Free edges and creases remain straight. Adjacent triangles may share a
+single bicubic patch across a smooth diagonal. Remaining smooth edges
+use shared cubic curves. A joint fit adjusts the patch interiors to
+reduce normal jumps. The reported RMS angles compare the initial
+patches with the joint fit on smooth edges before consolidation.
+Exact tangent continuity is not guaranteed.
++
+By default, *--adaptive* then combines adjacent panels into larger
+NURBS faces. Each panel initially occupies one span of the combined
+surface. A crease or incompatible grid ends growth in that direction.
+The surface still interpolates interior mesh vertices
+even when the corresponding topological vertices or knots disappear.
++
+The final pass tries to remove repeated knots. It adjusts tangent
+controls on smooth shared curves and refits the incident patches
+together. Both faces continue to share one curve. Sharp and free
+edges stay fixed. The fit must preserve the original triangle error
+bounds, keep regular surfaces and pass a normal angle check along
+each affected smooth join. Local RMS and peak normal jumps are also
+compared at interior samples. The command reports knot copies and
+surface control points removed. Removing one copy of a triple knot
+makes a cubic join continuously differentiable. The span boundary
+remains until the last copy is removed.
++
+After trying uniform spacing, the fitter can change the parameter
+intervals between rows and columns within each surface. This moves
+the UV coordinates of the mesh vertices while preserving their 3D
+positions. It tries the remaining knot lines together, then smaller
+sets if a larger change would fail the checks. Shared 3D curves
+and the corresponding UV trims are updated together. The command
+reports how many lines were reduced in batches of two or more.
++
+Use *--no-reparameterize* with *--adaptive* to retain uniform grid
+spacing while allowing knot removal.
+Use *--no-knot-removal* to keep the consolidated surfaces with all
+their original knot copies and shared curves. This gives the same
+geometry as the individual panels after the joint tangent fit.
++
+Use *--no-consolidate* with *--adaptive* to keep individual fitted
+panels and all cleaned mesh vertices in the B-Rep topology. Pairing
+runs before consolidation, so a panel can cover a pair of triangles
+or a single triangle. This mode can produce curved faces and usually
+has more faces than chart fitting.
++
+The *-r* argument is a fraction of each connected component's
+bounding box diagonal (default 0.002). *-a* sets the
+crease angle in degrees for fitting (0 to 180, default 45). Failed fits use
+planar faces for the affected component and report the fallback.
++
+By default, chart fitting uses both refinements below. Use *--no-fit*
+to skip the search for alternative pairings, chart merging and tensor
+reduction. Use *--no-smooth* to skip tangent and higher-order grid
+smoothing. With both disabled, initial chart growth and planar
+simplification still run. One face can span several grid cells or
+have a polygonal trim. No option promises one bilinear face per quad.
+Use *--no-knot-removal* to keep the full knot vectors of smoothed grids.
+Explicit *-f* or *-s* selects only that refinement. Specifying both
+selects both. The refinements share the *-r* allowance. Both keep marked
+creases and free boundaries, reuse the original 3D boundary curves
+and leave planar charts for planar simplification.
++
+With *-f* the chart builder also tries exchanging up to six triangle
+pairs at a time. It favors pairing more triangles, then better corner
+angles and smaller error bounds. Only pairs that already pass the crease,
+regularity and distance checks are eligible. *--no-exchanges* disables
+these swaps for all pairings.
++
+When triangles have competing mates, *-f* also tries growing connected
+regions across the whole component before pairing. Each region favors
+pairs that follow its dominant grid directions. Only creases and open
+edges block growth. A further trial lets adjacent regions influence
+each other's grid directions across smooth edges. *--no-coherence*
+skips this last trial. *--no-regrowth* skips both region trials.
+Combine it with *--no-exchanges* to keep the initial pairing.
++
+*--skeleton* adds a search for charts along branches of a connected
+mesh. It uses libbg's local separators to estimate a curve skeleton
+from mesh edges. Each branch guides region growth and the choice of grid axes.
+A further trial uses selected closed rings of mesh edges around junctions
+as initial chart boundaries. Each ring must stay on one branch, avoid
+protected edges and run across the branch. The command reports how
+many eligible rings pass the direction test. These rings do not become
+protected creases. The distance and normal checks still apply. Extraction
+can be expensive and a component may have no usable branches. This option
+requires region growth and chart fitting and is off by default.
++
+For solid lofts, *--skeleton* uses the whole shell to guide the
+charts between rings. An additional trial favors triangle pairs
+aligned along and across branches. The original ring pairing stays
+available. Neither trial relaxes the angle or distance limits.
+Use *--layout loft --skeleton* to require lofts while allowing
+both pairings.
++
+On a surface or plate BoT, *--skeleton* in automatic mode first tries
+a tubular loft on each unbranched component. Use *--layout loft --skeleton*
+to require it on every component. The tube must have matching rings
+of mesh edges and either two open ends or one open end and a pole.
+Only vertices connected by exactly collapsed edges are joined at a pole.
+The fitter leaves free rims open and uses the branch direction to match
+vertices along the tube. It first plans a piecewise bilinear grid.
+On dense grids it tries a quadratic fit around the tube with fewer
+controls. Where *-a* permits rounding an entire interior ring, it can
+use cubics to match tangents across lengthwise edges. Free rims, sharp
+edges and the boundaries of triangle strips stay fixed. Use
+*--no-knot-removal* to keep the bilinear grid. In automatic mode
+*--no-smooth* also skips these fits.
++
+The default fit is piecewise linear along the tube. A positive
+*--control-growth* lets the fitter spend additional controls on
+rounding a coarse cross section and on cubic transitions along the
+length. The two directions share one budget per loft, relative to the
+smaller of the bilinear and higher-order ring fits. For example,
+*--control-growth 2* permits up to three times that count. A smaller
+limit can leave the axial fit linear. Where an entire ring is free to
+move, the fitter adjusts
+the transition width and shares or removes knots where possible.
+Use *-a* from 0 to 180 degrees for tubes. A larger angle can release
+lengthwise creases, including real folds in the input.
++
+The displacement limit for each band is the smaller of the *-r*
+allowance and *--tube-radius* times the smaller ring radius. The
+fraction defaults to 0.1 and must be greater than zero and less than
+one. The radius measures the distance from the mean of the ring vertices
+to the nearest polygon edge. Raising only one limit has no effect where
+the other is tighter. This option requires *--skeleton* on a plate or
+surface with automatic or loft layout. A terminal fan is exact. The fitter can retain individual triangles
+at folds or where local subdivision would be too costly. Automatic mode
+can fall back to the usual layouts with their own error tests.
+*--no-loft* skips the tubular fit.
++
+Chart fitting with *-f* also tries moving individual grid cells between
+neighboring charts. It ranks moves by area-weighted normal variation,
+preferring shorter seams for ties. Each move must leave two disks that
+can be fitted within the original allowance. Protected edges and free
+boundaries stay in place. After refinement the command compares the
+completed chart fits. A replacement must reduce face count or surface
+control count. It must preserve the sampled integral of squared normal
+jumps and the length of joins with opposing normals within roundoff,
+or improve them. Use *--no-reassign* to skip boundary moves for each
+pairing. These switches preserve automatic layout selection.
+*--no-fit* skips these searches.
++
+After choosing a chart layout, the fitter also tries growing compact
+blocks of cells. It keeps the new fit only if it improves patch shape
+or leaves fewer seams ending at interior junctions. Neither measure
+may get worse, and the total internal seam length may not increase.
+The usual fit, complexity and normal checks still apply. Use
+*--no-balance* to skip this extra trial. It does not affect a selected
+spherical layout.
++
+On the selected chart fit, the fitter tries to move junctions by
+changing which tiles belong to each of two adjacent faces. It counts
+turns greater than 30 degrees along seams between junctions. A move
+must reduce this count or the number of unpaired ends, without
+increasing either one. The final comparison preserves the face count,
+the control budget, patch compactness and the usual distance and normal
+checks. Use *--no-route* to skip this last pass independently of
+*--no-balance* and *--no-reassign*.
++
+By default, neither face count nor control count may increase.
+With *--skeleton*, a branch or junction trial may add faces only if it
+uses fewer surface controls and reduces the total internal seam length
+multiplied by the square root of the face count. This measures seam
+length in units of a typical patch width on the same component.
+Free boundaries are excluded. The comparison also checks the results
+after any accepted degree reduction.
+For charts, *--control-growth* permits additional surface controls in exchange for
+fewer faces. For example, *--control-growth 0.1* permits up to 10% more
+controls than the initial chart fit of each component. The allowance
+does not accumulate across trials or change the *-r* distance limit.
+This option governs comparisons between chart fits. Use *--layout charts*
+to exclude the separate spherical comparison.
++
+*-f* tries to merge neighboring nonplanar charts across unmarked
+edges. After fitting pairs it tries to grow connected groups on a
+common piecewise bilinear grid. A shared chain can end partway along
+a side. The charts must form a disk, with compatible parameter directions
+and knot partitions around every cycle. The original exterior edges
+trim the grid. Each proposal uses the original chart surfaces and
+their remaining allowances. A rejected group leaves its smaller fits
+available.
++
+The fitter prefers joins that add fewer knot spans. The supporting
+grid can extend beyond the trimmed region. Its span count, including
+unused corners, is limited to twice the total in the original charts.
+The command reports the number of groups of three or more charts,
+the largest group size and the unused spans in those groups.
++
+The fitter also tries to reduce the number of control points on individual
+charts by solving for the interior of a tensor-product surface. The
+search is local and can leave a chart unchanged.
++
+After smoothing, the chart fitter also tries lowering the polynomial
+degree along either axis of a multi-cell bicubic grid. It keeps the
+span boundaries and shared edge curves, checks the remaining distance
+allowance and compares normal jumps on the finished shell.
+Degree reduction runs only with fitting, smoothing and knot removal
+enabled. Use *--no-degree-reduction* to skip it.
++
+*-s* adjusts interior controls to reduce the sampled normal jump across
+unmarked joins between nonplanar charts. This does not guarantee tangent
+continuity. On eligible rectangular charts the fitter solves the
+first interior control rows together against neighboring tangent planes.
+It keeps boundary curves fixed and checks the remaining displacement
+allowance and surface regularity. With both options, the command tries
+merges first, then smooths the merged grids and remaining joins and
+simplifies untouched charts. A failed validation retains the original
+assembled charts.
++
+On a merged grid, *-f -s* tries a biquadratic then a bicubic surface.
+The fit holds the trim curves and first derivatives fixed, including
+along interior grid lines exposed by the trim. It checks the remaining
+error allowance separately on each occupied span and requires a positive
+projected Jacobian over the entire supporting surface.
++
+A higher degree can increase the number of control points. The fitter
+limits that count to the sum for the original charts. It keeps the
+bilinear grid unless the root mean square angle between normals across
+internal spans falls by at least 2 percent and neither the sampled
+interior peak nor the corner peak increases. The command reports how
+many grids passed and how many of those had unused spans.
++
+The fitter then tries to remove copies of interior knots. It can
+combine two biquadratic spans or reduce a repeated knot to give
+matching first derivatives along the entire knot line. A corner
+in a fixed boundary can require keeping that line even when most of
+the interior is smooth. After each proposed removal, the fitter
+reinserts the knots in a temporary copy to check the original spans.
+It retains the smaller surface only if the rim, its first derivatives,
+the positional error bounds and regularity are preserved, and the
+sampled normal jumps pass the same peak checks without increasing
+their root mean square.
++
+For solids, *-d* permits cylindrical and conical recovery. Its separate
+relative deviation allowance is divided among complete walls, sectors,
+and interior regions. The *-d* allowance defaults to zero. Both *-r* and *-d* are
+geometric fitting limits, independent of numerical joining tolerance.
+They do not bound changes in thickness along a grazing ray.
++
+Add *--summary file.png* to write a face-colored overview and an
+automatically selected close-up of the saved B-Rep. Use a new filename.
+The image lists the supplied conversion options or indicates defaults.
+It omits the summary filename. The lower left shows the database
+title and any *author* and *license* attributes set on *_GLOBAL*.
+These credits apply to the entire database. Sizes are database record
+sizes. Conversion time includes fitting and database output and
+excludes rendering. The renderer samples complete closed NURBS surfaces
+span by span and tessellates trimmed faces for display. The display
+triangles have their own approximation error. Use the fitted geometry
+for measurements. Plate objects show the fitted sheet. A build without
+OpenCV rejects this option before converting. If reporting fails after
+the object is written, the error identifies the saved B-Rep.
++
+For example, *bot brep gear.bot gear.brep* chooses a layout per shell.
+*bot brep -r 0 gear.bot planar.brep* requests planar
+conversion. *bot brep -r 0.001 -a 35 --no-smooth skin.bot skin.brep*
+limits chart fitting and merging to 0.1 percent of each component
+diagonal and protects creases at 35 degrees.
+*bot brep --adaptive 1 -a 35 skin.bot anchored.brep* interpolates the
+mesh vertices and allows up to 1 mm of displacement between them.
+
 *check*::
 Performs the requested check on the provided solid. Checks are __degen_faces__, __extra_edges__, __flipped_edges__, __manifold__, __open_edges__, or _solid_. The __manifold__ and _solid_ checks return 1 if the solid passes and 0 if it does not. The other checks return 1 if they find an issue and 0 if they do not.
 
@@ -308,7 +822,16 @@ Plots selected faces from a BoT in the current view.
 
 
 *remesh*::
-Creates a new meshed version of the provided object.
+Resamples the input BoT and writes a triangle mesh. Give a new output
+name to keep the original, for example *bot remesh skin.bot fine.bot*.
+Omitting the output name or repeating the input name replaces the input.
+Specify the output either as the last argument or with *-o*.
++
+The default Geogram method repairs the input before distributing points
+over the surface using centroidal Voronoi tessellation. Sharp edges can
+move. Use *--vdb* for volume-based remeshing with OpenVDB. Check the
+result before relying on it as a solid. Use *bot brep* directly on the
+original BoT when its vertices or creases are important to the fit.
 
 *repair*::
 Attempts to produce valid manifold solid meshes from flawed input BoTs.
@@ -437,6 +960,81 @@ mged> bot stat bot_solid.s
 Returns information about bot_solid.s.
 
 ====
+
+
+[[brep_references]]
+== BREP METHODS AND CREDITS
+
+*bot brep* uses Robert McNeel & Associates'
+link:https://github.com/mcneel/opennurbs[openNURBS] for NURBS geometry,
+B-Rep topology and validation. The chart fitting path uses the BRL-CAD
+chart extensions to Saki Komikado's
+link:https://github.com/komietty/metriko[Metriko] with
+link:https://eigen.tuxfamily.org/[Eigen]. It constructs charts directly on
+the input triangles and preserves marked creases.
+
+* Matthias Eck and Hugues Hoppe,
+link:https://hhoppe.com/proj/bspline/[Automatic Reconstruction of B-Spline Surfaces of Arbitrary Topological Type]
+(SIGGRAPH 1996), inspired the patch network. Incident faces refer to
+a common edge with a known direction. This enforces positional agreement
+within the joining tolerance. Tangent continuity is a separate condition.
+* Rohan Sawhney and Keenan Crane,
+link:https://doi.org/10.1145/3132705[Boundary First Flattening]
+(ACM Transactions on Graphics, 2017), and the
+link:https://github.com/GeometryCollective/boundary-first-flattening[BFF software]
+inspired the boundary length adjustment. BRL-CAD's rectangular charts
+use chord lengths and fixed corner angles.
+* Alex Vlachos, Jörg Peters, Chas Boyd and Jason L. Mitchell,
+link:https://www.cs.jhu.edu/~misha/ReadingSeminar/Papers/Vlachos01.pdf[Curved PN Triangles]
+(2001), describe the tangent-plane projection used to initialize
+cubic edge controls in *--adaptive*. BRL-CAD limits these displacements
+and fits the incident patch interiors together.
+* Steven A. Coons,
+link:https://hdl.handle.net/1721.1/149362[Surfaces for Computer-aided Design of Space Forms]
+(MIT, 1967), describes the four-sided interpolation used to fill the
+chart interior.
+
+* The optional refinements use libbrep's bounded fitting routines.
+The library also includes a patch solver derived from Thomas
+Mörwald's link:https://pointclouds.org/documentation/tutorials/bspline_fitting.html[Point Cloud Library surface fitter]
+and link:https://github.com/OpenNurbsFit/OpenNurbsFit[OpenNurbsFit].
+The historical BRL-CAD adaptation credits Thomas Mörwald and Jonathan
+Balzer. The local tensor and tangent solvers operate on existing charts.
+They do not infer topology from an unstructured point set.
+
+* Andreas Bærentzen and Eva Rotenberg,
+link:https://doi.org/10.1145/3459233[Skeletonization via Local Separators],
+ACM Transactions on Graphics 40(5), article 187 (2021).
+The *--skeleton* option uses libbg's adaptation of the
+MIT-licensed link:https://github.com/janba/GEL[GEL] local separator
+algorithm to extract a graph and assign vertices to skeleton nodes. Branch-guided pairing and junction cuts are BRL-CAD
+extensions to Metriko.
+
+* David Cohen-Steiner, Pierre Alliez and Mathieu Desbrun,
+link:https://pages.saclay.inria.fr/mathieu.desbrun/pubs/CAD04.pdf[Variational Shape Approximation]
+(2004), inspired global triangle regrowth and local reassignment of
+boundary cells. The link:https://github.com/nissmar/VSA[nissmar implementation]
+informed earlier clustering experiments. The BRL-CAD extension to
+Metriko seeds regions with connected groups of similar normals. It
+alternates competitive growth with area-weighted normal fitting and
+uses the result to guide quad pairing. After fitting, it also considers
+moving individual cells between disks. The actual surface fits and
+their bounds decide whether each change is feasible.
+
+=== Related work and prototypes
+
+The following projects informed earlier conversion experiments.
+
+* Wenzel Jakob, Marco Tarini, Daniele Panozzo and Olga Sorkine-Hornung,
+link:https://rgl.epfl.ch/publications/Jakob2015Instant[Instant Field-Aligned Meshes]
+(2015), and link:https://github.com/wjakob/instant-meshes[Instant Meshes]
+informed tests of smoothing and reprojection away from sharp edges.
+Earlier experiments with field-aligned plate layouts used
+link:https://github.com/BRL-CAD/QuadriFlow[QuadriFlow] by Jingwei Huang,
+Yichao Zhou, Matthias Niessner, Jonathan Shewchuk and Leonidas Guibas,
+link:https://doi.org/10.1111/cgf.13498[QuadriFlow: A Scalable and Robust Method for Quadrangulation]
+(2018). Current chart fitting uses Metriko for solid, surface and
+plate BoTs. Conversion does not require QuadriFlow.
 
 
 [[author]]

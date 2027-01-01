@@ -111,6 +111,9 @@ extern int _bot_cmd_exterior(void *bs, int argc, const char **argv);
 
 extern int _bot_cmd_extrude(void *bs, int argc, const char **argv);
 
+#ifdef BOT_BREP
+extern int _bot_cmd_brep(void *bs, int argc, const char **argv);
+#endif
 extern int _bot_cmd_check(void *bs, int argc, const char **argv);
 
 extern int _bot_cmd_plot(void *bs, int argc, const char **argv);

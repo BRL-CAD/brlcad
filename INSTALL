@@ -529,6 +529,18 @@ directory and preserve BRLCAD_REPOSITORY_ROOT, BRLCAD_EXT_SOURCE_DIR, and
 BRLCAD_EXT_PARALLEL when specified.
 
 
+--- BRLCAD_ENABLE_BOT_BREP ---
+
+Build the bot brep NURBS conversion command (default ON). BRL-CAD's
+managed bext build supplies the patched C++17 Metriko headers. For
+prebuilt dependencies, keep the noinstall tree alongside install and
+rebuild older bext packages with ENABLE_METRIKO=ON. Set
+BRLCAD_ENABLE_BOT_BREP=OFF to omit this command and its dependency.
+
+OpenCV is optional for bot brep. Without it the conversion command
+still works, but --summary cannot produce a PNG.
+
+
 --- BRLCAD_EXT_SOURCE_DIR ---
 
 If specified, BRL-CAD will look in this directory for bext source files. Use

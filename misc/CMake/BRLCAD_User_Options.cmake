@@ -260,6 +260,9 @@ if(BRLCAD_ENABLE_AQUA AND OPENGL_TARGETS)
   set(OPENGL_USE_AQUA ON CACHE STRING "Aqua enabled - use Aqua OpenGL" FORCE)
 endif()
 
+option(BRLCAD_ENABLE_BOT_BREP "Build the bot brep NURBS conversion command" ON)
+mark_as_advanced(BRLCAD_ENABLE_BOT_BREP)
+
 # Enable features requiring Bullet Physics SDK
 option(BRLCAD_ENABLE_BULLET "Enable features requiring the Bullet Physics Library" ON)
 mark_as_advanced(BRLCAD_ENABLE_BULLET)

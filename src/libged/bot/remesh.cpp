@@ -76,9 +76,6 @@ bot_remesh_geogram(struct ged *gedp, struct rt_bot_internal *bot)
 	return NULL;
     }
 
-    /* Check if the remeshed result is a solid. */
-
-
     struct rt_bot_internal *nbot;
     BU_GET(nbot, struct rt_bot_internal);
     nbot->magic = RT_BOT_INTERNAL_MAGIC;
@@ -122,8 +119,10 @@ _bot_cmd_remesh(void *bs, int argc, const char **argv)
     struct _ged_bot_info *gb = (struct _ged_bot_info *)bs;
     struct ged *gedp = gb->gedp;
 
-    const char *usage_string = "bot [options] remesh <objname> <output_bot>\n";
-    const char *purpose_string = "Store a remeshed version of the BoT in object <output_bot>";
+    const char *usage_string =
+	"bot [options] remesh [--vdb] input_bot [output_bot]\n"
+	"bot [options] remesh [--vdb] -o output_bot input_bot\n";
+    const char *purpose_string = "Remesh triangles with Geogram or OpenVDB. Omitting the output replaces the input";
     if (_bot_cmd_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
     }
@@ -143,8 +142,8 @@ _bot_cmd_remesh(void *bs, int argc, const char **argv)
 
     struct bu_opt_desc d[7];
     BU_OPT(d[0], "h", "help",                  "",         NULL,  &print_help,      "Print help");
-    BU_OPT(d[1], "o", "output",           "oname",  &bu_opt_vls,  &output_bot_name, "Name to use for output BoT");
-    BU_OPT(d[2],  "", "vdb",                   "",         NULL,  &use_vdb,         "Use OpenVDB based remeshing");
+    BU_OPT(d[1], "o", "output",           "oname",  &bu_opt_vls,  &output_bot_name, "Output BoT name (defaults to replacing the input)");
+    BU_OPT(d[2],  "", "vdb",                   "",         NULL,  &use_vdb,         "Use OpenVDB instead of the default Geogram remesher");
     BU_OPT_NULL(d[3]);
 
 
