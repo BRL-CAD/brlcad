@@ -47,6 +47,7 @@
 #include "bu/opt.h"
 #include "raytrace.h"
 #include "rt/geom.h"
+#include "brep/refine.h"
 #include "wdb.h"
 
 #include "../ged_private.h"
@@ -968,6 +969,70 @@ _brep_cmd_repair(void *bs, int argc, const char **argv)
     return brep_repair(gb, argc - 1, argv + 1);
 }
 
+static int
+_brep_cmd_smooth(void *bs, int argc, const char **argv)
+{
+    const char *usage = "brep <input> smooth -t limit-mm [-a degrees] (-n | <output>)";
+    const char *purpose = "Reduce tangent breaks within a displacement limit";
+    if (_brep_cmd_msgs(bs, argc, argv, usage, purpose))
+	return BRLCAD_OK;
+
+    auto *gb = static_cast<_ged_brep_info *>(bs);
+    auto *gedp = gb->gedp;
+    auto *log = gedp->ged_result_str;
+    if (gb->intern.idb_major_type != DB5_MAJORTYPE_BRLCAD || gb->intern.idb_type != ID_BREP) {
+	bu_vls_printf(log, "%s is not a B-Rep\n", gb->solid_name.c_str());
+	return BRLCAD_ERROR;
+    }
+
+    int preview = 0, help = 0;
+    fastf_t limit = 0, crease = 35;
+    struct bu_opt_desc opts[5];
+    BU_OPT(opts[0], "t", "tolerance", "mm", &bu_opt_fastf_t, &limit, "Maximum displacement from the input B-Rep");
+    BU_OPT(opts[1], "a", "angle", "degrees", &bu_opt_fastf_t, &crease, "Protect creases at this angle (default 35)");
+    BU_OPT(opts[2], "n", "dry-run", "", NULL, &preview, "Report changes without writing an object");
+    BU_OPT(opts[3], "h", "help", "", NULL, &help, "Print help");
+    BU_OPT_NULL(opts[4]);
+    ++argv;
+    argc = bu_opt_parse(log, argc-1, argv, opts);
+    if (argc < 0)
+	return BRLCAD_ERROR;
+    if (help || argc != (preview ? 0 : 1) || !ON_IsValid(limit) ||
+	    !(limit > 0 && crease > 0 && crease <= 90)) {
+	char *desc = bu_opt_describe(opts, NULL);
+	bu_vls_printf(log, "%s\n%s\nUse a positive limit and an angle in (0,90].\n", usage, desc ? desc : "");
+	bu_free(desc, "option descriptions");
+	return help ? BRLCAD_OK : BRLCAD_ERROR;
+    }
+    if (!preview) {
+	GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
+	GED_CHECK_EXISTS(gedp, argv[0], LOOKUP_QUIET, BRLCAD_ERROR);
+    }
+
+    auto *bi = static_cast<rt_brep_internal *>(gb->intern.idb_ptr);
+    brep_smooth_result result;
+    if (!bi->brep || !brep_smooth(*bi->brep,limit,crease,result)) {
+	bu_vls_printf(log, "B-Rep validation failed. No object written.\n");
+	return BRLCAD_ERROR;
+    }
+    bu_vls_printf(log, "Smoothed %zu face interiors and %zu shared joints. Displacement bound %.9g mm.\n",
+	    result.interiors, result.joints, result.bound);
+    if (preview)
+	return BRLCAD_OK;
+
+    // Export the loaded internal so plate settings and user attributes
+    // accompany the geometry. Never overwrite the source or another solid.
+    auto *dp = db_diradd(gedp->dbip, argv[0], RT_DIR_PHONY_ADDR, 0, RT_DIR_SOLID, &gb->intern.idb_type);
+    if (!dp || rt_db_put_internal(dp,gedp->dbip,&gb->intern) < 0) {
+	if (dp)
+	    db_dirdelete(gedp->dbip, dp);
+	bu_vls_printf(log, "Could not write %s\n", argv[0]);
+	return BRLCAD_ERROR;
+    }
+    return BRLCAD_OK;
+}
+
+
 extern "C" int
 _brep_cmd_selection(void *bs, int argc, const char **argv)
 {
@@ -1444,6 +1509,7 @@ const struct bu_cmdtab _brep_cmds[] = {
     { "plate_mode",      _brep_cmd_plate_mode},
     { "plot",            _brep_cmd_plot},
     { "repair",          _brep_cmd_repair},
+    { "smooth",          _brep_cmd_smooth},
     { "selection",       _brep_cmd_selection},
     { "solid",           _brep_cmd_solid},
     { "split",           _brep_cmd_split},
