@@ -148,6 +148,8 @@ bu_argv_from_string(char *argv[], size_t lim, char *lp)
 	    if (quoted)
 		continue;
 
+	    // The closing quote already terminated the word, and lp is on a
+	    // character that has not been parsed yet, so it must be kept.
 	    goto nextword;
 	}
 
@@ -156,7 +158,6 @@ bu_argv_from_string(char *argv[], size_t lim, char *lp)
 	    continue;
 	}
 
-nextword:
 	// We either have a space or we're at the end of the string - either
 	// way, the arg is complete.  Terminate it with a NULL - if this is
 	// not the last arg, this replaces the space in the string with a
@@ -167,6 +168,7 @@ nextword:
 	    goto nullterm;
 	lp++;
 
+nextword:
 	// If we have additional whitespace, we need to clear it
 	skip_whitespace(&lp);
 
