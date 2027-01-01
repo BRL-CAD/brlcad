@@ -55,6 +55,7 @@
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "affine_surface.h"
+#include "intersect_matrix.h"
 #include "nurbs_overlap.h"
 #include "rim_separator.h"
 #include "ssi_point_pair.h"
@@ -1006,7 +1007,8 @@ newton_psi(double &u, double &v, const ON_3dPoint &pointA, const ON_Surface &sur
 	last_u = u;
 	last_v = v;
 	surfB.Ev2Der(u, v, closest_point, du, dv, duu, duv, dvv);
-	ON_Matrix f(2, 1), j(2, 2);
+	brep_newton::Matrix<2, 1> f, delta;
+	brep_newton::Matrix<2, 2> j;
 	// F0 = (surface(u, v) - pointA) \dot du(u, v);
 	f[0][0] = ON_DotProduct(closest_point - pointA, du);
 	// F1 = (surface(u, v) - pointA) \dot dv(u, v);
@@ -1020,11 +1022,9 @@ newton_psi(double &u, double &v, const ON_3dPoint &pointA, const ON_Surface &sur
 	// dF1/dv = dv(u, v) \dot dv(u, v) + (surface(u, v) - pointA) \dot dvv(u, v)
 	j[1][1] = ON_DotProduct(dv, dv) + ON_DotProduct(closest_point - pointA, dvv);
 
-	if (!j.Invert(0.0)) {
+	if (!brep_newton::step(j, f, delta)) {
 	    break;
 	}
-	ON_Matrix delta;
-	delta.Multiply(j, f);
 	u -= delta[0][0];
 	v -= delta[1][0];
     }
@@ -1167,39 +1167,18 @@ newton_cci(double &t_a, double &t_b, const ON_Curve *curveA, const ON_Curve *cur
 	ON_3dVector derivA, derivB;
 	curveA->Ev1Der(t_a, pointA, derivA);
 	curveB->Ev1Der(t_b, pointB, derivB);
-	ON_Matrix j(2, 2), f(2, 1);
-
-	// First try to solve (1), (2).
-	j[0][0] = derivA.x;
-	j[0][1] = -derivB.x;
-	j[1][0] = derivA.y;
-	j[1][1] = -derivB.y;
-	f[0][0] = pointA.x - pointB.x;
-	f[1][0] = pointA.y - pointB.y;
-	if (!j.Invert(0.0)) {
-	    // The first try failed. Try to solve (1), (3).
-	    j[0][0] = derivA.x;
-	    j[0][1] = -derivB.x;
-	    j[1][0] = derivA.z;
-	    j[1][1] = -derivB.z;
-	    f[0][0] = pointA.x - pointB.x;
-	    f[1][0] = pointA.z - pointB.z;
-	    if (!j.Invert(0.0)) {
-		// Failed again. Try to solve (2), (3).
-		j[0][0] = derivA.y;
-		j[0][1] = -derivB.y;
-		j[1][0] = derivA.z;
-		j[1][1] = -derivB.z;
-		f[0][0] = pointA.y - pointB.y;
-		f[1][0] = pointA.z - pointB.z;
-		if (!j.Invert(0.0)) {
-		    // cannot find a root
-		    continue;
-		}
-	    }
-	}
-	ON_Matrix delta;
-	delta.Multiply(j, f);
+	brep_newton::Matrix<2, 1> delta;
+	const auto projected_step = [&](int i, int k) {
+	    const brep_newton::Matrix<2, 2> j = {{
+		{derivA[i], -derivB[i]}, {derivA[k], -derivB[k]}
+	    }};
+	    const brep_newton::Matrix<2, 1> f = {{
+		{pointA[i] - pointB[i]}, {pointA[k] - pointB[k]}
+	    }};
+	    return brep_newton::step(j, f, delta);
+	};
+	if (!projected_step(0, 1) && !projected_step(0, 2) && !projected_step(1, 2))
+	    break;
 	t_a -= delta[0][0];
 	t_b -= delta[1][0];
     }
@@ -2485,13 +2464,7 @@ spans(const ON_Curve &curve, const ON_Interval &domain, std::vector<Span> &out)
 }
 
 
-template <typename T>
-static T
-determinant(const std::array<T, 3> &a, const std::array<T, 3> &b, const std::array<T, 3> &c)
-{
-    return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-        + a[2] * (b[0] * c[1] - b[1] * c[0]);
-}
+using brep_newton::determinant;
 
 
 static bool
@@ -3419,18 +3392,17 @@ refine_csi(double &t, double &u, double &v, const ON_Curve *curveA,
 	// tolerance.  An unconstrained solve can find a different root.
 	if (residual_limit < DBL_MAX && pointA.DistanceTo(pointB) > residual_limit)
 	    return false;
-	ON_Matrix j(3, 3), f(3, 1);
+	brep_newton::Matrix<3, 3> j;
+	brep_newton::Matrix<3, 1> f, delta;
 	for (int i = 0; i < 3; i++) {
 	    j[i][0] = derivA[i];
 	    j[i][1] = -derivBu[i];
 	    j[i][2] = -derivBv[i];
 	    f[i][0] = pointA[i] - pointB[i];
 	}
-	if (!j.Invert(0.0)) {
+	if (!brep_newton::step(j, f, delta)) {
 	    break;
 	}
-	ON_Matrix delta;
-	delta.Multiply(j, f);
 	t -= delta[0][0];
 	u -= delta[1][0];
 	v -= delta[2][0];
@@ -4691,7 +4663,9 @@ solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
 	if (!surfA->Ev1Der(uA, vA, pointA, deriv_uA, deriv_vA) ||
 	    !surfB->Ev1Der(uB, vB, pointB, deriv_uB, deriv_vB))
 	    return false;
-	ON_Matrix j(3, 4), f(3, 1);
+	brep_newton::Matrix<3, 4> j;
+	brep_newton::Matrix<3, 1> f;
+	brep_newton::Matrix<4, 1> delta;
 	for (int i = 0; i < 3; i++) {
 	    j[i][0] = deriv_uA[i] * au;
 	    j[i][1] = deriv_vA[i] * av;
@@ -4699,17 +4673,9 @@ solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
 	    j[i][3] = -deriv_vB[i] * bv;
 	    f[i][0] = pointA[i] - pointB[i];
 	}
-	ON_Matrix jtrans = j;
-	jtrans.Transpose();
-	ON_Matrix j_jtrans;
-	j_jtrans.Multiply(j, jtrans);
-	if (!j_jtrans.Invert(0.0)) {
+	if (!brep_newton::step(j, f, delta)) {
 	    break;
 	}
-	ON_Matrix pinv_j;
-	pinv_j.Multiply(jtrans, j_jtrans);
-	ON_Matrix delta;
-	delta.Multiply(pinv_j, f);
 	uA -= delta[0][0] * au;
 	vA -= delta[1][0] * av;
 	uB -= delta[2][0] * bu;

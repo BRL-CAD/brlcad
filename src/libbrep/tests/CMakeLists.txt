@@ -6460,6 +6460,9 @@ brlcad_add_test(NAME brep_boolean_coplanar_sliver COMMAND test_brep_boolean_copl
 set_tests_properties(brep_boolean_coplanar_sliver PROPERTIES TIMEOUT 30)
 
 brlcad_addexec(test_brep_ssi_events brep_ssi_events.cpp "libbrep;libbu" TEST)
+if(BUILD_TESTING AND TARGET test_brep_ssi_events)
+  target_include_directories(test_brep_ssi_events SYSTEM PRIVATE ${GTE_INCLUDE_DIR})
+endif()
 brlcad_add_test(NAME brep_ssi_events COMMAND test_brep_ssi_events)
 # Includes four cylinder intersections with both operand orders and rim heights.
 set_tests_properties(brep_ssi_events PROPERTIES TIMEOUT 45)

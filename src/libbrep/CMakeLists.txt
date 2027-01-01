@@ -116,6 +116,7 @@ cmakefiles(
   cdt/test_api.h
   debug_plot.h
   ellipse_bounds.h
+  intersect_matrix.h
   nurbs_closest.h
   nurbs_overlap.h
   pullback_seam_endpoint.h

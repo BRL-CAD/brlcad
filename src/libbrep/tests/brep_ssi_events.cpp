@@ -24,6 +24,7 @@
 #include "brep/intersect.h"
 #include "../affine_surface.h"
 #include "../brep_defines.h"
+#include "../intersect_matrix.h"
 #include "../nurbs_overlap.h"
 #include "../rim_separator.h"
 #include "../ssi_fit.h"
@@ -5803,6 +5804,59 @@ check_offset_gap_overlap_events()
 }
 
 
+static int
+check_newton_steps()
+{
+    using brep_newton::Matrix;
+    // A one-ulp pivot can be significant in a compressed chart.
+    const double gap = std::nextafter(1.0, 2.0) - 1.0;
+    Matrix<2, 2> chart = {{{1.0, 1.0}, {1.0, 1.0 + gap}}};
+    const Matrix<2, 1> offset = {{{0.0}, {gap}}};
+    Matrix<2, 1> uv;
+    if (!brep_newton::step(chart, offset, uv) ||
+	!ON_NearZero(uv[0][0] + 1.0) || !ON_NearZero(uv[1][0] - 1.0)) {
+	bu_log("Lost a resolvable Newton step in a compressed chart\n");
+	return 1;
+    }
+    // The rounded reciprocal of 49 leaves a nonzero second pivot
+    // when eliminating these identical rows.
+    chart = {{{49, 1}, {49, 1}}};
+    if (brep_newton::step(chart, offset, uv)) {
+	bu_log("Accepted a singular curve intersection step\n");
+	return 1;
+    }
+
+    // The first two pivots permute both rows and columns.
+    const Matrix<3, 3> jacobian = {{{1, 2, 4}, {1, 0, 9}, {6, 2, 1}}};
+    const Matrix<3, 1> residual = {{{12}, {29}, {13}}};
+    Matrix<3, 1> tuv;
+    if (!brep_newton::step(jacobian, residual, tuv) || !ON_NearZero(tuv[0][0] - 2.0) ||
+	!ON_NearZero(tuv[1][0] + 1.0) || !ON_NearZero(tuv[2][0] - 3.0)) {
+	bu_log("Incorrect ordering of the curve-surface correction\n");
+	return 1;
+    }
+
+    // The minimum-length solution must split motion equally between
+    // two identical tangent directions.
+    Matrix<3, 4> pair = {{{0, 0, 2, 0}, {3, 0, 0, 0}, {0, 1, 0, 1}}};
+    const Matrix<3, 1> separation = {{{4}, {9}, {8}}};
+    Matrix<4, 1> correction;
+    if (!brep_newton::step(pair, separation, correction) ||
+	!ON_NearZero(correction[0][0] - 3.0) || !ON_NearZero(correction[1][0] - 4.0) ||
+	!ON_NearZero(correction[2][0] - 2.0) || !ON_NearZero(correction[3][0] - 4.0)) {
+	bu_log("Incorrect surface-surface correction\n");
+	return 1;
+    }
+    // A repeated row whose squared length (197) has the same issue.
+    pair = {{{14, 1, 0, 0}, {0, 0, 1, 0}, {14, 1, 0, 0}}};
+    if (brep_newton::step(pair, separation, correction)) {
+	bu_log("Accepted a rank-deficient surface intersection step\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -5811,7 +5865,8 @@ main(int, char *argv[])
     const double end_offset = 0.005;
     const ON_3dPoint rim_offset(0.000148, 0.002028, -0.000643);
     const double refinement_scale = 16.0;
-    return check_sample_order() + check_sampled_section() + check_bicubic_plane_sections() +
+    return check_newton_steps() + check_sample_order() + check_sampled_section() +
+	check_bicubic_plane_sections() +
 	check_section_knot(false) + check_section_knot(true) +
 	check_short_open_section() + check_curved_common_rim() +
 	check_affine_planar_events() + check_short_plane_section() +
