@@ -153,6 +153,9 @@ test_tabdata_ops(void)
     static const fastf_t xs[] = {0.0, 20.0, 40.0, 60.0, 80.0, 100.0};
     static const fastf_t xs_scaled[] = {0.0, 40.0, 80.0, 120.0, 160.0, 200.0};
     static const fastf_t xs_interp[] = {0.0, 20.0, 30.0, 60.0, 80.0, 100.0};
+    static const fastf_t xs_halves[] = {0.0, 50.0, 100.0};
+    static const fastf_t yhalves_avg[] = {2.25, 4.55};
+    static const fastf_t yhalves_max[] = {3.5, 5.0};
     static const fastf_t y1[] = {1.0, 2.0, 3.0, 4.0, 5.0};
     static const fastf_t y2[] = {8.0, 3.0, 6.0, 2.0, 9.0};
     static const fastf_t y3[] = {8.0, 6.0, 18.0, 8.0, 45.0};
@@ -379,6 +382,34 @@ test_tabdata_ops(void)
 	if (!scalar_close(bn_table_lin_interp(td, 800.0), 0.0, 0.0)) {
 	    report_failure(test, "bn_table_lin_interp case 5 produced the wrong exact result");
 	    failures++;
+	}
+	if (!scalar_close(bn_table_lin_interp(td, 100.0), 5.0, 0.0)) {
+	    report_failure(test, "bn_table_lin_interp failed at the end of the table");
+	    failures++;
+	}
+
+	/* a new table spanning the same range reads the old table's end */
+	{
+	    struct bn_table *halves = make_table(xs_halves, 2);
+	    struct bn_tabdata *expected_avg = make_tabdata(halves, yhalves_avg);
+	    struct bn_tabdata *expected_max = make_tabdata(halves, yhalves_max);
+	    struct bn_tabdata *avg = bn_tabdata_resample_avg(halves, td);
+	    struct bn_tabdata *max = bn_tabdata_resample_max(halves, td);
+
+	    if (!tabdata_close(avg, expected_avg, 1.0e-12)) {
+		report_failure(test, "bn_tabdata_resample_avg produced the wrong result");
+		failures++;
+	    }
+	    if (!tabdata_close(max, expected_max, 1.0e-12)) {
+		report_failure(test, "bn_tabdata_resample_max produced the wrong result");
+		failures++;
+	    }
+
+	    bn_tabdata_free(max);
+	    bn_tabdata_free(avg);
+	    bn_tabdata_free(expected_max);
+	    bn_tabdata_free(expected_avg);
+	    bn_table_free(halves);
 	}
 
 	bn_tabdata_free(td_alt);
