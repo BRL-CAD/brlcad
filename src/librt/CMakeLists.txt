@@ -391,7 +391,6 @@ set(
   search.h
   search_old.h
   subd_test_bot.asc
-  test_bot2nurbs.cpp
   test_brepreport.cpp
   test_dbio.c
   test_nurbsfit.cpp
@@ -586,7 +585,6 @@ endif(MUSL_LD)
 #  ${CMAKE_CURRENT_SOURCE_DIR}/../libbrep
 #  )
 #
-#BRLCAD_ADDEXEC(test_bot2nurbs test_bot2nurbs.cpp "librt;libwdb;libbrep;libbu" NO_STRICT NO_INSTALL)
 #BRLCAD_ADDEXEC(test_brepreport test_brepreport.cpp "librt;libwdb;libbrep;libbu" NO_STRICT NO_INSTALL)
 #BRLCAD_ADDEXEC(test_nurbsfit test_nurbsfit.cpp "librt;libwdb;libbrep;libbu" NO_STRICT NO_INSTALL)
 #BRLCAD_ADDEXEC(test_surfacetree test_surfacetree.cpp "librt;libwdb;libbrep;libbu" NO_STRICT NO_INSTALL)

@@ -553,8 +553,7 @@ wn_tree_create(struct rt_pnts_internal *pnts)
 
 	/* 3.  Find best fit plane for knn set.
 	 *
-	 * Thought:  port https://github.com/lucasmaystre/svdlibc to libbn data
-	 * types and use the SVD plane fitter from test_bot2nurbs.cpp 
+	 * Consider bg_fit_plane() for a least-squares fit to the neighbors.
 	 *
 	 * As a first cut, try to use the tangent plane to the query point for
 	 * this since we're (at the moment, anyway) guaranteed to have normals

@@ -1,8 +1,13 @@
 BOT/POINT-CLOUD TO MANIFOLD B-REP NURBS
 Research findings and implementation plan
 
-Status: design and planning document; no implementation has begun
-Date: 2026-08-01
+Historical design notes from 2026-08-01
+
+These notes preserve the original proposals and experiments.  For the
+implemented BoT conversion, see doc/asciidoc/articles/bot_brep.adoc and
+doc/asciidoc/system/mann/bot.adoc.  The command fits shared boundaries
+and seeks smoother joins without guaranteeing exact G1 continuity.
+Point cloud reconstruction remains a separate problem.
 
 
 1. PURPOSE
@@ -108,8 +113,8 @@ commit 55a4cd0a83 in 2020 as unused.
 
 3.2 src/librt/test_bot2nurbs.cpp
 
-test_bot2nurbs.cpp is the abandoned multi-patch effort.  Its major operations
-are:
+The retired multi-patch experiment is available in the repository history
+at commit 6498596532.  It performed the following operations.
 
   * Categorize triangles using six axis-aligned normal directions.
   * Grow patches using face-area, flatness, and normal heuristics.
@@ -816,7 +821,7 @@ automatic and point/edge-constrained operation:
   https://pixl.cs.princeton.edu/pubs/Lee_1998_MMA/index.php
   https://multires.caltech.edu/pubs/maps.pdf
 
-QuadriFlow, an MIT-licensed manifold quadrangulation implementation with an
+QuadriFlow, a manifold quadrangulation implementation with an
 optional sharp-preserving mode:
 
   https://github.com/hjwdzh/QuadriFlow
