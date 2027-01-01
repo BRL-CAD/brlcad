@@ -26,10 +26,30 @@ set_property(
 )
 distclean("${CMAKE_CURRENT_BINARY_DIR}/ascii_loops")
 
+if(TARGET gcv AND TARGET gcv-stl AND TARGET gcv-asc)
+  brlcad_add_test(
+    NAME regress-stl-multisolid
+    COMMAND ${CMAKE_COMMAND}
+      "-DGCV=$<TARGET_FILE:gcv>"
+      "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/two-solid.stl"
+      "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/stl-multisolid"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check_multisolid.cmake"
+  )
+  brlcad_regression_test(regress-stl-multisolid "gcv;gcv-stl;gcv-asc" TEST_DEFINED)
+endif()
+set_property(
+  DIRECTORY
+  APPEND
+  PROPERTY ADDITIONAL_MAKE_CLEAN_FILES "${CMAKE_CURRENT_BINARY_DIR}/stl-multisolid"
+)
+distclean("${CMAKE_CURRENT_BINARY_DIR}/stl-multisolid")
+
 cmakefiles(
   CMakeLists.txt
   ascii_loops.cmake
+  check_multisolid.cmake
   tetra.stl
+  two-solid.stl
 )
 
 # Local Variables:

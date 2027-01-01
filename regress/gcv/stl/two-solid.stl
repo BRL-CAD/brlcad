@@ -1,0 +1,39 @@
+solid tetra
+facet normal 0 0 1
+ outer loop
+  vertex 0 0 0
+  vertex 1 0 0
+  vertex 0 1 0
+ endloop
+endfacet
+facet normal 0 0 1
+ outer loop
+  vertex 0 0 0
+  vertex 0 0 1
+  vertex 1 0 0
+ endloop
+endfacet
+facet normal 0 0 1
+ outer loop
+  vertex 0 0 0
+  vertex 0 1 0
+  vertex 0 0 1
+ endloop
+endfacet
+facet normal 0 0 1
+ outer loop
+  vertex 1 0 0
+  vertex 0 0 1
+  vertex 0 1 0
+ endloop
+endfacet
+endsolid tetra
+solid tri
+facet normal 0 0 1
+ outer loop
+  vertex 5 0 0
+  vertex 6 0 0
+  vertex 5 1 0
+ endloop
+endfacet
+endsolid tri

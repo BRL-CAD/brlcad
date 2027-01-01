@@ -165,6 +165,8 @@ Convert_part_ascii(struct conversion_state *pstate, char line[MAX_LINE_SIZE])
     vect_t normal={0, 0, 0};
     int solid_in_region=0;
 
+    /* bot_faces is reused across solids, so each solid starts at face 0. */
+    pstate->bot_fcurr = 0;
     BU_LIST_INIT(&head.l);
 
 
