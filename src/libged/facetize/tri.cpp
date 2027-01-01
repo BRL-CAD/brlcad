@@ -39,7 +39,6 @@
 
 #include "manifold/manifold.h"
 
-#include "bg/trimesh.h"
 #include "bu/app.h"
 #include "bu/env.h"
 #include "bu/parallel.h"
@@ -52,6 +51,7 @@
 #include "./facetize_process.h"
 #include "./tess_opts.h"
 #include "./transfer.h"
+#include "./validation.h"
 #include "./worker.h"
 
 static const size_t FACETIZE_EMPTY_CHECK_CROFTON_RAYS = 800u;
@@ -1976,15 +1976,21 @@ _ged_facetize_booleval_tri_to_db(struct _ged_facetize_state *s, struct db_i *dbi
 	for (size_t j = 0; j < rmesh.triVerts.size(); j++)
 	    bot->faces[j] = rmesh.triVerts[j];
 
+	delete om;
+	ftree->tr_d.td_d = NULL;
+
+	double bot_vol;
+	if (!facetize_bot_volume(bot, &bot_vol)) {
+	    rt_bot_internal_free(bot);
+	    BU_PUT(bot, struct rt_bot_internal);
+	    facetize_failure(s, "cannot measure volume of evaluated BoT '%s'", oname);
+	    facetize_log_current_failure(s, "invalid evaluated BoT volume");
+	    return BRLCAD_ERROR;
+	}
+
 	/* Guard against near-zero perturb slivers: if the booleval mesh is tiny,
 	 * quickly Crofton-check the original CSG.  If CSG is effectively empty,
 	 * emit an empty BoT to match raytrace behavior. */
-	double bot_vol = 0.0;
-	if (bot->num_faces > 0 && bot->num_vertices > 0) {
-	    bot_vol = std::fabs(bg_trimesh_volume(bot->faces, bot->num_faces,
-						  (const point_t *)bot->vertices,
-						  bot->num_vertices));
-	}
 	double bbox_vol = bot_bbox_volume(bot);
 	bool tiny_bot = (bbox_vol > 0.0) ?
 	    (bot_vol <= bbox_vol * FACETIZE_EMPTY_CHECK_REL_VOL_TOL) :
@@ -2009,8 +2015,6 @@ _ged_facetize_booleval_tri_to_db(struct _ged_facetize_state *s, struct db_i *dbi
 		}
 	    }
 	}
-	delete om;
-	ftree->tr_d.td_d = NULL;
 
 	// If we have a manifold_mesh, write it out as a bot
 	if (_ged_facetize_write_bot(odbip, bot, oname, s->verbosity) != BRLCAD_OK) {

@@ -17,12 +17,30 @@
 
 #include <cmath>
 
+#include "bg/trimesh.h"
 #include "bu/log.h"
 #include "rt/calc.h"
 #include "raytrace.h"
 
 #include "./ged_facetize.h"
 #include "./validation.h"
+
+bool
+facetize_bot_volume(const struct rt_bot_internal *bot, double *volume)
+{
+    if (!bot || !volume)
+	return false;
+
+    /* Empty Boolean results may have no backing arrays.  For nonempty
+     * meshes libbg already returns the magnitude, reserving -1 for error. */
+    double measured = bot->num_faces ? bg_trimesh_volume(bot->faces, bot->num_faces,
+	    (const point_t *)bot->vertices, bot->num_vertices) : 0.0;
+    if (!std::isfinite(measured) || measured < 0.0)
+	return false;
+
+    *volume = measured;
+    return true;
+}
 
 static int
 facetize_discard_log(void *UNUSED(data), void *UNUSED(message))
