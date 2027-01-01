@@ -68,6 +68,9 @@ add_subdirectory(licenses)
 # light tests
 add_subdirectory(lights)
 
+# Mesh importer tests
+add_subdirectory(mesh_import)
+
 # MGED command tests
 add_subdirectory(mged)
 
