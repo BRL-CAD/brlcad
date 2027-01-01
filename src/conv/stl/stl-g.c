@@ -338,6 +338,12 @@ Convert_part_ascii(char line[MAX_LINE_SIZE])
 		}
 	    }
 
+	    /* missing corners would otherwise refer to the first vertex */
+	    if (vert_no < 3) {
+		bu_log("Skipping loop with fewer than 3 vertices (%d)\n", vert_no);
+		continue;
+	    }
+
 	    /* check for degenerate faces */
 	    if (tmp_face[0] == tmp_face[1]) {
 		degenerate_count++;
