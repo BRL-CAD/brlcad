@@ -522,13 +522,20 @@ NODE::rotXNode(NODE *node, double rad) {
 void
 NODE::getPolyRep(NODE *node) {
 
-    int indexsize = static_cast<int>(node->coordindex.size());
-    int i;
+    const int npoints = static_cast<int>(node->point.size() / 3);
 
-    for (i = 0; i < indexsize; i++) {
-	node->vertics.push_back(node->point[node->coordindex[i]*3]);
-	node->vertics.push_back(node->point[node->coordindex[i]*3+1]);
-	node->vertics.push_back(node->point[node->coordindex[i]*3+2]);
+    for (size_t i = 0; i + 2 < node->coordindex.size(); i += 3) {
+	const int *triangle = &node->coordindex[i];
+
+	if (std::any_of(triangle, triangle + 3, [npoints](int index) { return index < 0 || index >= npoints; })) {
+	    bu_log("Skipping triangle with an invalid vertex index (%d %d %d)\n", V3ARGS(triangle));
+	    continue;
+	}
+
+	for (int corner = 0; corner < 3; corner++) {
+	    const float *xyz = &node->point[triangle[corner]*3];
+	    node->vertics.insert(node->vertics.end(), xyz, xyz + 3);
+	}
     }
 }
 
@@ -549,10 +556,11 @@ NODE::doMakePoly(std::vector<NODE*> &noderef)
 	    noderef[i]->getCylinder(noderef[i]);
 	}else if (noderef[i]->nnodetype == NODE_SPHERE) {
 	    noderef[i]->getSphere(noderef[i]);
-	}else if (noderef[i]->nnodetype == NODE_INDEXEDLINESET) {
-	    noderef[i]->point = noderef[i]->children[0]->point;
-	    noderef[i]->getPolyRep(noderef[i]);
-	}else if (noderef[i]->nnodetype == NODE_INDEXEDFACESET) {
+	}else if (noderef[i]->nnodetype == NODE_INDEXEDLINESET || noderef[i]->nnodetype == NODE_INDEXEDFACESET) {
+	    if (noderef[i]->children.empty()) {
+		bu_log("Skipping indexed geometry without coordinates\n");
+		continue;
+	    }
 	    noderef[i]->point = noderef[i]->children[0]->point;
 	    noderef[i]->getPolyRep(noderef[i]);
 	}

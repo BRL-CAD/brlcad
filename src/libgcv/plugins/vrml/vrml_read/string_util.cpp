@@ -215,10 +215,28 @@ getFloat(float &n)
     n = atof(val);
 }
 
+//Appends a face to a triangle list as a fan around its first vertex
+static void
+addFace(std::vector<int> &triangles, const std::vector<int> &face)
+{
+    if (face.size() < 3) {
+	if (!face.empty())
+	    bu_log("Skipping face with fewer than 3 vertices (%zu)\n", face.size());
+	return;
+    }
+
+    for (size_t i = 2; i < face.size(); i++) {
+	triangles.push_back(face[0]);
+	triangles.push_back(face[i - 1]);
+	triangles.push_back(face[i]);
+    }
+}
+
+//Reads a coordIndex field and stores three indices per triangle
 void
 getCoordIndex(std::vector<int> &ccoordindex)
 {
-    int n;
+    std::vector<int> face;
     char val[MAXSTRSIZE];
 
     getNextWord(val);
@@ -228,12 +246,20 @@ getCoordIndex(std::vector<int> &ccoordindex)
 	    break;
 	}
 
-	if (*val == ',' || (bu_strcmp("-1", val) == 0)) {
+	if (*val == ',') {
 	    continue;
 	}
-	n = atoi(val);
-	ccoordindex.push_back(n);
+
+	if (bu_strcmp("-1", val) == 0) {
+	    addFace(ccoordindex, face);
+	    face.clear();
+	    continue;
+	}
+	face.push_back(atoi(val));
     }
+
+    //the last face doesn't need a terminator
+    addFace(ccoordindex, face);
 }
 
 void
