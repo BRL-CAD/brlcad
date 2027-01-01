@@ -626,6 +626,22 @@ apply_filter_with_options(struct gcv_context *context, const struct gcv_filter *
 ====
 
 
+=== 3MF Writer
+
+The 3MF writer uses lib3mf (version 2 or newer) and is only built when that library is found. Each region is written as its own mesh object, named after the region, in millimeters. When a region has a color, that color is stored as a 3MF base material for the object. At this time, the 3MF writer plugin does not make use of any filter-specific options.
+
+.Exporting to 3MF
+[example]
+====
+
+....
+
+$ gcv model.g model.3mf
+....
+
+====
+
+
 === FASTGEN4 Reader
 
 .FASTGEN4 reader options

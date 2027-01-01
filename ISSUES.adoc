@@ -2030,7 +2030,7 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
 
 * add 3MF importer/exporter (3D printing file format like STL that
   supports materials, colors, and other information.)
-  [PARTIAL] No dedicated 3mf plugin; assetimport (assimp, aiIsExtensionSupported) can read/write 3mf generically but not registered as distinct format
+  [PARTIAL] exporter done as the gcv-3mf plugin (lib3mf: one named mesh object per region, region colors); import still only through assetimport (--input-format=assetimport)
 
 * add gcv support for the Microstation file format (DGN), probably
   leveraging http://dgnlib.maptools.org/ (MIT-licensed)
