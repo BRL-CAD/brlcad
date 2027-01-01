@@ -2477,12 +2477,79 @@ test_null_params(void)
 }
 
 
+static int
+test_sheet_repair()
+{
+    point_t pts[] = {{0,0,0}, {1,0,0}, {2,0,0}, {3,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}};
+    bg_trimesh_sheet sheet = BG_TRIMESH_SHEET_INIT;
+    /* Two nested collinear faces, in reverse order, and an index collapse. */
+    int chain[] = {0,1,2, 0,2,3, 0,3,4, 1,1,4};
+    if (bg_trimesh_repair_sheet(&sheet, chain, 4, pts, 7, 0.0, 0) ||
+	    sheet.num_faces != 3 || sheet.num_vertices != 5 ||
+	    sheet.degenerate_faces != 3 || sheet.edge_splits != 2)
+	return 1;
+    int segments = 0;
+    for (int i = 0; i < sheet.num_faces; ++i) {
+	int a = sheet.vertex_sources[sheet.faces[3*i]];
+	int b = sheet.vertex_sources[sheet.faces[3*i+1]];
+	int c = sheet.vertex_sources[sheet.faces[3*i+2]];
+	if (sheet.face_sources[i] != 2 || sheet.face_reversed[i] ||
+		c != 4 || b != a+1 || a < 0 || a > 2)
+	    return 1;
+	segments |= 1 << a;
+    }
+    bg_trimesh_sheet_free(&sheet);
+    if (segments != 7)
+	return 1;
+
+    int junction[] = {0,1,4, 0,1,5, 0,1,6};
+    if (bg_trimesh_repair_sheet(&sheet, junction, 3, pts, 7, 0.0, 0) ||
+	    sheet.num_faces != 3 || sheet.num_vertices != 9 || sheet.vertex_splits != 4)
+	return 1;
+    bg_trimesh_sheet_free(&sheet);
+
+    int fans[] = {0,1,4, 0,1,5, 0,2,6};
+    if (bg_trimesh_repair_sheet(&sheet, fans, 3, pts, 7, 0.0, 0) ||
+	    sheet.vertex_splits != 1 || sheet.face_reversed[0] == sheet.face_reversed[1])
+	return 1;
+    bg_trimesh_sheet_free(&sheet);
+
+    /* Rounding noise above the relative area threshold requires opt-in. */
+    pts[1][Y] = 1.0e-10;
+    int noisy[] = {0,1,2, 0,2,4};
+    if (bg_trimesh_repair_sheet(&sheet, noisy, 2, pts, 7, 1.0e-9, 0) ||
+	    sheet.edge_splits != 1 || sheet.num_faces != 2)
+	return 1;
+    bg_trimesh_sheet_free(&sheet);
+    pts[1][Y] = 0.0;
+
+    int first_reversed[] = {4,1,0, 1,2,4, 2,3,4};
+    if (bg_trimesh_repair_sheet(&sheet, first_reversed, 3, pts, 7, 0.0, 0) ||
+	    !sheet.face_reversed[0] || sheet.face_reversed[1] || sheet.face_reversed[2])
+	return 1;
+    bg_trimesh_sheet_free(&sheet);
+
+    int duplicate[] = {0,1,4, 1,0,4};
+    int invalid[] = {0,-1,4};
+    int ambiguous[] = {0,1,3, 0,2,3, 0,3,4};
+    if (!bg_trimesh_repair_sheet(&sheet, duplicate, 2, pts, 7, 0.0, 0) ||
+	    !bg_trimesh_repair_sheet(&sheet, invalid, 1, pts, 7, 0.0, 0) ||
+	    !bg_trimesh_repair_sheet(&sheet, ambiguous, 3, pts, 7, 0.0, 0) ||
+	    !bg_trimesh_repair_sheet(&sheet, chain, 1, pts, 7, 0.0, 0) ||
+	    bg_trimesh_repair_sheet(&sheet, duplicate, 2, pts, 7, 0.0, 1) ||
+	    sheet.num_faces != 1 || sheet.duplicate_faces != 1 || sheet.face_sources[0] != 0)
+	return 1;
+    bg_trimesh_sheet_free(&sheet);
+    return 0;
+}
+
+
 int
 main(int UNUSED(argc), const char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    int failures = 0;
+    int failures = test_sheet_repair();
 
     failures += (test_null_params()               != 0) ? 1 : 0;
     failures += (test_already_solid()             != 0) ? 1 : 0;

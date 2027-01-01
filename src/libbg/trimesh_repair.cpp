@@ -59,6 +59,33 @@
  * but operating on bare GTE types rather than rt_bot_internal).
  * -------------------------------------------------------------------------- */
 
+namespace {
+class TrimeshComponents {
+    std::vector<int> parents;
+public:
+    explicit TrimeshComponents(size_t count) : parents(count, -1) {}
+
+    int root(int item) const
+    {
+	while (parents[(size_t)item] >= 0)
+	    item = parents[(size_t)item];
+	return item;
+    }
+
+    void unite(int a, int b)
+    {
+	a = root(a);
+	b = root(b);
+	if (a == b)
+	    return;
+	if (parents[(size_t)a] > parents[(size_t)b])
+	    std::swap(a, b);
+	parents[(size_t)a] += parents[(size_t)b];
+	parents[(size_t)b] = a;
+    }
+};
+}
+
 static size_t
 trimesh_topology_defect_score(
 	std::vector<std::array<int32_t, 3>> const&, size_t);
@@ -101,7 +128,7 @@ trimesh_gte_area(std::vector<gte::Vector3<double>> const& verts,
 static bool
 trimesh_triangle_degenerate(
 	std::vector<gte::Vector3<double>> const& vertices,
-	std::array<int32_t, 3> const& triangle)
+	std::array<int32_t, 3> const& triangle, double flat_tol = 0.0)
 {
     gte::Vector3<double> e01 = vertices[triangle[1]] - vertices[triangle[0]];
     gte::Vector3<double> e02 = vertices[triangle[2]] - vertices[triangle[0]];
@@ -112,7 +139,8 @@ trimesh_triangle_degenerate(
 	return true;
     const double area_roundoff = 64.0 * std::numeric_limits<double>::epsilon();
     double doubled_area = gte::Length(gte::Cross(e01, e02));
-    return !(doubled_area > area_roundoff * longest_squared);
+    return !(doubled_area > area_roundoff * longest_squared) ||
+	(flat_tol > 0.0 && doubled_area <= flat_tol * std::sqrt(longest_squared));
 }
 
 static size_t
@@ -457,32 +485,16 @@ trimesh_reject_nonimproving_added_components(
 		triangles[face][(corner + 1) % 3])].push_back(face);
 	}
     }
-    std::vector<int> parents(triangles.size() - first_added_face, -1);
-    const auto root = [&parents](int item) {
-	int result = item;
-	while (parents[(size_t)result] >= 0)
-	    result = parents[(size_t)result];
-	return result;
-    };
-    const auto unite = [&parents, &root](int first, int second) {
-	int first_root = root(first);
-	int second_root = root(second);
-	if (first_root == second_root)
-	    return;
-	if (parents[(size_t)first_root] > parents[(size_t)second_root])
-	    std::swap(first_root, second_root);
-	parents[(size_t)first_root] += parents[(size_t)second_root];
-	parents[(size_t)second_root] = first_root;
-    };
+    TrimeshComponents sets(triangles.size() - first_added_face);
     for (const auto &entry : added_edge_faces) {
 	const std::vector<size_t> &faces = entry.second;
 	for (size_t index = 1; index < faces.size(); ++index)
-	    unite((int)(faces[0] - first_added_face),
+	    sets.unite((int)(faces[0] - first_added_face),
 		(int)(faces[index] - first_added_face));
     }
     std::map<int, std::vector<size_t>> components;
     for (size_t face = first_added_face; face < triangles.size(); ++face)
-	components[root((int)(face - first_added_face))].push_back(face);
+	components[sets.root((int)(face - first_added_face))].push_back(face);
 
     std::vector<std::array<int32_t, 3>> accepted(triangles.begin(),
 	triangles.begin() + (ptrdiff_t)first_added_face);
@@ -750,7 +762,8 @@ trimesh_fill_triangular_boundary_cycles(
 static bool
 trimesh_gte_valid_vertex_links(
 	std::vector<std::array<int32_t, 3>> const& triangles,
-	size_t vertex_count, size_t *invalid_count = NULL)
+	size_t vertex_count, size_t *invalid_count = NULL,
+	bool allow_boundary = false)
 {
     typedef std::pair<int32_t, int32_t> link_edge;
     std::vector<std::vector<link_edge>> links(vertex_count);
@@ -784,7 +797,7 @@ trimesh_gte_valid_vertex_links(
 	    const int32_t current = work.front();
 	    work.pop();
 	    std::vector<int32_t> const& neighbors = adjacency[current];
-	    if (neighbors.size() != 2) {
+	    if (neighbors.size() != 2 && !(allow_boundary && neighbors.size() == 1)) {
 		valid_link = false;
 		break;
 	    }
@@ -1064,6 +1077,56 @@ trimesh_repair_report_topology(
 	!report->excess_edges && !report->misoriented_edges;
 }
 
+/* Minimize winding changes independently on each connected component.
+ * Seeding from the first face alone can invert an otherwise coherent sheet. */
+static int
+trimesh_sync_components(const std::vector<std::array<int32_t, 3>> &triangles,
+	std::vector<int> &candidate, bool allow_boundary)
+{
+    if (triangles.size() > INT_MAX / 3)
+	return -1;
+    candidate.clear();
+    for (const auto &t : triangles)
+	candidate.insert(candidate.end(), t.begin(), t.end());
+    int changes = bg_trimesh_sync(candidate.data(), candidate.data(), (int)triangles.size());
+    if (changes <= 0)
+	return changes;
+
+    TrimeshComponents sets(triangles.size());
+    typedef std::pair<int, int> edge_key;
+    std::map<edge_key, std::vector<int>> edge_faces;
+    for (size_t face = 0; face < triangles.size(); ++face) {
+	for (int corner = 0; corner < 3; ++corner) {
+	    int first = triangles[face][corner];
+	    int second = triangles[face][(corner + 1) % 3];
+	    if (second < first)
+		std::swap(first, second);
+	    edge_faces[edge_key(first, second)].push_back((int)face);
+	}
+    }
+    for (const auto &edge : edge_faces) {
+	if (allow_boundary && edge.second.size() == 1)
+	    continue;
+	if (edge.second.size() != 2)
+	    return -1;
+	sets.unite(edge.second[0], edge.second[1]);
+    }
+
+    std::vector<int> balance(triangles.size(), 0);
+    for (size_t face = 0; face < triangles.size(); ++face) {
+	bool flipped = candidate[3*face] != triangles[face][0];
+	balance[sets.root((int)face)] += flipped ? -1 : 1;
+    }
+    changes = 0;
+    for (size_t face = 0; face < triangles.size(); ++face) {
+	if (balance[sets.root((int)face)] < 0)
+	    std::swap(candidate[3*face], candidate[3*face+1]);
+	if (candidate[3*face] != triangles[face][0])
+	    ++changes;
+    }
+    return changes;
+}
+
 /* Synchronize winding only when it is the mesh's sole edge-incidence defect.
  * Preserve the majority source winding independently in each closed connected
  * component.  The operation changes no indices or point coordinates, and is
@@ -1084,68 +1147,10 @@ trimesh_sync_closed_orientation(
 	    topology.excess_edges || !topology.misoriented_edges)
 	return -1;
 
-    std::vector<int> original(triangles.size() * 3);
-    for (size_t face = 0; face < triangles.size(); ++face) {
-	for (int corner = 0; corner < 3; ++corner)
-	    original[face * 3 + (size_t)corner] =
-		triangles[face][(size_t)corner];
-    }
-    std::vector<int> candidate(original);
-    if (bg_trimesh_sync(candidate.data(), candidate.data(),
-	    (int)triangles.size()) < 0)
+    std::vector<int> candidate;
+    int changes = trimesh_sync_components(triangles, candidate, false);
+    if (changes < 0)
 	return -1;
-
-    std::vector<int> parents(triangles.size(), -1);
-    const auto root = [&](int item) {
-	int result = item;
-	while (parents[(size_t)result] >= 0)
-	    result = parents[(size_t)result];
-	return result;
-    };
-    const auto unite = [&](int first, int second) {
-	int first_root = root(first);
-	int second_root = root(second);
-	if (first_root == second_root)
-	    return;
-	if (parents[(size_t)first_root] > parents[(size_t)second_root])
-	    std::swap(first_root, second_root);
-	parents[(size_t)first_root] += parents[(size_t)second_root];
-	parents[(size_t)second_root] = first_root;
-    };
-    typedef std::pair<int, int> edge_key;
-    std::map<edge_key, std::vector<int>> edge_faces;
-    for (size_t face = 0; face < triangles.size(); ++face) {
-	for (int corner = 0; corner < 3; ++corner) {
-	    int first = original[face * 3 + (size_t)corner];
-	    int second = original[face * 3 + (size_t)((corner + 1) % 3)];
-	    if (second < first)
-		std::swap(first, second);
-	    edge_faces[edge_key(first, second)].push_back((int)face);
-	}
-    }
-    for (const auto &edge : edge_faces) {
-	if (edge.second.size() != 2)
-	    return -1;
-	unite(edge.second[0], edge.second[1]);
-    }
-
-    std::map<int, size_t> component_faces;
-    std::map<int, size_t> component_changes;
-    for (size_t face = 0; face < triangles.size(); ++face) {
-	const int component = root((int)face);
-	component_faces[component]++;
-	const size_t offset = face * 3;
-	if (candidate[offset] != original[offset] ||
-		candidate[offset + 1] != original[offset + 1] ||
-		candidate[offset + 2] != original[offset + 2])
-	    component_changes[component]++;
-    }
-    for (size_t face = 0; face < triangles.size(); ++face) {
-	const int component = root((int)face);
-	if (component_changes[component] * 2 >
-		component_faces[component])
-	    std::swap(candidate[face * 3], candidate[face * 3 + 1]);
-    }
 
     std::vector<std::array<int32_t, 3>> synchronized(triangles.size());
     for (size_t face = 0; face < triangles.size(); ++face) {
@@ -1156,18 +1161,8 @@ trimesh_sync_closed_orientation(
     if (!trimesh_gte_solid(vertices, synchronized))
 	return -1;
 
-    int changed = 0;
-    for (size_t face = 0; face < triangles.size(); ++face) {
-	const size_t offset = face * 3;
-	if (candidate[offset] != original[offset] ||
-		candidate[offset + 1] != original[offset + 1] ||
-		candidate[offset + 2] != original[offset + 2])
-	    changed++;
-	for (int corner = 0; corner < 3; ++corner)
-	    triangles[face][(size_t)corner] =
-		candidate[offset + (size_t)corner];
-    }
-    return changed;
+    triangles.swap(synchronized);
+    return changes;
 }
 
 static manifold::Manifold
@@ -1563,6 +1558,220 @@ trimesh_repair_export(int **ofaces, int *n_ofaces,
  * Public API
  * -------------------------------------------------------------------------- */
 
+static bool
+trimesh_valid_input(const int *ifaces, int n_ifaces, const point_t *ipnts, int n_ipnts)
+{
+    if (!ifaces || n_ifaces <= 0 || !ipnts || n_ipnts <= 0)
+	return false;
+    for (int vertex = 0; vertex < n_ipnts; ++vertex) {
+	if (!std::isfinite(ipnts[vertex][X]) ||
+		!std::isfinite(ipnts[vertex][Y]) ||
+		!std::isfinite(ipnts[vertex][Z]))
+	    return false;
+    }
+    for (size_t corner = 0; corner < (size_t)n_ifaces * 3; ++corner) {
+	if (ifaces[corner] < 0 || ifaces[corner] >= n_ipnts)
+	    return false;
+    }
+    return true;
+}
+
+namespace {
+using SheetTriangle = std::array<int32_t, 3>;
+using SheetEdge = std::pair<int, int>;
+using SheetPoint = gte::Vector3<double>;
+
+/* A chain of collapsed boundary triangles may be listed in any order.
+ * Follow the long edge from its supporting face through each subdivision.
+ * Every split must have exactly one support, including intermediate edges. */
+static bool
+sheet_subdivide(const std::vector<SheetPoint> &points, const int *faces,
+	int count, double flat_tol, bool merge_duplicates, bg_trimesh_sheet &report,
+	std::vector<SheetTriangle> &triangles, std::vector<int> &sources)
+{
+    std::map<SheetEdge, int> splits;
+    std::set<SheetTriangle> seen;
+    for (int i = 0; i < count; ++i) {
+	SheetTriangle t = {faces[3*i], faces[3*i+1], faces[3*i+2]};
+	SheetTriangle sorted = t;
+	std::sort(sorted.begin(), sorted.end());
+	if (sorted[0] == sorted[1] || sorted[1] == sorted[2]) {
+	    ++report.degenerate_faces;
+	    continue;
+	}
+	if (!seen.insert(sorted).second) {
+	    if (!merge_duplicates)
+		return false;
+	    ++report.duplicate_faces;
+	    continue;
+	}
+	if (!trimesh_triangle_degenerate(points, t, flat_tol)) {
+	    triangles.push_back(t);
+	    sources.push_back(i);
+	    continue;
+	}
+	++report.degenerate_faces;
+	int longest = 0;
+	double length_squared = 0.0;
+	for (int j = 0; j < 3; ++j) {
+	    SheetPoint edge = points[t[(j+1)%3]] - points[t[j]];
+	    double squared = gte::Dot(edge, edge);
+	    if (squared > length_squared) {
+		longest = j;
+		length_squared = squared;
+	    }
+	}
+	int a = t[longest], b = t[(longest+1)%3], c = t[(longest+2)%3];
+	double projection = gte::Dot(points[c] - points[a], points[b] - points[a]);
+	if (!(projection > 0.0 && projection < length_squared) ||
+		!splits.emplace(std::minmax(a, b), c).second)
+	    return false;
+    }
+
+    seen.clear();
+    for (size_t i = 0; i < triangles.size();) {
+	SheetTriangle t = triangles[i];
+	bool split = false;
+	for (int j = 0; j < 3; ++j) {
+	    int a = t[j], b = t[(j+1)%3], d = t[(j+2)%3];
+	    auto it = splits.find(std::minmax(a, b));
+	    if (it == splits.end())
+		continue;
+	    int c = it->second;
+	    if (c < 0)
+		return false;
+	    it->second = -1;
+	    ++report.edge_splits;
+	    triangles[i] = {a, c, d};
+	    triangles.push_back({c, b, d});
+	    sources.push_back(sources[i]);
+	    split = true;
+	    break;
+	}
+	if (split)
+	    continue;
+	if (trimesh_triangle_degenerate(points, t, flat_tol))
+	    return false;
+	const int *source = faces + 3*sources[i];
+	auto normal = [&](int a, int b, int c) {
+	    return gte::Cross(points[b] - points[a], points[c] - points[a]);
+	};
+	double alignment = gte::Dot(normal(t[0], t[1], t[2]),
+		normal(source[0], source[1], source[2]));
+	if (!(alignment > 0.0) || !std::isfinite(alignment))
+	    return false;
+	std::sort(t.begin(), t.end());
+	if (!seen.insert(t).second)
+	    return false;
+	++i;
+    }
+    return !triangles.empty() && (size_t)report.edge_splits == splits.size();
+}
+
+/* Corners at the same vertex belong to one fan only when connected via
+ * two-use edges.  Never choose an arbitrary pair at a multiway junction. */
+static bool
+sheet_separate_fans(std::vector<SheetTriangle> &triangles,
+	std::vector<int> &vertices, int &vertex_splits)
+{
+    typedef std::pair<int, int> corners;
+    std::map<SheetEdge, std::vector<corners>> edges;
+    int base = 0;
+    for (const auto &t : triangles) {
+	for (int j = 0; j < 3; ++j) {
+	    int a = j, b = (j+1)%3;
+	    if (t[b] < t[a])
+		std::swap(a, b);
+	    edges[{t[a], t[b]}].emplace_back(base+a, base+b);
+	}
+	base += 3;
+    }
+    TrimeshComponents fans(triangles.size()*3);
+    for (const auto &entry : edges) {
+	const auto &uses = entry.second;
+	if (uses.size() == 2) {
+	    fans.unite(uses[0].first, uses[1].first);
+	    fans.unite(uses[0].second, uses[1].second);
+	}
+    }
+    std::vector<int> indices(triangles.size()*3, -1);
+    std::set<int> used;
+    int corner = 0;
+    for (auto &t : triangles) {
+	for (auto &v : t) {
+	    int &index = indices[fans.root(corner++)];
+	    if (index < 0) {
+		index = (int)vertices.size();
+		vertices.push_back(v);
+		if (!used.insert(v).second)
+		    ++vertex_splits;
+	    }
+	    v = index;
+	}
+    }
+    return trimesh_gte_valid_vertex_links(triangles, vertices.size(), NULL, true);
+}
+}
+
+void
+bg_trimesh_sheet_free(struct bg_trimesh_sheet *sheet)
+{
+    if (!sheet)
+	return;
+    bu_free(sheet->vertex_sources, "sheet vertices");
+    bu_free(sheet->faces, "sheet faces");
+    bu_free(sheet->face_sources, "sheet sources");
+    bu_free(sheet->face_reversed, "sheet winding");
+    *sheet = BG_TRIMESH_SHEET_INIT;
+}
+
+int
+bg_trimesh_repair_sheet(struct bg_trimesh_sheet *out,
+	const int *ifaces, int n_ifaces, const point_t *ipnts, int n_ipnts,
+	fastf_t flat_tol, int merge_duplicates)
+{
+    if (!std::isfinite(flat_tol) || flat_tol < 0.0 ||
+	    !out || out->vertex_sources || out->faces || out->face_sources ||
+	    out->face_reversed || n_ifaces > INT_MAX / 3 ||
+	    !trimesh_valid_input(ifaces, n_ifaces, ipnts, n_ipnts))
+	return -1;
+
+    bg_trimesh_sheet result = BG_TRIMESH_SHEET_INIT;
+    try {
+	std::vector<SheetPoint> points;
+	for (int i = 0; i < n_ipnts; ++i)
+	    points.push_back({ipnts[i][X], ipnts[i][Y], ipnts[i][Z]});
+	std::vector<SheetTriangle> triangles;
+	std::vector<int> sources, vertices;
+	if (!sheet_subdivide(points, ifaces, n_ifaces, flat_tol, merge_duplicates != 0,
+		result, triangles, sources) ||
+		!sheet_separate_fans(triangles, vertices, result.vertex_splits))
+	    return -1;
+
+	std::vector<int> faces;
+	result.num_faces = (int)triangles.size();
+	result.num_vertices = (int)vertices.size();
+	if (trimesh_sync_components(triangles, faces, true) < 0)
+	    return -1;
+
+	result.vertex_sources = (int *)bu_calloc(vertices.size(), sizeof(int), "sheet vertices");
+	result.faces = (int *)bu_calloc(faces.size(), sizeof(int), "sheet faces");
+	result.face_sources = (int *)bu_calloc(sources.size(), sizeof(int), "sheet sources");
+	result.face_reversed = (int *)bu_calloc(sources.size(), sizeof(int), "sheet winding");
+	std::copy(vertices.begin(), vertices.end(), result.vertex_sources);
+	std::copy(faces.begin(), faces.end(), result.faces);
+	std::copy(sources.begin(), sources.end(), result.face_sources);
+	for (size_t i = 0; i < triangles.size(); ++i)
+	    result.face_reversed[i] = faces[3*i] != triangles[i][0];
+	*out = result;
+	return 0;
+    } catch (...) {
+	bg_trimesh_sheet_free(&result);
+	return -1;
+    }
+}
+
+
 static int
 bg_trimesh_repair_ex_impl(
 	int **ofaces, int *n_ofaces,
@@ -1582,18 +1791,8 @@ bg_trimesh_repair_ex_impl(
 
     if (!ofaces || !n_ofaces || !opnts || !n_opnts)
 	return -1;
-    if (!ifaces || n_ifaces <= 0 || !ipnts || n_ipnts <= 0)
+    if (!trimesh_valid_input(ifaces, n_ifaces, ipnts, n_ipnts))
 	return -1;
-    for (int vertex = 0; vertex < n_ipnts; ++vertex) {
-	if (!std::isfinite(ipnts[vertex][X]) ||
-		!std::isfinite(ipnts[vertex][Y]) ||
-		!std::isfinite(ipnts[vertex][Z]))
-	    return -1;
-    }
-    for (size_t corner = 0; corner < (size_t)n_ifaces * 3; ++corner) {
-	if (ifaces[corner] < 0 || ifaces[corner] >= n_ipnts)
-	    return -1;
-    }
 
     /* Initialize output pointers */
     *ofaces = NULL;

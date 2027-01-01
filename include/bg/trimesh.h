@@ -606,6 +606,53 @@ bg_trimesh_pca_equal(
 
 
 
+/** Indexed sheet with zero-based provenance.  Each faces[] index addresses
+ * vertex_sources[], which indexes the original point array.  face_sources[]
+ * indexes the original faces, including for children of a subdivided face.
+ * face_reversed[] flags winding changes relative to those source faces.
+ */
+struct bg_trimesh_sheet {
+    int num_vertices;
+    int num_faces;
+    int *vertex_sources;
+    int *faces;
+    int *face_sources;
+    int *face_reversed;
+    int degenerate_faces;
+    int duplicate_faces;
+    int edge_splits;
+    int vertex_splits;
+};
+#define BG_TRIMESH_SHEET_INIT {0, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0}
+
+/**
+ * Recover orientable manifold sheets, permitting open boundaries.  No
+ * coordinate changes, point welding, hole filling or component pruning.
+ * Discard repeated-index faces.  Recover a collinear face by subdividing
+ * the unique face spanning its long edge at its interior vertex.  Separate
+ * vertex fans connected only at a point or through overused edges.
+ *
+ * flat_tol is a nonnegative altitude tolerance in model units, in addition
+ * to the triangle roundoff test.  Use zero for roundoff alone.
+ * Set merge_duplicates only when identical index triples (any winding)
+ * are interchangeable, including attributes.  The first copy then wins.
+ * Check face_reversed before transferring orientation-dependent attributes.
+ * Topological success does not imply absence of geometric intersections.
+ *
+ * Supply an empty, initialized result.  Returns 0 on success, -1 for
+ * invalid input, ambiguous or unsupported repairs, or allocation failure.
+ * Failure leaves the result unchanged.
+ */
+BG_EXPORT extern int
+bg_trimesh_repair_sheet(struct bg_trimesh_sheet *out,
+	const int *ifaces, int n_ifaces, const point_t *ipnts, int n_ipnts,
+	fastf_t flat_tol, int merge_duplicates);
+
+/** Release all arrays and reset the result for reuse. */
+BG_EXPORT extern void
+bg_trimesh_sheet_free(struct bg_trimesh_sheet *sheet);
+
+
 /**
  * Options governing triangle mesh repair operations.
  *
