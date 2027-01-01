@@ -206,10 +206,17 @@ main(int UNUSED(argc), const char *argv[])
     // The tessellation screen must distinguish piercing from contact
     // even when patches lack common indices or have coincident samples.
     auto exclude = [](size_t, size_t, void *) { return 0; };
-    if (bg_trimesh_crossing(crossing, 2, short_crossing, 5, nullptr, nullptr) != 1 ||
-	    bg_trimesh_crossing(crossing, 2, base, 5, exclude, nullptr) ||
-	    bg_trimesh_crossing(vertex_faces, 2, planar_overlap, 5, nullptr, nullptr) ||
-	    bg_trimesh_crossing(two_faces, 2, unconnected_touch, 6, nullptr, nullptr)) {
+    auto count = [](size_t, size_t, void *data) {
+	++*static_cast<int *>(data);
+	return 0;
+    };
+    const int two_hits[] = {0, 1, 2, 0, 3, 4, 1, 3, 4};
+    int hits = 0;
+    if (bg_trimesh_crossings(two_hits, 3, base, 5, nullptr, count, &hits) != 1 || hits != 2 ||
+	    bg_trimesh_crossings(crossing, 2, short_crossing, 5, nullptr, nullptr, nullptr) != 1 ||
+	    bg_trimesh_crossings(crossing, 2, base, 5, exclude, nullptr, nullptr) ||
+	    bg_trimesh_crossings(vertex_faces, 2, planar_overlap, 5, nullptr, nullptr, nullptr) ||
+	    bg_trimesh_crossings(two_faces, 2, unconnected_touch, 6, nullptr, nullptr, nullptr)) {
 	bu_log("Strict crossing test failed\n");
 	++failures;
     }

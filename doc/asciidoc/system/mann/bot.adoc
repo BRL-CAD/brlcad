@@ -465,11 +465,13 @@ again. Ambiguous nesting can prevent conversion. Where two shells could
 meet, their clearance limits the combined fitting and *-d* allowances.
 +
 On fitted solids the command also screens sampled faces for crossings
-away from shared vertices. A failed screen can lead to a fixed-vertex
-refit or planar reconstruction of the affected shell. A required loft
-or spherical layout fails instead. The result must pass OpenNURBS
-validity and oriented manifold checks. Sampling cannot rule out every
-intersection of continuous surfaces.
+between faces with no shared vertex. For chart fits it first tries
+to replace only the affected area, keeping the surrounding faces.
+If the cut cannot be traced or the new assembly fails its checks, the
+command can retry the shell with fixed vertices or rebuild it with
+planar faces. A required loft or spherical layout fails instead.
+The result must pass OpenNURBS validity and oriented manifold checks.
+Sampling cannot rule out every intersection of continuous surfaces.
 +
 Plate and plate-nocos inputs require one positive thickness and a single
 placement (centered or appended) across all faces. The output retains

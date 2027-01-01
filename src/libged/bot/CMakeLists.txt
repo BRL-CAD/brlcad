@@ -118,6 +118,7 @@ cmakefiles(
   dump/ged_bot_dump.h
   ged_bot.h
   brep_fit.h
+  brep_local.h
   brep_loft.h
   brep_summary.h
 )

@@ -32,6 +32,7 @@
 #include "brep/assembly.h"
 #include "brep/cdt.h"
 #include "./brep_fit.h"
+#include "./brep_local.h"
 #include "./ged_bot.h"
 #ifdef BOT_BREP_SUMMARY
 #  include "bu/datetime.h"
@@ -353,11 +354,13 @@ valid(const ON_Brep &b, bool solid)
 }
 
 
+using Crossings = std::set<std::pair<int,int>>;
+
 // Independent tessellations can disagree along a common trim. Screen
 // strict piercings between faces with no shared topological vertex.
 // This is a rejection test, not a proof over the continuous surfaces.
 static bool
-screen_solid(ON_Brep &shell, bu_vls *log)
+screen_solid(ON_Brep &shell, bu_vls *log, Crossings *crossings = nullptr)
 {
     struct Samples {
 	int *faces = nullptr;
@@ -365,7 +368,7 @@ screen_solid(ON_Brep &shell, bu_vls *log)
 	vect_t *normals = nullptr;
 	std::vector<int> owner;
 	std::vector<std::vector<int>> corners;
-	int first = -1, second = -1;
+	Crossings *pairs = nullptr;
 
 	~Samples()
 	{
@@ -374,6 +377,7 @@ screen_solid(ON_Brep &shell, bu_vls *log)
 	    bu_free(normals, "screen normals");
 	}
     } samples;
+    samples.pairs = crossings;
     samples.corners.resize(shell.m_F.Count());
     for (int i = 0; i < shell.m_T.Count(); ++i) {
 	const auto &trim = shell.m_T[i];
@@ -405,7 +409,8 @@ screen_solid(ON_Brep &shell, bu_vls *log)
 		&shell, -1, &tess, &tol, &options, nullptr) != BREP_CDT_FAST_OK ||
 	    n <= 0 || samples.owner.size() != size_t(n) ||
 	    std::find(samples.owner.begin(), samples.owner.end(), -1) != samples.owner.end()) {
-	bu_vls_printf(log, "Incomplete solid intersection screen\n");
+	if (log)
+	    bu_vls_printf(log, "Incomplete solid intersection screen\n");
 	return false;
     }
     auto unrelated = [](size_t i, size_t j, void *data) -> int {
@@ -417,15 +422,26 @@ screen_solid(ON_Brep &shell, bu_vls *log)
 	for (int v : s.corners[a])
 	    if (std::binary_search(other.begin(), other.end(), v))
 		return 0;
-	s.first = a;
-	s.second = b;
-	return 1;
+	return !s.pairs || !s.pairs->count(std::minmax(a,b));
     };
-    const int status = bg_trimesh_crossing(samples.faces, n, samples.points, m, unrelated, &samples);
-    if (status > 0)
-	bu_vls_printf(log, "Sampled crossing between faces %d and %d\n", samples.first, samples.second);
-    if (status < 0)
-	bu_vls_printf(log, "Invalid solid intersection samples\n");
+    auto record = [](size_t i, size_t j, void *data) -> int {
+	auto &s = *static_cast<Samples *>(data);
+	if (!s.pairs)
+	    return 1;
+	s.pairs->insert(std::minmax(s.owner[i], s.owner[j]));
+	// Bound storage for pathological overlaps. Fall back to the
+	// whole shell when the conflict graph becomes too dense.
+	if (s.pairs->size() > s.corners.size()) {
+	    s.pairs->clear();
+	    return 1;
+	}
+	return 0;
+    };
+    const int status = bg_trimesh_crossings(samples.faces, n, samples.points, m, unrelated, record, &samples);
+    if (status < 0 && crossings)
+	crossings->clear();
+    if (status && log)
+	bu_vls_strcat(log, status < 0 ? "Invalid solid intersection samples\n" : "Sampled solid crossing\n");
     return !status;
 }
 
@@ -433,9 +449,10 @@ screen_solid(ON_Brep &shell, bu_vls *log)
 // A chart can cut across a narrow gap even when its distance bound
 // holds. Pin the vertices and reduce the allowed bulge geometrically.
 // Cover two orders of magnitude with a bounded number of fit attempts.
+template <typename Accept>
 static bool
-retry_anchored(ON_Brep &shell, const Component &mesh, const bot_fit_options &opt,
-	double limit, double tol, bu_vls *log)
+retry_anchored(const bot_shell &mesh, const bot_fit_options &opt, double limit, double tol,
+	bu_vls *log, Accept accept)
 {
     if (opt.layout != bot_layout::automatic || !opt.smooth || opt.crease > 90)
 	return false;
@@ -443,12 +460,78 @@ retry_anchored(ON_Brep &shell, const Component &mesh, const bot_fit_options &opt
     constexpr double reduction = 0.25;
     const auto knots = opt.keep_knots ? brep_anchor_knots::keep : brep_anchor_knots::adaptive;
     for (int trial = 0; trial < max_trials && limit > tol; ++trial, limit *= reduction) {
-	shell.Destroy();
+	ON_Brep shell;
 	brep_anchor_result report;
 	if (brep_fit_anchored(shell, mesh.points, mesh.faces, limit, opt.crease, tol,
-		    report, opt.tensor, knots) && valid(shell, true) && screen_solid(shell, log)) {
+		    report, opt.tensor, knots) && accept(shell)) {
 	    bu_vls_printf(log, "Accepted anchored retry %d, bound %.9g mm\n", trial+1, report.bound);
 	    return true;
+	}
+    }
+    return false;
+}
+
+
+// Prefer a face involved in many crossings. A single bad fit can
+// pierce a whole row of otherwise sound charts. Try the opposite
+// choice and finally both sides before giving up on a local repair.
+static bool
+repair_charts(ON_Brep &shell, const bot_shell &mesh, const Crossings &pairs,
+	const bot_fit_options &opt, double limit, double tol, bu_vls *log)
+{
+    if (pairs.empty())
+	return false;
+    std::vector<size_t> degree(shell.m_F.Count());
+    for (auto [a,b] : pairs) {
+	++degree[a];
+	++degree[b];
+    }
+    std::set<int> primary, alternate, both;
+    for (auto [a,b] : pairs) {
+	if (degree[a] < degree[b])
+	    std::swap(a,b);
+	primary.insert(a);
+	alternate.insert(b);
+	both.insert(a);
+	both.insert(b);
+    }
+    bot_chart_trace trace;
+    if (!trace.build(mesh))
+	return false;
+    for (const auto *remove : {&primary,&alternate,&both}) {
+	bot_shell part;
+	if (!trace.extract(part, shell, *remove, tol))
+	    continue;
+	std::vector<int> keep;
+	for (int i = 0; i < shell.m_F.Count(); ++i)
+	    if (!remove->count(i))
+		keep.push_back(i);
+	if (keep.empty())
+	    continue;
+	std::unique_ptr<ON_Brep> outside(shell.SubBrep(int(keep.size()), keep.data()));
+	if (!outside)
+	    continue;
+	// Every trial starts at the cleaned triangles, never the last
+	// approximation. Only the cut edges are open for sewing.
+	auto sew = [&](const ON_Brep &fill) {
+	    ON_Brep trial(*outside);
+	    trial.Append(fill);
+	    brep_assembly_result report;
+	    if (!brep_assemble(trial, tol, &report) || !report.solid || report.ambiguous_edges ||
+		    !valid(trial, true) || !screen_solid(trial, nullptr))
+		return false;
+	    bu_vls_printf(log, "Local intersection repair: crossing pairs %zu, faces %zu -> %d, "
+		    "%zu retained\n", pairs.size(), remove->size(), fill.m_F.Count(), keep.size());
+	    shell = trial;
+	    return true;
+	};
+	if (retry_anchored(part, opt, limit, tol, log, sew))
+	    return true;
+	ON_Brep planes;
+	if (faceted(planes, part, tol)) {
+	    brep_simplify_planar_patches(planes, tol);
+	    if (sew(planes))
+		return true;
 	}
     }
     return false;
@@ -531,7 +614,7 @@ prefer_charts(bot_chart_net &original, bot_chart_net &trial,
 
 static bool
 fit_layout(ON_Brep &out, const Component &mesh, bot_skeleton &graph, bool solid, const bot_fit_options &opt,
-	double limit, double tol, bu_vls *log)
+	double limit, double tol, bu_vls *log, bool &charted)
 {
     bool uncreased = false, fitted = false;
     // Pairing and disk assignment optimize local objectives. Compare
@@ -665,6 +748,7 @@ fit_layout(ON_Brep &out, const Component &mesh, bot_skeleton &graph, bool solid,
 	    }
 	}
     }
+    charted = fitted;
     if (fitted)
 	bu_vls_printf(log,"Selected chart layout\n");
     return fitted;
@@ -839,7 +923,7 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 	    bu_vls_printf(log, "Shell %zu of %zu\n", i+1, shells.size());
 	ON_Brep shell;
 	bot_skeleton graph;
-	bool success = false;
+	bool success = false, charted = false;
 	const bool require_loft = opt.layout == bot_layout::loft;
 	if (!solid && opt.skeleton && !opt.no_loft && opt.relative > 0 &&
 		(require_loft || opt.layout == bot_layout::automatic)) {
@@ -892,7 +976,7 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 		throw std::runtime_error("Spherical layout requires an outward genus-zero solid within the fitting budget");
 	    success = true;
 	} else if (fit_budget > 0 && opt.layout != bot_layout::loft) {
-	    success = fit_layout(shell,mesh,graph,solid,opt,fit_budget,tol,log);
+	    success = fit_layout(shell,mesh,graph,solid,opt,fit_budget,tol,log,charted);
 	    if (!success)
 		bu_vls_printf(log, "Using planar fallback for shell %zu\n", i+1);
 	}
@@ -989,9 +1073,10 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 		if (!mixed_trial("Mixed ") && !plan.isolated.empty())
 		    mixed_trial("Single-extension ");
 	    }
-	    if (selected)
+	    if (selected) {
+		charted = false;
 		bu_vls_printf(log,"Selected solid lofts\n");
-	    else if (require_loft)
+	    } else if (require_loft)
 		throw std::runtime_error("Loft layout requires a closed solid with compatible rings or cut sections within the fitting budget");
 	}
 	auto planar = [&]() {
@@ -1047,11 +1132,20 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 		shell_recovered += count;
 	    }
 	}
-	if (solid && (success || shell_recovered) && !screen_solid(shell, log)) {
+	Crossings crossings;
+	// Only feature charts have the indexed triangle/kite correspondence.
+	const bool local = charted && !shell_recovered;
+	if (solid && (success || shell_recovered) && !screen_solid(shell, log, local ? &crossings : nullptr) &&
+		!repair_charts(shell, mesh, crossings, opt, fit_budget, tol, log)) {
 	    if (require_loft || opt.layout == bot_layout::sphere)
 		throw std::runtime_error("Requested layout failed the solid intersection screen");
 	    shell_recovered = 0;
-	    success = retry_anchored(shell, mesh, opt, fit_budget, tol, log);
+	    success = retry_anchored(mesh, opt, fit_budget, tol, log, [&](ON_Brep &trial) {
+		if (!valid(trial, true) || !screen_solid(trial, log))
+		    return false;
+		shell = trial;
+		return true;
+	    });
 	    if (!success) {
 		planar();
 		if (brep_simplify_planar_patches(shell, tol) > 0 &&

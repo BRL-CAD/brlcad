@@ -287,16 +287,21 @@ bg_trimesh_self_isect(const int *faces, size_t num_faces,
 
 
 extern "C" int
-bg_trimesh_crossing(const int *faces, size_t num_faces,
+bg_trimesh_crossings(const int *faces, size_t num_faces,
 	const point_t *points, size_t num_points,
-	int (*consider)(size_t, size_t, void *), void *data)
+	int (*consider)(size_t, size_t, void *), int (*visit)(size_t, size_t, void *), void *data)
 {
     return check_mesh(faces, num_faces, points, num_points, nullptr, [&](const Points &p, const Faces &t) {
-	return Validation::VisitOverlappingBounds(p, t, [&](size_t i, size_t j) {
+	bool found = false;
+	Validation::VisitOverlappingBounds(p, t, [&](size_t i, size_t j) {
 	    if (consider && !consider(i, j, data))
 		return false;
-	    return pierces(p, t[i], t[j]) || pierces(p, t[j], t[i]);
+	    if (!pierces(p, t[i], t[j]) && !pierces(p, t[j], t[i]))
+		return false;
+	    found = true;
+	    return !visit || visit(i, j, data);
 	});
+	return found;
     });
 }
 

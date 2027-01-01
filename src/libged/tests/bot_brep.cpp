@@ -27,7 +27,7 @@
 #include "brep/assembly.h"
 #include "wdb.h"
 #include "ged.h"
-#  include "../bot/brep_fit.h"
+#include "../bot/brep_local.h"
 
 
 constexpr double grid_size = 100;
@@ -39,6 +39,57 @@ graded_coordinate(int i, int cells)
     const double x = double(i)/cells;
     return x*(1+x)/2;
 }
+
+// Trace two disconnected chart interiors on one shell. Each side
+// spans two input triangles. The side faces must stay outside the cut.
+static bool
+check_chart_trace()
+{
+    constexpr double tol = ON_ZERO_TOLERANCE;
+    const ON_3dPoint corners[] = {ON_3dPoint(0,0,0),ON_3dPoint(1,0,0),ON_3dPoint(1,1,0),ON_3dPoint(0,1,0),
+	ON_3dPoint(0,0,1),ON_3dPoint(1,0,1),ON_3dPoint(1,1,1),ON_3dPoint(0,1,1)};
+    ON_Brep box;
+    if (!ON_BrepBox(corners, &box))
+	return false;
+    bot_shell mesh, part;
+    mesh.points.assign(corners, corners+8);
+    mesh.faces = {{0,2,1},{0,3,2},{4,5,6},{4,6,7}};
+    for (int i = 0; i < 4; ++i) {
+	const int j = (i+1)%4;
+	mesh.faces.push_back({i,j,j+4});
+	mesh.faces.push_back({i,j+4,i+4});
+    }
+    // ON_BrepBox numbers the bottom and top faces 4 and 5.
+    bot_chart_trace trace;
+    if (!trace.build(mesh) || !trace.extract(part, box, {4,5}, tol) || part.faces.size() != 4)
+	return false;
+    for (const auto &t : part.faces)
+	for (int v : t)
+	    if (!EQUAL(part.points[v].z, part.points[t[0]].z))
+		return false;
+
+    // A trim can also isolate just one kite of the upper triangle.
+    // Its interior corner is the centroid, not an input vertex.
+    const ON_3dPoint kite[] = {ON_3dPoint(0,0,0),ON_3dPoint(3,0,0),ON_3dPoint(2,2,0),ON_3dPoint(0,3,0),
+	ON_3dPoint(0,0,1),ON_3dPoint(3,0,1),ON_3dPoint(2,2,1),ON_3dPoint(0,3,1)};
+    ON_Brep cut;
+    bot_shell tetra, tile;
+    tetra.points = {ON_3dPoint(0,0,1),ON_3dPoint(6,0,1),ON_3dPoint(0,6,1),ON_3dPoint(0,0,0)};
+    tetra.faces = {{0,1,2},{0,3,1},{1,3,2},{2,3,0}};
+    bot_chart_trace split;
+    if (!ON_BrepBox(kite, &cut) || !split.build(tetra) ||
+	    !split.extract(tile, cut, {5}, tol) || tile.faces.size() != 2)
+	return false;
+    double twice_area = 0;
+    for (const auto &t : tile.faces) {
+	const auto &p = tile.points;
+	twice_area += ON_CrossProduct(p[t[1]]-p[t[0]], p[t[2]]-p[t[0]]).z;
+    }
+    // Reject a cut with no source correspondence.
+    bot_shell invalid;
+    return EQUAL(twice_area, 12.0) && !split.extract(invalid, box, {5}, tol);
+}
+
 
 // Same face and control counts, different perimeters. A winning net's
 // score must follow the geometry, including the unmeasured first winner.
@@ -1754,7 +1805,7 @@ main(int, char **argv)
 	check(db, "append.b", false, true, true, 1) &&
 	shoot(db, "center", 8.75, 11.25) && shoot(db, "center.b", 8.75, 11.25) &&
 	shoot(db, "append", 10, 12) && shoot(db, "append.b", 10, 12);
-    ok = ok && check_chart_scores() && check_chart_cost() && check(db,"sliver.auto",false,false,false,1,true) &&
+    ok = ok && check_chart_trace() && check_chart_scores() && check_chart_cost() && check(db,"sliver.auto",false,false,false,1,true) &&
 	check(db,"flange.auto",false,false,false,2,true) &&
 	check(db,"fan.auto",false,false,false,2,true) &&
 	check(db,"cap.auto",false,false,false,1,true) &&

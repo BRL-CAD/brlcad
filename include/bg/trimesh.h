@@ -173,12 +173,15 @@ BG_EXPORT extern int bg_trimesh_self_isect(const int *faces, size_t num_faces,
  * and coplanar overlap. Suitable for screening independently tessellated
  * patches, not a substitute for bg_trimesh_self_isect on a solid mesh.
  * If supplied, consider(i, j, data) must return nonzero to include
- * the pair of zero-based triangle indices. Returns 1 on the first
- * crossing, 0 if none is found, or -1 on invalid input or failure.
+ * the pair of zero-based triangle indices. For each crossing, visit(i, j,
+ * data) returns nonzero to stop the search. A null visitor stops at
+ * the first crossing. Returns 1 if a crossing was found, 0 if none
+ * was found, or -1 on invalid input or failure.
  */
-BG_EXPORT extern int bg_trimesh_crossing(const int *faces, size_t num_faces,
+BG_EXPORT extern int bg_trimesh_crossings(const int *faces, size_t num_faces,
     const point_t *points, size_t num_points,
-    int (*consider)(size_t i, size_t j, void *data), void *data);
+    int (*consider)(size_t i, size_t j, void *data),
+    int (*visit)(size_t i, size_t j, void *data), void *data);
 
 /**
  * Separate intersecting triangles by relocating vertices, keeping the
