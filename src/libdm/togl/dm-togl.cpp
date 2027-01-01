@@ -199,6 +199,8 @@ togl_share_dlist(struct dm *source, struct dm *destination)
      * If Togl cannot replace it, they refill on their next use. */
     if (togl_make_current(vars) != BRLCAD_OK)
 	return BRLCAD_ERROR;
+    /* A display starts without blending even though transparency_on is set. */
+    const GLboolean blending = glIsEnabled(GL_BLEND);
     gl_dlist_cache_clear(target, 1);
     gl_texture_cache_clear(target, 1);
     dm_gl_font_destroy(&vars->fs, true);
@@ -220,7 +222,7 @@ togl_share_dlist(struct dm *source, struct dm *destination)
     }
     if (glvars->cueing_on)
 	glEnable(GL_FOG);
-    if (gl_setTransparency(target, glvars->transparency_on) != BRLCAD_OK)
+    if (blending && gl_setTransparency(target, glvars->transparency_on) != BRLCAD_OK)
 	return BRLCAD_ERROR;
     return gl_setWinBounds(target, bounds);
 }
