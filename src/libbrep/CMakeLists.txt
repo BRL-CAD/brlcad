@@ -32,6 +32,8 @@ set(
   quality.cpp
   tools/tools.cpp
   opennurbs_ext.cpp
+  opennurbs_fit.cpp
+  bounded_fit.cpp
   px_event.cpp
   shape_recognition/shape_recognition.cpp
   shape_recognition/cone.cpp
@@ -66,6 +68,12 @@ set(
   ${WINSOCK_LIB}
   ${RPCRT_LIB}
   ${STDCXX_LIBRARIES}
+)
+
+# Keep the sparse solver templates private to the fitting sources.
+set_source_files_properties(opennurbs_fit.cpp bounded_fit.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}"
+  SKIP_UNITY_BUILD_INCLUSION ON
 )
 
 brlcad_addlib(libbrep "${LIBBREP_SOURCES}" "${BREP_INCLUDE_DIRS}" "${BREP_LOCAL_INCLUDE_DIRS}"

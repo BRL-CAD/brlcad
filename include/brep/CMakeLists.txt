@@ -10,6 +10,7 @@ set(
   curvetree.h
   edit.h
   intersect.h
+  opennurbs_fit.h
   pullback.h
   quality.h
   ray.h
