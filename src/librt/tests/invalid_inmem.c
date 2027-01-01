@@ -102,35 +102,41 @@ int test_eto(void) {
 
     VSET(eto.eto_V, 0, 0, 0);
     VSET(eto.eto_N, 0, 0, 1);
-    VSET(eto.eto_C, 5, 0, 0);
-    eto.eto_r = 5.0;
+    /* A tilted major axis is valid when the swept ellipse clears the
+     * revolution axis.  Even an explicit repair must preserve its tilt. */
+    vect_t original_c = {5, 0, 1};
+    VMOVE(eto.eto_C, original_c);
+    eto.eto_r = 10.0;
     eto.eto_rd = 2.0;
     eto.eto_magic = RT_ETO_INTERNAL_MAGIC;
-
-    VSET(eto.eto_C, 5, 0, 1);
-
+    if (!EDOBJ[ID_ETO].ft_repair) {
+	bu_log("ETO repair missing!\n");
+	return 1;
+    }
     issues = OBJ[ID_ETO].ft_validate(&msg, &intern, &tol);
-    if (issues == 0) {
-	bu_log("ETO validate failed to catch non-perpendicular N and C!\n");
+    if (issues || EDOBJ[ID_ETO].ft_repair(&msg, &intern, &tol, 0, NULL) != 1 ||
+	!VEQUAL(eto.eto_C, original_c)) {
+	bu_log("Valid tilted ETO was rejected or changed\n");
 	ret = 1;
     }
 
-    if (EDOBJ[ID_ETO].ft_repair) {
-	bu_vls_trunc(&msg, 0);
-	int rep = EDOBJ[ID_ETO].ft_repair(&msg, &intern, &tol, 0, NULL);
-	if (rep < 0) {
-	    bu_log("ETO repair returned error!\n");
-	    ret = 1;
-	}
+    VSET(eto.eto_N, 0, 0, 2);
+    bu_vls_trunc(&msg, 0);
+    if (EDOBJ[ID_ETO].ft_repair(&msg, &intern, &tol, 0, NULL) != 0 ||
+	!VEQUAL(eto.eto_C, original_c) || !EQUAL(eto.eto_N[Z], 1.0) ||
+	OBJ[ID_ETO].ft_validate(&msg, &intern, &tol) != 0) {
+	bu_log("ETO normal normalization failed or changed C\n");
+	ret = 1;
+    }
 
-	bu_vls_trunc(&msg, 0);
-	issues = OBJ[ID_ETO].ft_validate(&msg, &intern, &tol);
-	if (issues > 0) {
-	    bu_log("ETO validation still failed after repair!\n");
-	    ret = 1;
-	}
-    } else {
-	bu_log("ETO repair missing!\n");
+    /* At radius five, the same ellipse crosses the axis. Reject it
+     * without committing even the otherwise safe normal change. */
+    eto.eto_r = 5.0;
+    VSET(eto.eto_N, 0, 0, 2);
+    bu_vls_trunc(&msg, 0);
+    if (EDOBJ[ID_ETO].ft_repair(&msg, &intern, &tol, 0, NULL) >= 0 ||
+	!VEQUAL(eto.eto_C, original_c) || !EQUAL(eto.eto_N[Z], 2.0)) {
+	bu_log("ETO repair changed a self-intersecting solid\n");
 	ret = 1;
     }
 

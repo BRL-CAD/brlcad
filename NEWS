@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed lint and repair of tilted ETO cross sections - Cliff Yapp
 * fixed undefined default color in bot -V check - Erik Greenwald
 * fixed bot check flipped_edges and open_edges results - Erik Greenwald
 * added REVOLVE primitive tessellation support- Cliff Yapp
