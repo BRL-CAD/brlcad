@@ -192,12 +192,35 @@ static const struct conv_table unit_lists[4] = {
 /**
  * compares an input units string to a reference units name and
  * returns truthfully if they match.  the comparison ignores any
- * embedded whitespace and is case insensitive.
+ * embedded whitespace, strips a trailing 's' for plurality, and
+ * optionally ignores character case.
  */
-static int
-units_name_matches(const char *input, const char *name)
+static void
+units_normalize_token(struct bu_vls *dest, const char *src, int case_sensitive)
 {
-    const char *cp;
+    const char *cp = src;
+    size_t len;
+
+    /* skip spaces, optionally convert to lowercase */
+    while (*cp != '\0') {
+	if (!isspace((unsigned char)*cp)) {
+	    unsigned char ch = (unsigned char)*cp;
+	    bu_vls_putc(dest, case_sensitive ? ch : tolower(ch));
+	}
+	cp++;
+    }
+
+    /* trim any trailing 's' for plurality */
+    len = bu_vls_strlen(dest);
+    if (len > 0 && bu_vls_addr(dest)[len - 1] == 's') {
+	bu_vls_trunc(dest, -1);
+    }
+}
+
+
+static int
+units_name_matches(const char *input, const char *name, int case_sensitive)
+{
     int match;
     struct bu_vls normalized_input = BU_VLS_INIT_ZERO;
     struct bu_vls normalized_name = BU_VLS_INIT_ZERO;
@@ -215,32 +238,15 @@ units_name_matches(const char *input, const char *name)
 	name++;
 
     /* quick exit */
-    if (tolower((unsigned char)input[0]) != tolower((unsigned char)name[0]))
+    if (case_sensitive) {
+	if (input[0] != name[0])
+	    return 0;
+    } else if (tolower((unsigned char)input[0]) != tolower((unsigned char)name[0])) {
 	return 0;
-
-    cp = input;
-    /* skip spaces, convert to lowercase */
-    while (*cp != '\0') {
-	if (!isspace((unsigned char)*cp))
-	    bu_vls_putc(&normalized_input, tolower((unsigned char)*cp));
-	cp++;
     }
 
-    cp = name;
-    /* skip spaces, convert to lowercase */
-    while (*cp != '\0') {
-	if (!isspace((unsigned char)*cp))
-	    bu_vls_putc(&normalized_name, tolower((unsigned char)*cp));
-	cp++;
-    }
-
-    /* trim any trailing 's' for plurality */
-    if (bu_vls_addr(&normalized_input)[bu_vls_strlen(&normalized_input)-1] == 's') {
-	bu_vls_trunc(&normalized_input, -1);
-    }
-    if (bu_vls_addr(&normalized_name)[bu_vls_strlen(&normalized_name)-1] == 's') {
-	bu_vls_trunc(&normalized_name, -1);
-    }
+    units_normalize_token(&normalized_input, input, case_sensitive);
+    units_normalize_token(&normalized_name, name, case_sensitive);
 
     /* compare */
     match = BU_STR_EQUAL(bu_vls_addr(&normalized_input), bu_vls_addr(&normalized_name));
@@ -252,17 +258,37 @@ units_name_matches(const char *input, const char *name)
 }
 
 
+static const struct cvt_tab *
+units_find_cvt_entry(const struct cvt_tab *tab, const char *str, int case_sensitive)
+{
+    const struct cvt_tab *tp;
+
+    for (tp = tab; tp->name[0]; tp++) {
+	if (units_name_matches(str, tp->name, case_sensitive)) {
+	    return tp;
+	}
+    }
+    return NULL;
+}
+
+
 double
 bu_units_conversion(const char *str)
 {
     const struct cvt_tab *tp;
     const struct conv_table *cvtab;
     double factor = 1.0;
+    int pass;
 
-    /* Search for the units string in the table matching by name. */
-    for (cvtab=unit_lists; cvtab->cvttab; cvtab++) {
-	for (tp=cvtab->cvttab; tp->name[0]; tp++) {
-	    if (units_name_matches(str, tp->name)) {
+    /* Prefer exact-case matches so SI prefixes like Dm/Mm/Pm/Zm/Ym
+     * are not shadowed by dm/mm/pm/zm/ym, then fall back to
+     * case-insensitive lookup (e.g., "FT", "KG").
+     */
+    for (pass = 0; pass < 2; pass++) {
+	int case_sensitive = (pass == 0);
+	for (cvtab=unit_lists; cvtab->cvttab; cvtab++) {
+	    tp = units_find_cvt_entry(cvtab->cvttab, str, case_sensitive);
+	    if (tp) {
 		return tp->val;
 	    }
 	}
@@ -390,6 +416,7 @@ bu_mm_value(const char *s)
     double v;
     char *ptr;
     register const struct cvt_tab *tp;
+    int pass;
 
     v = strtod(s, &ptr);
 
@@ -403,8 +430,9 @@ bu_mm_value(const char *s)
 	return v;
     }
 
-    for (tp=bu_units_length_tab; tp->name[0]; tp++) {
-	if (units_name_matches(ptr, tp->name)) {
+    for (pass = 0; pass < 2; pass++) {
+	tp = units_find_cvt_entry(bu_units_length_tab, ptr, pass == 0);
+	if (tp) {
 	    v *= tp->val;
 	    return v;
 	}
