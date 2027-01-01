@@ -458,20 +458,49 @@ function(setup_bext_dir)
 
 endfunction()
 
-# Map BRL-CAD feature options onto the bext USE_<pkg> tags.  Both the
-# managed bext configure and the check for a stale managed bext use
-# this, so they cannot disagree about which packages BRL-CAD wants.
-set(BRLCAD_BEXT_USE_PACKAGES GDAL QT TCL APPLESEED)
-macro(brlcad_bext_use_options)
-  foreach(_bext_pkg ${BRLCAD_BEXT_USE_PACKAGES})
-    if(BRLCAD_ENABLE_${_bext_pkg})
-      set(BEXT_USE_${_bext_pkg} ON)
+# Use the same typed options for configuring bext and comparing its cache.
+# Metriko has an ENABLE switch, unlike the USE tags for package groups.
+function(brlcad_bext_feature_options result)
+  set(options)
+  set(keys)
+  foreach(pkg GDAL QT TCL APPLESEED)
+    set(USE_${pkg} "${BRLCAD_ENABLE_${pkg}}")
+    list(APPEND keys USE_${pkg})
+  endforeach()
+  set(ENABLE_METRIKO "${BRLCAD_ENABLE_BOT_BREP}")
+  list(APPEND keys ENABLE_METRIKO)
+  foreach(key IN LISTS keys)
+    if(${key})
+      list(APPEND options "-D${key}:BOOL=ON")
     else()
-      set(BEXT_USE_${_bext_pkg} OFF)
+      list(APPEND options "-D${key}:BOOL=OFF")
     endif()
   endforeach()
-  unset(_bext_pkg)
-endmacro()
+  set(${result} "${options}" PARENT_SCOPE)
+endfunction()
+
+function(brlcad_bext_reconfigure_needed result)
+  set(${result} FALSE PARENT_SCOPE)
+  # Never reconfigure a developer-supplied bext.
+  if(NOT BRLCAD_EXT_DIR STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/bext_output")
+    return()
+  endif()
+
+  brlcad_bext_feature_options(options)
+  if(EXISTS "${BRLCAD_EXT_BUILD_CACHE}")
+    file(STRINGS "${BRLCAD_EXT_BUILD_CACHE}" cached REGEX "^[A-Z_]+:BOOL=")
+    foreach(option IN LISTS options)
+      string(REGEX REPLACE "^-D" "" entry "${option}")
+      if(NOT entry IN_LIST cached)
+        set(${result} TRUE PARENT_SCOPE)
+        return()
+      endif()
+    endforeach()
+  elseif(NOT "${options}" STREQUAL "${BRLCAD_BEXT_CONFIGURED_FEATURES}")
+    # BRLCAD_BEXT_CLEANUP can remove the managed cache after a build.
+    set(${result} TRUE PARENT_SCOPE)
+  endif()
+endfunction()
 
 function(brlcad_ext_setup)
 
@@ -527,7 +556,7 @@ function(brlcad_ext_setup)
   if("${BRLCAD_BUNDLED_LIBS}" STREQUAL "BUNDLED" OR ENABLE_ALL)
     set(BEXT_ENABLE_ALL ON)
   endif("${BRLCAD_BUNDLED_LIBS}" STREQUAL "BUNDLED" OR ENABLE_ALL)
-  brlcad_bext_use_options()
+  brlcad_bext_feature_options(bext_features)
 
   # Define CMake arguments we'll need regardless of mode
   set(bext_shallow_clone ON)
@@ -538,10 +567,8 @@ function(brlcad_ext_setup)
     -S "${BRLCAD_EXT_SOURCE_DIR}" -B "${BRLCAD_EXT_BUILD_DIR}"
     "-DBEXT_REPOSITORY_ROOT:STRING=${_BRLCAD_REPOSITORY_ROOT}"
     "-DGIT_SHALLOW_CLONE:BOOL=${bext_shallow_clone}"
-    "-DENABLE_ALL=${BEXT_ENABLE_ALL}" "-DUSE_GDAL=${BEXT_USE_GDAL}"
-    "-DENABLE_METRIKO:BOOL=${BRLCAD_ENABLE_BOT_BREP}"
-    "-DUSE_QT=${BEXT_USE_QT}" "-DUSE_TCL=${BEXT_USE_TCL}"
-    "-DUSE_APPLESEED=${BEXT_USE_APPLESEED}" "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+    "-DENABLE_ALL=${BEXT_ENABLE_ALL}" ${bext_features}
+    "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
     "-DCMAKE_INSTALL_PREFIX=${BRLCAD_EXT_INSTALL_DIR}"
     )
   if(BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN" AND BRLCAD_XMIN_ROOT)
@@ -666,6 +693,7 @@ function(brlcad_ext_setup)
   endif(BEXT_BLD_CLEANUP)
 
   # Persist key variables in the cache
+  set(BRLCAD_BEXT_CONFIGURED_FEATURES "${bext_features}" CACHE INTERNAL "Last successful managed bext feature selection")
   set(_brlcad_ext_output_dir "${BRLCAD_EXT_INSTALL_DIR}")
   set(BRLCAD_EXT_DIR "${_brlcad_ext_output_dir}")
   set(BRLCAD_EXT_INSTALL_DIR "${_brlcad_ext_output_dir}/install")

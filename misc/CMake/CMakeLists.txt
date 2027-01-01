@@ -122,6 +122,7 @@ set(
   scripts/timestamp.cmake
   package_name_test.cmake
   package_bundle_test.cmake
+  bext_features_test.cmake
   bext_manifest_test.cmake
   macho_rpath_test.cmake
   tbb_runtime_test.cmake
@@ -133,9 +134,15 @@ cmakefiles(${cmake_ignore_files})
 cmakefiles(NOTES)
 
 if(BUILD_TESTING)
-  foreach(test_root bext-manifest-test package-bundle-test package-name-test tbb-runtime-test windows-runtime-test)
+  foreach(test_root bext-features-test bext-manifest-test package-bundle-test package-name-test tbb-runtime-test windows-runtime-test)
     distclean("${CMAKE_CURRENT_BINARY_DIR}/${test_root}")
   endforeach()
+  add_test(
+    NAME cmake-bext-features
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/bext-features-test"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/bext_features_test.cmake"
+  )
   add_test(
     NAME cmake-bext-manifest
     COMMAND "${CMAKE_COMMAND}"
