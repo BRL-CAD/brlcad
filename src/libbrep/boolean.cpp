@@ -34305,6 +34305,30 @@ planar_rim_crosses_face(const ON_BrepFace &face, const ON_BrepFace &peer)
 }
 
 
+// A wall at a reflex edge extends out of the cap into the other
+// operand's patch. Merging the original outlines would restore the
+// buried side of that cut. Let the split pieces compete for ownership.
+static bool
+reentrant_cap_cut(int patch, int cap_index, const ON_BrepFace &cap,
+    const ON_ClassArray<SharedSSICurve> &sections)
+{
+    const auto *rim = cap.OuterLoop();
+    const int offset = cap_index - cap.m_face_index;
+    for (int i = 0; rim && i < rim->TrimCount(); ++i) {
+	const auto *wall = boolean_opposite_trim(rim->Trim(i));
+	if (!wall || !wall->Face()->IsPlanar() || !reentrant_cap_edge(cap, *wall))
+	    continue;
+	const int peer = offset + wall->FaceIndexOf();
+	for (int j = 0; j < sections.Count(); ++j) {
+	    const int *pair = sections[j].m_face_index;
+	    if ((pair[0] == patch && pair[1] == peer) || (pair[1] == patch && pair[0] == peer))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static void
 replace_partial_coplanar_union_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -34396,6 +34420,17 @@ replace_partial_coplanar_union_faces(
 		[&](int index) { return crossed.count(index); }) &&
 	    std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane))
 	    continue;
+
+	// Only one side splits when the section follows the other cap's rim.
+	if (face_indices.size() == 2 && shared_plane(face_indices[1])) {
+	    const int a = face_indices[0], b = face_indices[1];
+	    const auto cut = [&](int patch, int cap) {
+		return trimmed_faces[patch].Count() > 1 && trimmed_faces[cap].Count() == 1 &&
+		    reentrant_cap_cut(patch, cap, *original_faces[cap]->m_face, sections);
+	    };
+	    if (cut(a, b) || cut(b, a))
+		continue;
+	}
 
 	// The matching cap already supplies the joint. Extending one
 	// support across it changes the slope of the other side and
@@ -37097,7 +37132,7 @@ boolean_clip_at_rim(SharedSSICurve &clipped, const SharedSSICurve &section,
 // inside the receiving trim. Keep the section on its original peer.
 static void
 resolve_wall_contact(SharedSSICurve &section, int side, const ON_BrepFace &face,
-    const ON_BrepFace &peer, const ON_BrepFace &donor, double roundoff)
+    const ON_BrepFace &peer, const ON_BrepFace &donor, double roundoff, bool transferred)
 {
     const auto *loop = donor.OuterLoop();
     const auto *rim = face.OuterLoop();
@@ -37115,13 +37150,22 @@ resolve_wall_contact(SharedSSICurve &section, int side, const ON_BrepFace &face,
 	    if (!edge || edge->SpanCount() < 2 || edge->IsClosed())
 		continue;
 	    const auto p = boolean_lifted_trim_endpoint(*trim, end);
-	    const bool last = section.m_curve->PointAtEnd().DistanceTo(p) <= roundoff;
-	    if (!last && section.m_curve->PointAtStart().DistanceTo(p) > roundoff)
+	    const double limit = transferred ? roundoff : INTERSECTION_TOL;
+	    const bool last = section.m_curve->PointAtEnd().DistanceTo(p) <= limit;
+	    const bool first = section.m_curve->PointAtStart().DistanceTo(p) <= limit;
+	    if ((!first && !last) || (!transferred && first && last))
 		continue;
 
 	    const ON_Curve &trace = *section.m_parameter_curve[side];
 	    const auto from = trace.PointAt(trace.Domain()[last]);
-	    if (face.PointAt(from.x, from.y).DistanceTo(p) > roundoff)
+	    if (face.PointAt(from.x, from.y).DistanceTo(p) > limit)
+		continue;
+	    // Independently fitted sections can stop short of the vertex.
+	    // Require the entire section on the incident edge as well as
+	    // the neighboring edge on the receiving rim below.
+	    ON_Interval incident;
+	    if (!transferred && (!trim->Edge() || !matching_rim_span(*section.m_curve,
+		    *trim->Edge(), INTERSECTION_TOL, incident, BooleanCurveMatch::SharedBoundary)))
 		continue;
 	    bool found = false;
 	    ON_3dPoint point;
@@ -37906,19 +37950,43 @@ get_evaluated_faces(
 	    classification.m_step_walls, step_faces, rim_roundoff,
 	    operation == BOOLEAN_UNION);
 
-    std::set<std::pair<int, int>> resolved_walls;
-    for (const auto &wall : classification.m_wall_cuts) {
-	const auto *donor = wall.trim->Face();
-	if (!resolved_walls.emplace(wall.face, donor->m_face_index).second)
-	    continue;
-	const int side = wall.face < brep1->m_F.Count() ? 0 : 1;
-	const auto &face = *original_faces[wall.face]->m_face;
+    BooleanWallPairs resolved_walls;
+    const auto resolve = [&](int index, const ON_BrepFace &donor, bool transferred) {
+	if (!resolved_walls.emplace(index, donor.m_face_index).second)
+	    return;
+	const int side = index < brep1->m_F.Count() ? 0 : 1;
+	const auto &face = *original_faces[index]->m_face;
 	for (int i = 0; i < shared_curves.Count(); ++i) {
 	    auto &section = shared_curves[i];
-	    if (section.m_face_index[side] != wall.face)
+	    if (section.m_face_index[side] != index)
 		continue;
 	    const auto &peer = *original_faces[section.m_face_index[1 - side]]->m_face;
-	    resolve_wall_contact(section, side, face, peer, *donor, rim_roundoff);
+	    resolve_wall_contact(section, side, face, peer, donor, rim_roundoff, transferred);
+	}
+    };
+    for (const auto &cut : classification.m_wall_cuts)
+	resolve(cut.face, *cut.trim->Face(), true);
+
+    // A bore can leave an ordinary fitted section on a shared wall
+    // without transferring a rim. Its peer still identifies the donor.
+    if (operation == BOOLEAN_UNION) {
+	for (int i = 0; i < shared_curves.Count(); ++i) {
+	    const auto *pair = shared_curves[i].m_face_index;
+	    for (int side : {0, 1}) {
+		const auto &face = *original_faces[pair[side]]->m_face;
+		const auto *wall = ON_NurbsSurface::Cast(face.SurfaceOf());
+		if (!wall || wall->Degree(0) < 2 || wall->Degree(1) != 1)
+		    continue;
+		const auto *rim = original_faces[pair[1 - side]]->m_face->OuterLoop();
+		for (int j = 0; rim && j < rim->TrimCount(); ++j) {
+		    const auto *mate = boolean_opposite_trim(rim->Trim(j));
+		    const auto *patch = mate ? ON_NurbsSurface::Cast(mate->SurfaceOf()) : nullptr;
+		    if (patch && mate->Face()->m_bRev != face.m_bRev &&
+			!resolved_walls.count({pair[side], mate->FaceIndexOf()}) &&
+			coincident_ruled_patches(*wall, *patch, ON_ZERO_TOLERANCE))
+			resolve(pair[side], *mate->Face(), false);
+		}
+	    }
 	}
     }
 

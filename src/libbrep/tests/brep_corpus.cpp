@@ -1401,6 +1401,31 @@ prepare_arb_inputs(struct db_i *dbip, struct directory *root,
 }
 
 
+// Adjacent planar faces with opposite outward normals on the same
+// plane double back over the material. A ray can cancel both hits
+// and report exactly the same intervals as the source solid.
+static bool
+folded_planar_joint(const ON_BrepEdge &edge)
+{
+    if (edge.TrimCount() != 2)
+	return false;
+    const auto *a = edge.Trim(0)->Face();
+    const auto *b = edge.Trim(1)->Face();
+    if (!a || !b || a == b)
+	return false;
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+    ON_Plane first, second;
+    if (!a->IsPlanar(&first, roundoff) || !b->IsPlanar(&second, roundoff))
+	return false;
+    const auto na = a->m_bRev ? -first.zaxis : first.zaxis;
+    const auto nb = b->m_bRev ? -second.zaxis : second.zaxis;
+    return (na + nb).Length() <= ON_ZERO_TOLERANCE &&
+	fabs(first.DistanceTo(second.origin)) <= roundoff &&
+	fabs(second.DistanceTo(first.origin)) <= roundoff;
+}
+
+
 // Edge incidence can be consistent on a thin face even when the
 // outer loop encloses negative signed area in its parameter plane.
 static std::string
@@ -1413,6 +1438,9 @@ trim_loop_error(const ON_Brep &brep)
     const int edge = boolean_folded_edge(brep);
     if (edge >= 0)
 	return "Trim loop folds onto edge " + std::to_string(edge);
+    for (int i = 0; i < brep.m_E.Count(); ++i)
+	if (folded_planar_joint(brep.m_E[i]))
+	    return "Planar faces fold back across edge " + std::to_string(i);
     for (int i = 0; i < brep.m_L.Count(); ++i)
 	if (boolean_partitioned_return(brep.m_L[i]))
 	    return "Planar loop retraces a subdivided edge in loop " + std::to_string(i);

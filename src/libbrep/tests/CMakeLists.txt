@@ -3916,8 +3916,8 @@ foreach(order notched reverse)
     --require-interval 0,-0.2,1500,1,0,0,1111.728707962199,1113.556840261023
     --require-interval 0,-0.2,3300,1,0,0,94.272206216045,95.052202529765
     --require-interval 0,0.2,3310,1,0,0,87.256727116951,89.489057165860
-    # Beyond the bore, an internal sheet truncates this chord at X = 66.30563.
-    --require-interval 0,-0.28,3350,1,0,0,65.16212416,67.410122746
+    # Beyond the bore, an internal sheet truncates this chord at X = 82.98744.
+    --require-interval 0,-0.28,3320,1,0,0,81.847614332,84.084382159
   )
 endforeach()
 
@@ -3941,21 +3941,14 @@ set(recess_chord 9444.54960267034,1257.8641181171356,1549.821957977939,-0.454959
 # planar cuts on just one prism and check both original box walls.
 add_brep_boolean_fixture(brep_boolean_shared_recess)
 foreach(layout joint cross)
-  # In the cross layout the internal faces at X = 9440 can cancel
-  # without changing any ray intervals. Retain its topology guard.
-  set(recess_faces "")
-  if(layout STREQUAL "cross")
-    set(recess_faces --require-faces 43)
-  endif()
   add_brep_boolean_success_case(
     shared_recess_${layout} brep_boolean_shared_recess ${layout}.r
-    ${recess_faces} --require-material-match --require-trim-closure --require-connected-fans
+    --require-material-match --require-trim-closure --require-connected-fans
     --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
     --require-interval 9550,1400,1500,0,0,1,53.7421875,54.7421875,852.7421875,853.7421875
     --require-interval ${recess_chord}
   )
 endforeach()
-unset(recess_faces)
 
 # The return on a clipped circular wall doubles back when the
 # short connecting arc collapses. Exercise the original tree and
