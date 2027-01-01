@@ -2,6 +2,7 @@ set(
   articles_EN
   TEMPLATE.adoc
   about.adoc
+  bot_brep.adoc
   adrt_pathtrace.adoc
   build_pattern.adoc
   build_region.adoc
@@ -25,13 +26,28 @@ set(
   tire.adoc
 )
 
-if(BRLCAD_EXTRADOCS)
-  add_asciidoc("HTML" articles_EN "articles" "")
-endif(BRLCAD_EXTRADOCS)
-
 set(
   articles_EN_IMAGES
   images/Lee_tux.gif
+  images/bot_brep_balance.png
+  images/bot_brep_creases.png
+  images/bot_brep_hairball.png
+  images/bot_brep_junctions.png
+  images/bot_brep_lighting.png
+  images/bot_brep_mixed.png
+  images/bot_brep_nose.png
+  images/bot_brep_nose_modes.png
+  images/bot_brep_plate.png
+  images/bot_brep_regions.png
+  images/bot_brep_rings.png
+  images/bot_brep_rings_b.png
+  images/bot_brep_routing.png
+  images/bot_brep_shoulders.png
+  images/bot_brep_skeleton.png
+  images/bot_brep_surfaces.png
+  images/bot_brep_twin.png
+  images/bot_brep_twin_smooth.png
+  images/bot_brep_wireframes.png
   images/build_pattern_fig01.png
   images/build_pattern_fig02.png
   images/build_pattern_fig03.png
@@ -306,12 +322,12 @@ set(
   images/objtype_trc.png
   images/objtype_vol.png
 )
-if(TARGET mged OR TARGET qged OR TARGET archer)
-  if(BRLCAD_EXTRADOCS)
-    add_doc(articles_EN_IMAGES html/articles/images)
-    add_asciidoc("HTML" articles_EN articles articles_EN_IMAGES_cp)
-  endif(BRLCAD_EXTRADOCS)
-endif(TARGET mged OR TARGET qged OR TARGET archer)
+# The illustrations are checked in. Only regenerating a gallery needs
+# a graphics application, so keep images with articles in headless builds.
+if(BRLCAD_EXTRADOCS)
+  add_doc(articles_EN_IMAGES html/articles/images)
+  add_asciidoc("HTML" articles_EN articles articles_EN_IMAGES_cp)
+endif(BRLCAD_EXTRADOCS)
 
 # Procedural geometry gallery -- opt-in regeneration of the committed snapshot.
 #

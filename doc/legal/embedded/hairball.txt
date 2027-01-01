@@ -1,0 +1,13 @@
+Hairball
+Copyright (c) 2010 NVIDIA Research
+Authors: Samuli Laine and Tero Karras
+Source: Morgan McGuire, Computer Graphics Archive
+https://casual-effects.com/data/
+
+The illustration shows a BRL-CAD conversion of the original triangle
+mesh to open NURBS surfaces, with face colors, an enlarged detail and
+conversion statistics. The model and the illustration are available
+under the Creative Commons Attribution 3.0 Unported license.
+https://creativecommons.org/licenses/by/3.0/
+
+file:/doc/asciidoc/articles/images/bot_brep_hairball.png

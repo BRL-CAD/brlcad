@@ -82,8 +82,14 @@ intersections between distant parts of the model.
 +
 For example, preview with *brep hull.brep smooth -t 0.2 -n* and
 write with *brep hull.brep smooth -t 0.2 -a 35 hull_smooth.brep*.
-To change only the lighting normals, see the *brep_smooth* shader
-parameter in *shader*(nged).
+The *-s* refinement in *bot brep* shares the conversion allowance.
+This command works independently on an existing B-Rep. The two
+operations can be combined, but their displacement limits are separate.
++
+To soften lighting alone, set *brep_smooth* on the region's shader.
+Its radius in millimeters controls the area sampled for a lighting
+normal. It allows no geometric displacement. See *shader*(nged) and
+the link:../articles/bot_brep.html[illustrated conversion article].
 
 *repair EC* [_edge-index_ ...]::
 Check 3D edge curves against their associated 2D trims mapped onto their faces. Replace missing or mismatched curves in place with piecewise Bezier loft approximations of the mapped points. Omit indices to check all edges, or specify individual indices or ranges such as `0-3`. If a selected edge cannot be repaired, no changes are written. This does not repair trims, surfaces, or topology, and it does not certify the whole BRep.

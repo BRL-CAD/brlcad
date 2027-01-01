@@ -1,0 +1,1484 @@
+= Choosing a BoT to B-Rep conversion
+:doctype: article
+:toc:
+:toclevels: 2
+
+A triangle edge can mark a bend in a sheet of metal or just a sampling
+interval on a curved skin. The choice matters when you convert a Bag of
+Triangles (BoT) to a NURBS boundary representation (B-Rep). Start by
+deciding which features of the mesh must survive.
+
+== First conversion
+
+Work in a version 5 database and give each result a new name.
+The source stays in the database for comparison.
+
+----
+bot brep skin.bot skin.brep
+----
+
+The command chooses a layout separately for each connected component.
+BRL-CAD's extensions to Metriko mark creases and free edges, then
+group triangles into regions called charts. BRL-CAD assembles the
+patches, merges compatible neighbors and adjusts their interior
+controls to smooth the joins.
+
+On an open sheet, automatic selection also tries to span a whole
+panel with one surface. Think of a sheet with a bent flange. The
+bend should remain an edge. The diagonals that triangulate each
+side are often expendable. A tiny triangle near the end of the bend
+can stay in the result if absorbing it would turn a neighbor inside
+out. Use `--no-loft` to compare charts alone at the same distance and
+crease settings.
+
+On a solid, automatic selection can fit lofts through mesh rings or
+through sections cut across the triangles.
+Use `--layout loft` to request them even if the surrounding faces
+make the complete object more complicated.
+
+A closed solid with no handles and no protected creases can also use
+a spherical layout. The command compares both fits at the same distance
+allowance. The spherical fit must have at most as many faces, a smaller
+length-weighted RMS angle between neighboring surface normals and no
+more edge length with jumps of 90 degrees or greater. If it uses more
+controls, the reduction in mean squared angle must outweigh that cost.
+
+Trying both fits can take longer than building charts alone.
+Read the report to see which layout won. If the spherical trial fails
+or the comparison is inconclusive, a valid chart fit is retained. A
+component can fall back to planar faces when neither fit succeeds.
+A rejected refinement can also leave the initial charts intact.
+
+[cols="2,3,3",options="header"]
+|===
+|What needs to survive |Try |Consequence
+
+|The triangular shape
+|`bot brep -r 0 skin.bot flat.brep`
+|Coplanar faces can combine. Curved areas keep their facets.
+
+|Compare the open sheet with lofts disabled
+|`bot brep --no-loft skin.bot control.brep`
+|Keeps the chart search and smoothing passes. Closed solids still get the usual spherical comparison.
+
+|The main bends and a close approximation of the skin
+|`bot brep --layout charts -r 0.001 -a 45 skin.bot chart.brep`
+|Chart fitting can move vertices. The budget is 0.1 percent of each component's bounding box diagonal.
+
+|Smooth transitions on a rounded, closed solid with no handles
+|`bot brep --layout sphere skin.bot round.brep`
+|This explicitly gives up crease protection. A failed fit leaves no new object.
+
+|The positions of all cleaned mesh vertices
+|`bot brep --adaptive 1 -a 45 skin.bot anchored.brep`
+|The allowance grows between vertices up to 1 mm. More faces may be needed.
+|===
+
+=== Reading the whole aircraft
+
+Follow the wing ribs through the translucent skins of Generic Twin.
+In the wireframes, compare the diagonals on the original wing with
+the edges left along the span after conversion. Then compare the
+highlights on the nose in the bottom row. At this scale, a large
+change in the number of faces can be hard to see in a raytrace.
+
+The two B-Rep columns use the same default distance allowance
+(`-r 0.002`) and crease angle (`-a 45`). Only the middle column
+disables lofts. For each BoT, the comparison uses the equivalent of
+
+----
+bot brep --no-loft skin.bot charts.brep
+bot brep skin.bot auto.brep
+----
+
+.Color follows each region across the three versions. The outer skins are partially transparent to show the frames and ribs.
+image::images/bot_brep_twin.png[Generic Twin wireframes and shaded views and raytraces with geometric normals,1350]
+
+The assembly uses 706 distinct BoTs with 122,379 triangles. Count
+each BoT once, even if several regions use it. The 507 plates account
+for most of the reduction from 20,218 to 13,055 faces. The images
+retain the other primitives in the assembly. The MGED views omit the
+display symbols for the cutting half-spaces. The shaded row uses
+two-sided lighting so both sides of the sheets are visible.
+
+[cols="2,2,2,2",options="header"]
+|===
+|Inputs |BoT triangles |Faces without lofts |Default faces
+|507 plates |65,885 |8,901 |1,784
+|199 solids |56,494 |11,317 |11,271
+|Total |122,379 |20,218 |13,055
+|===
+
+On the solid inputs the fitter found candidate bands on 27 parts.
+Automatic selection used a bilinear section on the outer shell of
+`5006.1.t0`, reducing the part from eight faces to seven. It also
+chose two higher-order sections on the pilot throttle control
+(`1300.1.t0`), saving another 45 faces.
+
+.The throttle control at the default allowance of 0.553 mm
+[cols="3,1,1,2",options="header"]
+|===
+|Fit |Faces |Controls |Squared bend error (rad² mm)
+|Charts |93 |2,445 |218.5
+|Bilinear sections |48 |2,358 |239.6
+|Higher-order sections with the initial control net |48 |1,610 |67.3
+|Higher-order sections after reduction |48 |1,508 |64.2
+|===
+
+All three section fits share the same rims and use the same 46
+surrounding faces. The bilinear fit had more unwanted changes of
+slope than the charts. The higher-order fit reduced both the bend
+error and the length of joins of at least 90 degrees.
+
+An explicit `--layout loft` starts with paired rings when available.
+Here that fit used 142 faces. Its joins of at least 90 degrees
+were shorter in total than those of any cut-section fit, so
+the command kept it. Use the default
+layout to reproduce the 48-face result.
+
+Two other parts, `5008.1.t0` and `5010.1.t0`, illustrate a different
+tradeoff. With `--layout loft` each takes 33 faces, including five
+cut sections. Their higher-order fits use 7,481 and 7,349 controls.
+Automatic selection keeps the charts at 102 and 87 faces because
+they use only 2,128 and 1,847 controls and have shorter total lengths
+of joins turning through at least 90 degrees.
+
+The solid parts account for more than half the B-Rep faces in
+the middle column. Those edges and the internal frames remain
+visible through the skin. This makes the change in wireframe density
+look smaller than the 80% reduction on the plates might suggest.
+
+Open the link:images/bot_brep_twin.png[full-size assembly] to inspect
+the wings. A link:images/bot_brep_twin_smooth.png[second rendering]
+uses `bot normals -t 35` on the solids and filtered B-Rep lighting.
+The 507 plates are unoriented. They keep their geometric normals
+because `bot normals` rejects unoriented sheets.
+The B-Rep shader changes only raytraces. The MakeHuman close-ups
+below show the effect more clearly.
+
+=== Following closed sections on a solid
+
+A sequence of cross sections can make one useful editing surface
+even when the best chart layout has fewer faces overall. For a
+closed solid, compare the usual fit with a request for lofts.
+
+----
+bot brep --no-loft body.bot body.control
+bot brep --layout loft body.bot body.loft
+----
+
+The fitter looks for rings of four-sided cells. Each cell pairs
+two triangles across an unprotected edge. Following opposite edges
+must bring the fitter back to its starting cell with the same
+orientation. Two or more rows that line up around the full ring
+can form one surface. The sections can turn and change shape.
+A missing cell, a change in the number of cells around the ring
+or a crease across the sweep ends the run. A toroidal grid with
+no end ring needs a different layout.
+
+A short crease along the sweep can lie inside a loft. Only one
+edge in that ring may be protected, the change in normal must be
+less than 90 degrees, and the rings immediately before and after
+it must line up without protected edges. A ridge that continues
+through several rows still breaks the run.
+
+The fitter keeps the straight segment at a triple knot of the
+cubic surface. The two sides match the original triangle normals
+at the midpoint. The angle can vary toward the ends, where the
+surface joins the neighboring rings. Both sides must still pass
+the regularity, distance and neighboring slope checks. This works
+at the selected crease angle, including an explicit `-a`.
+
+A second way to find sections works when the triangle pattern
+changes along a tube. The fitter looks for a band with two closed
+rims and no protected crease inside. It estimates a cutting direction
+from the principal axes of a rim and measures the angle around the
+line joining the rim centers. Each triangle must map without
+folding or wrapping halfway around the tube.
+
+On a straight tube a plane cuts the triangles into a polygon.
+The fitter samples the segments at angles taken from both rims,
+so the rims can have different vertex counts. On a bent tube
+an interior vertex may project beyond an end. On an indented
+profile a ray from the center can meet the same rim several times.
+In either case an angle can give the wrong order around the tube.
+
+If the first fit fails, the fitter tries spacing parameters by
+distance along each rim. It holds the rims fixed and relaxes the
+two coordinates of each interior vertex toward a weighted average
+of its neighbors. Short edges have greater weight. This harmonic
+map lets the cross sections bend within the band. If neither
+mapping works, the fitter can move either cut or both cuts inward
+by one layer of triangles. The omitted triangles return to the
+surrounding mesh. The result of a successful fit is one
+closed, piecewise bilinear NURBS face. It can still look faceted,
+so the fitter keeps it as a reference for a smoother trial.
+
+The fitter subdivides the grid until it meets the distance allowance
+or runs out of control points. It checks each overlap between a grid
+cell and a triangle in the common parameterization. The difference
+between the two surfaces reaches its maximum length on the boundary
+of the overlap. On each boundary segment, three quadratic control
+vectors bound that difference in both directions. The normal of a
+bilinear cell varies affinely before normalization. Testing it at
+each corner of the overlap polygon checks orientation everywhere
+the triangle and cell meet, including very small overlaps.
+
+The smoother trial uses quadratic curves around the tube and
+cubic splines along it. At each end the polygon stays fixed. The
+fitter matches the reference slope at the angular breaks and their
+midpoints, then fits the remaining rows to additional cuts through
+the triangles. The axial splines have simple interior knots. Around
+the tube the fitter tries to match tangents in the free rows,
+including across the seam. It can reduce the correction to stay
+within the distance allowance. A polygon corner can still cause a
+visible change of slope near the rim.
+
+For each curved span, the fitter checks how far its control net
+departs from a bilinear surface through the four corners. It adds
+that distance to the bound for the corner surface over the covered
+part of each triangle. If either the distance or the direction of
+the normal is uncertain, the fitter subdivides the span for a
+tighter check. It discards a trial it cannot certify.
+
+A vertex on one rim can introduce a whole column of controls
+even when the other rim has a vertex very close to the same
+position around the tube. The fitter tries assigning a common
+parameter to pairs that are each other's nearest neighbors.
+Each rim vertex stays in place. A trim that divides a rim edge
+still meets the same point on that edge. The fitter can also
+try fewer spans along the tube. Sometimes saving columns leaves
+room for more rows and a better fit with fewer controls overall.
+
+The fitter repeats the distance and orientation checks on the
+new surface. It checks bends on each band, then again on the
+assembled shell, including the joins to the surrounding charts.
+The `section reduction` line reports the control counts and bend
+measures before and after this trial. A smaller net must preserve
+both bend measures or improve them. With `--layout loft`, add
+`--no-knot-removal` to skip reduction and keep the original grids.
+
+The `higher-order sections` line compares the two complete solids
+with identical surrounding charts. A curved fit must reduce
+squared bend error without adding length to joins of 90 degrees or
+more. It can need more controls than the bilinear surface. Both
+versions still have to compete with the current layout.
+
+For paired rings the first fit keeps the cleaned vertices fixed
+and adjusts the tangents of neighboring patches together. For cut
+sections the fitter keeps the original triangles outside the band.
+Either way it has a closed solid to fall back on. The fitter then tries to replace each
+connected area between lofts with fewer faces. For example, a
+fan of triangles closing a tube can become one trimmed planar cap.
+
+The charts follow the loft's cubic rim curves for paired rings and
+the original straight rim edges for cut sections.
+
+A `Mixed loft trial` combines the two methods on the same shell.
+A change in sampling density can stop a run of matching rings
+even when the tube continues. The fitter looks for cut sections
+in the remaining triangles and tries extending paired bands
+across the change. An extension must include its entire original
+band and leave neighboring lofts intact. The fitter pairs the
+remaining triangles again and sews the pieces together. It checks
+that the shared vertices refer to the same input vertices and
+compares the complete solid with the other layouts.
+
+When several sections together lose that comparison, a
+`Single-extension loft trial` can retry one extension by itself.
+The fitter estimates how much bending it could remove from the
+newly covered triangles, including the old rim. It ignores protected
+creases and gives no credit for the already fitted interior.
+The extension with the largest positive estimated saving gets
+one more trial. The actual joins to neighboring faces count in
+the final comparison.
+
+If a chart needs a midpoint, the fitter splits the trim there and
+uses the two halves of the same curve. It leaves the loft surface
+alone. Inside a chart, points can move within the original distance
+allowance. The fitter counts the change needed to match the rim
+against that same allowance. It keeps the previous faces wherever
+the chart fit fails and checks the entire solid after assembly.
+A shared edge closes the gap, but the two surfaces can still meet
+at an angle. Interior knots in a loft can also carry changes of
+slope.
+
+Follow the index and middle fingers in the lower right view.
+Each green face wraps around a finger. A 47.8 degree bend on
+the index finger lies inside that face even at the default
+45 degree setting. The black lines show topological edges, so
+they do not mark the internal crease. Gray faces close the tips
+and connect the fingers to the palm. Increasing the distance
+allowance alone cannot turn these junctions into matching rings.
+
+.MakeHuman with 26,756 triangles. The left column uses charts. The right column requests lofts and highlights all 38 closed sections in green. Lines show B-Rep edges.
+image::images/bot_brep_rings.png[MakeHuman body and hand with chart and solid loft layouts,1200]
+
+A link:images/bot_brep_rings_b.png[second MakeHuman model] has the
+same triangle count. Its two long arm surfaces illustrate how
+a change in sampling or local shape can allow many short runs to
+join. In both models the loft layout costs more faces and more
+surface controls across the entire body.
+
+[cols="2,2,2,2,2,2",options="header"]
+|===
+|Model |Chart faces |Chart controls |Loft layout faces |Loft layout controls |Closed lofts
+
+|First |963 |89,463 |1,022 |112,942 |38
+|Second |970 |94,066 |1,044 |109,154 |25
+|===
+
+With only the initial connecting patches, these solids took 1,529
+and 1,568 faces. Replacing those patches with charts saves about
+a third of the faces.
+
+Sometimes a short loft leaves too little room for the neighboring
+charts. If a connecting region still has individual triangles, the
+fitter can try extending charts across a two-row band. Both rows
+touch a rim, so the band has no interior row. Longer sweeps stay
+intact. The command keeps at least one loft per shell in this trial.
+
+On the second model the fitter kept 25 of the 26 available lofts.
+On the first model it kept all 38. Joining short bands can reduce
+face count and still cost more controls because a protected knot
+extends across the full surface.
+
+To try following a branching shape, use
+
+----
+bot brep --layout loft --skeleton body.bot body.guided
+----
+
+The skeleton comes from the intact mesh. A shoulder junction can
+still guide the charts on the torso after the arm loft is in place.
+The fitter also tries pairing triangles along the branches to
+find other rings. For cut sections it uses the principal direction
+of each unbranched skeleton chain to look for intervals clear of
+creases. A branch still needs two usable rims. A fork or a deep
+indentation can prevent a complete sweep.
+
+On the first model the skeleton-guided charts brought the paired
+layout down to 1,002 faces. Extending bands with cut sections
+reduced that to 929 faces. Both versions have 38 lofts. The mixed
+version uses 22 cut sections and 16 paired lofts. Look at the
+thighs, where the longer bands replace several connecting faces.
+The thumb and fingertips still need charts.
+
+.Paired and mixed fits of the same solid at a 4.02 mm allowance. Green indicates paired rings, orange indicates cut sections and gray indicates the remaining faces.
+image::images/bot_brep_mixed.png[MakeHuman with skeleton guidance before and after combining loft methods,1200]
+
+Compare that mixed fit with the default on the same input. These
+commands produce the middle and right wireframes, respectively.
+
+----
+bot brep adult default.brep
+bot brep --layout loft --skeleton adult guided.brep
+----
+
+.The original BoT and both conversions, with the same hand enlarged below. Blue lines show triangle edges or B-Rep face boundaries, including those on the far side. Gold lines follow the length of the lofts.
+image::images/bot_brep_wireframes.png[MakeHuman mesh and wireframes of the default and skeleton-guided B-Reps,1350]
+
+A sparse wireframe can hide the shape of a large face. Each gold line
+holds one surface parameter constant. These guide lines help show
+curvature without adding edges to the model.
+
+.The same two B-Reps with a color for each visible face. Follow the panels across the torso and down the fingers.
+image::images/bot_brep_surfaces.png[Colored MakeHuman NURBS faces on the body and hand with default charts and skeleton-guided lofts,1100]
+
+On several fingers a single face now extends from the knuckle
+almost to the tip. On the torso, long vertical charts give way to
+bands around the body. The guided solid has 34 fewer faces and
+7,508 more surface controls. Request it explicitly when those bands
+suit the intended edits.
+
+On the second model, extending all 14 candidate bands reduced the
+face count from 1,007 to 953. Even the best curved version raised
+squared bend error from 6,875 to 8,073 rad² mm. The fitter rejected
+that combination and retried one extension. The resulting solid
+had 999 faces and 107,204 controls, down from 108,996 controls.
+Squared bend error fell to 6,840 rad² mm at the same 4.15 mm
+distance allowance. The length of joins with normal jumps of at
+least 90 degrees stayed at 526 mm.
+
+Automatic selection can try this layout at crease angles up to 90
+degrees. With a valid existing fit it requires fewer faces and
+no more controls. The fitter also compares changes of normal along
+shared edges and at interior knots where a chart or loft can bend.
+The interior check applies to faces using the full parameter
+rectangle. Trims can leave portions of a grid unused.
+On a straight segment that matches a single protected input edge,
+the target is the original signed bend. Elsewhere the target is
+zero. This penalizes flattening or reversing a sharp ridge and
+counts unwanted bends inside a single face. Neither the integral
+of squared bend error along these lines nor the total length of
+jumps of at least 90 degrees may increase. An explicit
+`--layout loft` requires a successful loft on every solid shell and
+accepts `-r`, `-a`, `--skeleton` and `--no-knot-removal`. Try a chart
+fit if neither method finds a usable band.
+
+=== Following a thin, open tube
+
+A strand can bend through several turns while its diameter changes by
+an order of magnitude. Its bounding box says little about the space
+available near the narrow end. On a surface or plate BoT, try
+
+[source]
+----
+bot brep --skeleton strands.bot strands.auto
+bot brep --layout loft --skeleton strands.bot strands.tubes
+----
+
+The first command can fall back to charts or other sheet fits.
+The second requires a tubular loft on each component. Neither command
+adds caps. Use the second when you need to know whether every component
+passed the tube tests.
+
+Starting at a free rim, the fitter follows successive rings of mesh
+edges. The skeleton helps choose which vertices to connect when a
+strip can be paired in two ways. The rings must have equal vertex
+counts until the other open end or a final fan meeting at a pole.
+Branches, holes in the side and changes in ring count can prevent a fit.
+
+The first fit interpolates the polygonal rings. On a bent or tapering
+tube a bilinear span can bow away from the original pair of triangles.
+The fitter bounds that difference over the whole span and subdivides
+where necessary. By default each band gets at most one tenth of the smaller
+adjacent radius, measured from the mean of the ring vertices to the
+closest edge. The shell-wide `-r` limit still applies. A sharp diagonal
+or a very tight limit can leave a band of exact triangles between lofts.
+
+A single difficult bend can put four linear spans along every side of
+every ring. The fitter tries replacing those four spans with one quadratic
+arc. It keeps the original polygon edges and lengthwise rails, and bends
+the interior toward the diagonal of the input triangle pair. Checking the
+maximum deviation on the diagonal and at the intermediate rows bounds
+the error between them.
+
+On a coarse polygonal tube, the default crease angle can protect every
+lengthwise edge. If those edges represent a round shape, try a larger
+angle such as `-a 75`. This also relaxes protection for real folds.
+On rings free of creases the fitter can spend the remaining distance
+allowance on matching tangents across the rails. A cubic arc gives
+independent control over the two end tangents. The fitter retains
+the cubic trial only if it matches a complete ring and still saves
+controls over the linear grid. It keeps the free rims, terminal fan
+and joins to individual triangles fixed.
+
+Both trials check orientation throughout each span. Use
+`--no-knot-removal` to keep the bilinear grid for comparison.
+The default surface stays piecewise linear along the tube. A tight
+distance limit can still leave visible ridges, and the bound does not
+guarantee clearance between neighboring strands.
+
+==== Choosing the distance and storage limits
+
+The fitter uses the tighter of `-r` times the component diagonal and
+`--tube-radius` times the local radius. The first protects the overall
+scale of the model. The second protects the thin end of a taper.
+When increasing `-r` stops changing the result, try increasing
+`--tube-radius` from 0.1 to 0.2 if more local rounding is acceptable.
+This can also let the fitter keep a simpler linear grid.
+
+To round bends along the length as well, allow additional controls.
+
+[source]
+----
+bot brep --skeleton -a 90 --control-growth 2 strands.bot strands.curved
+----
+
+This permits up to three times the controls in each loft. On a coarse
+grid, rounding the cross section can use most of this budget. Both
+directions draw on the same allowance. With enough room left at an
+unprotected ring the fitter blends the incoming and outgoing slopes.
+The two sides of the transition meet with continuous first and second
+derivatives. A broad transition can reuse neighboring knots. A tighter
+error bound shortens the transition and may require extra knots.
+If the net exceeds the control budget the earlier fit survives.
+Any ring needed by a protected rail, a triangle strip or an exact
+terminal fan stays fixed. The tube options also work with explicit
+`--layout loft --skeleton`.
+
+==== Saving a conversion summary
+
+[source]
+----
+bot brep --skeleton --summary strands.png strands.bot strands.brep
+----
+
+The overview colors the saved faces and marks the enlarged area.
+It lists the supplied conversion options, omitting the summary file
+path. With no explicit fitting options it shows the default label.
+The close-up favors windows containing visible surface area and
+boundaries between faces. The display triangles do not contribute
+to the B-Rep face count. Sizes compare the two database records, and
+conversion time excludes image generation. The option requires OpenCV
+and a new PNG filename.
+
+To credit the source in the lower left, set the database title and
+optional `author` and `license` attributes before conversion. These
+values describe the entire database, so use a separate database when
+different objects require different credits.
+
+[source]
+----
+title Example assembly
+attr set _GLOBAL author {Example design team} license {CC BY 4.0}
+bot brep --summary assembly.png assembly.bot assembly.brep
+----
+
+The report prints the values supplied. It omits missing entries and
+the default untitled database label.
+
+==== Fitting 5,000 open strands
+
+The Hairball model puts 5,000 disconnected strands in one BoT. The
+narrow tips and broad bends need different amounts of room. Here the
+goal is to round the strands while keeping their free rims open.
+
+[source]
+----
+bot brep --skeleton -a 90 --tube-radius 0.5 --control-growth 8 --summary hairball.png Hairball.bot Hairball.brep
+----
+
+.A single conversion of all 2,880,000 triangles produced 14,430 faces. The inset enlarges the outlined area.
+image::images/bot_brep_hairball.png[Hairball with color coded NURBS faces and a close-up of individual curved strands,1350]
+
+Open the link:images/bot_brep_hairball.png[full-size summary] to
+inspect the strands. The 90-degree crease threshold lets the fitter
+round many of the lengthwise edges of the polygonal cross sections.
+The generous control budget leaves room to smooth bends along the
+strands too. The resulting B-Rep occupies 232.6 MB compared with
+69.8 MB for the original BoT. A small face count can still require
+millions of control points.
+
+The local allowance here is five times the default. A strand can
+move by up to half its local radius where the component limit
+permits. If clearance between strands matters, start with the default
+and check the gaps before relaxing it.
+
+The illustration shows a NURBS conversion of _Hairball_ by Samuli
+Laine and Tero Karras, copyright 2010 NVIDIA Research, from
+link:https://casual-effects.com/data/[Morgan McGuire's Computer Graphics Archive].
+The model and this illustration are available under
+link:https://creativecommons.org/licenses/by/3.0/[CC BY 3.0].
+
+=== How a panel follows a bend
+
+The angle setting divides the cleaned mesh at sharp edges. For each
+connected panel the fitter checks that all projected triangles face
+the same way and that the trim loops are simple and disjoint.
+A panel that wraps around a tube may fail this test. Raising the
+distance allowance cannot correct an overlapping projection.
+
+A plane is sufficient when moving the vertices onto it stays within
+budget and preserves the folds. A triangle attached along a single
+edge can rotate with that edge. If a move would flip a triangle or
+lose a fold, the fitter can keep a small neighborhood triangulated
+and retry the remaining pieces. At a shared boundary both faces use
+the same straight 3D edge. The edge can move with the fit.
+
+For a single curved panel the loft fits cubic section curves with a cubic
+variation across sections. The surface follows the mesh in the two
+projection coordinates. Bounds on the second derivatives limit the
+height error between vertices. Subdividing uncertain triangles
+tightens this check without adding faces to the output. This gives
+a two-way distance bound for the panel in floating-point arithmetic.
+It does not rule out collisions between distant parts of a sheet.
+
+=== When two skins meet along sharp edges
+
+An airfoil can have a sharp leading edge and a sharp trailing edge
+even when the two skins have different profiles. If the two largest
+panels meet along two separate chains of sharp edges, the fitter
+can use those chains as shared rails. Each skin must cover at least
+10% of the repaired area and together they must cover more than half.
+The rails and both end profiles keep their original line segments.
+
+A paired loft starts with one bilinear NURBS grid per skin.
+It adds a station along both rails when either side needs more
+resolution in that direction. Across the rails, each skin can refine
+independently. The command checks the distance over whole cells
+against the source triangles and requires the skins to stay apart
+between the rails. It tries the ordinary panel fits if these checks
+fail. Small end caps can still need separate faces.
+
+By default the fitter then tries to reduce the change in surface
+normal across interior knot lines. It bounds the error in each cell
+more closely before fitting a biquadratic or bicubic surface. Only
+the unused part of that cell's distance allowance is available for
+moving its controls. This first fit keeps the perimeter and its
+tangent planes fixed.
+
+The fitter then tries a smaller control net for each skin. A panel
+can need curvature across its profile while a linear spline suffices
+along the rails. The two directions can therefore have different
+degrees. A knot can also lose copies or disappear if both boundary
+curves permit the change. Even a small bend in a fixed boundary
+can prevent removal of a whole row of controls.
+
+To compare the two fits, the fitter restores the original knot lines
+on a temporary copy. It checks the total displacement from the
+bilinear grid and the orientation on every original cell. It compares
+sampled normal jumps along the same lines, including their endpoints.
+All four boundary curves stay fixed, as do the tangent planes on the
+shared rails. A free end or sharp cap can meet the skin at a different
+angle. The assembled pair must still preserve sharp creases and stay
+apart between the rails. If it fails, the command retries with the
+unreduced grids.
+
+Smoothing keeps the face count unchanged and can add many controls.
+In the Generic Twin example the two skins and cap of the vertical
+tail used 484 controls before smoothing. The table counts controls
+on all faces, including the caps, at the default distance allowance.
+
+[cols="3,1,1,1,1",options="header"]
+|===
+|Part |Faces |Full smooth grid |Knots only |Default
+|Vertical tail |3 |1,802 |1,740 |1,740
+|Each horizontal tail |6 |662 |643 |481
+|===
+
+The default fit reduced the degree along the rails on just one skin
+of each horizontal tail. The other skin needed the higher degree to
+avoid a larger peak change in slope. A visible change in slope can
+remain, particularly at a bend in a fixed end profile. The command
+reports how many skins it smoothed and how many controls it removed.
+
+A tighter allowance can require more stations while making a lower
+degree practical. With `-r 0.001`, the vertical tail still had three
+faces and used 1,642 controls. A closer fit can also reproduce more
+of the original facets. Compare the shading as well as the count.
+
+Use `--no-degree-reduction` to see what knot removal alone does.
+Use `--no-knot-removal` to keep the full smoothed grids.
+Use `--no-smooth` to keep the lighter bilinear grids when a pair wins.
+Use `--no-loft` to compare the chart layout. These options also
+affect the other smoothing and loft trials on the same BoT.
+
+==== When a small detail needs a fine grid
+
+A knot line on a tensor-product surface runs from one side all the
+way to the other. A bend near one end of a long skin can therefore
+add a row of controls in an almost flat area far from the bend.
+If the initial grid exceeds the control budget, the fitter can cut
+both skins at the same station along their rails. Each skin then
+has two faces. A row can stop at the cut.
+
+The fitter tries several stations and checks whether one strip can
+use fewer columns. Where the two grids meet, the finer strip must
+interpolate the same cross section as the coarser one. Each pair of
+strips shares one 3D edge. The upper and lower skins have different
+cross sections even though their endpoints coincide.
+
+The fitter tests the changed cells against the original triangles.
+It compares both the peak and the length-weighted RMS change in
+normal at the cut and over each finished skin with the unsplit
+bilinear grid. These are sampled angles. A cut can still have a
+visible change of slope. If reducing the smoothed grid spoils the
+join, the fitter can retain the larger grid with its original
+boundary derivatives.
+
+For example, tightening the relative distance allowance on the
+Generic Twin tail produced these results. The distance column is
+the allowed deviation, not a measured maximum.
+
+[cols="3,2,2,2,2,2",options="header"]
+|===
+|Part |Relative allowance |Distance |Chart faces |Split faces |Split controls
+
+|Vertical tail |0.0005 |6.04 mm |79 |5 |6,725
+|Port horizontal tail |0.00025 |2.15 mm |36 |8 |5,048
+|Starboard horizontal tail |0.00025 |2.15 mm |34 |8 |3,473
+|===
+
+The five faces on the vertical tail are four skin strips and a cap.
+They have more than twice the controls of the 79 chart faces.
+Choose `--no-loft` if the chart layout is easier to edit. At
+`-r 0.00025` the vertical tail exceeded the split fitter's limits
+and the command retained 100 chart faces. A tighter allowance can
+change which layout wins.
+
+=== How much of the sheet is easy to edit?
+
+The `Loft trial` line reports two percentages for each repaired
+component. The first counts the source area represented by fitted
+panels. The second counts only panels that each cover at least 10%
+of the source area. A planar fit counts as a panel. Individual
+fallback triangles, transition faces and separately charted ends
+do not count. The percentages use the original triangle areas
+after mesh repair, including the fraction on each side of a cut.
+They measure coverage, not accuracy.
+
+When the second percentage exceeds 50%, the command prefers the
+large panels for editing even if joining them costs additional faces
+or control points. For example, two panels covering 35% and 20%
+qualify together. Ten panels covering 6% each do not.
+
+If the current layout has six or fewer faces, the command keeps it
+over a loft with more faces. At most five faces can fall below 10%
+each, so larger faces already cover more than half the area. This
+avoids trading a few large charts for a loft surrounded by many
+short transition faces.
+
+Without a majority in large panels, a loft must reduce both the
+face count and the surface control count plus four per face.
+Both choices require the same geometric, shared
+edge and validity checks. Look for `Selected` to see which trial won.
+Use `--no-loft` to compare the original chart layout.
+
+=== When sections go all the way around
+
+An open tube has two winding rims. A rounded nose can have one
+winding rim and a tip where the last section shrinks to a point.
+In both cases a periodic surface can wrap around the entire part.
+Its two seam trims refer to the same 3D edge. A window becomes an
+inner trim loop. The seam must avoid all such openings.
+
+For example, both windows in the Generic Twin nose plate
+(`41.1.t0`) lie on a single curved face. Each window edge follows
+the surface along its trim. The plate stays open at these edges.
+On a closed solid, an adjoining face would need to follow the
+same 3D edge with its own trim.
+
+The fitter estimates a direction from the rim, then tries different
+numbers of cubic spans along and around it. A short sleeve can need
+many more spans around its circumference than along its length.
+The fit has to advance along its axis and turn consistently around
+the center of each section. On shallow caps several widely
+separated vertices may be close to the maximum height. The fitter
+can try a centered pole slightly beyond that height, subject to
+the same distance check.
+
+See the link:images/bot_brep_nose_modes.png[nose plate comparison] for
+the original wireframe and eight conversions at the same scale.
+
+A strip such as a wing leading edge can wrap most of the way
+around an axis while leaving a gap. The fitter tries the longest
+principal axis and places the seam in the largest angular gap.
+Only the portion inside the boundary trim remains. The opening
+stays open.
+
+A sweep can also end at a cluster of sharp features. Where a
+transverse cut separates a smooth sleeve from those features, the
+fitter can chart the uncut end and bridge the cut triangles with
+ruled patches. Each bridge uses the exact spline on the sleeve and
+ends at a vertex or straight edge of the charted end. The join is
+positional. It does not promise matching tangents. A failed boundary
+match or an inverted bridge rejects that cut.
+
+Coarsely sampled triangles can turn sharply at a rounded tip.
+The default permits a local exception for sharp edges incident to
+the tip and their immediate continuations. The fitter checks the
+normals after sampling the smooth candidate at the original mesh
+vertices. Supply `-a 45` to require strict protection at the usual
+threshold. This also disables the folded polygon and narrow
+triangle exceptions.
+
+At the automatic angle, a free triangle near a crease can be
+removed when its apex is close to the remaining base segment.
+The fitter charges the maximum displacement in each successive
+layer to the distance budget. The total may use at most one eighth
+of that budget. The same scale limits exceptions for tiny triangles
+bounded by three apparent folds and narrow rim triangles between two
+similarly oriented neighbors. These triangles stay in the distance
+check. A deliberately modeled small lip is a reason to set `-a`
+explicitly.
+
+For the distance check, the fitter subdivides the source triangles
+and finds points on the retained part of the surface. In the other
+direction it subdivides the surface until each retained piece lies
+within the allowance of a source triangle. A reported bound close
+to the limit can be conservative because subdivision stops as soon
+as a piece passes. It is not a measured peak.
+
+=== When a flat outline has folded triangles
+
+A small height error across an extremely narrow triangle can turn
+the normal almost completely around. Several hundred apparent bends
+on a plate can come from a thin strip along its outline. The default
+automatic fit tests a special case before splitting at those bends.
+All vertices must lie on one simple rim with no holes, some triangles
+must fold back in projection, and steep triangles must be narrower
+than the distance allowance. The total area lost cannot exceed the
+projected perimeter times the allowance.
+
+The polygon covers the interior of the projected outline. Any
+material projecting outside the rim must also be covered by a
+reversed triangle. The fitter bounds those excursions by subdivision
+and combines the result with the height error. The output keeps
+every rim segment and removes internal triangulation.
+
+The geometry alone cannot distinguish a deliberately folded sliver
+from a tessellation artifact in every case. Supply `-a 45` to keep
+the usual angle threshold and disable polygon recovery, or
+`--no-loft` to skip all sheet trials. A plate's thickness does not
+increase the error budget.
+
+=== What the output represents
+
+A solid must close. Surface and plate inputs can have open boundaries.
+All three modes can use the same chart builder. On an open sheet
+the free edges become chart boundaries.
+The fitted plate represents the reference sheet and retains the thickness
+and placement for ray intersections. It does not grow side walls.
+Check that the input uses uniform positive thickness and consistent
+placement. On an unoriented sheet the overall normal direction is arbitrary.
+
+== Which kind of smoothing do you need?
+
+Look at the outline, the wireframe and a shaded view. A highlight can
+break at an interior knot even when the wireframe shows one face. If
+the outline is already right, try changing the lighting first.
+
+[cols="2,3,3",options="header"]
+|===
+|Goal |Control |Effect
+
+|Soften facet marks in a raytrace
+|Set `brep_smooth` and `brep_angle` on the region's shader.
+|Changes ambient and direct lighting. The same B-Rep can be rendered with or without the filter.
+
+|Fit smoother geometry during conversion
+|Use `bot brep` with its defaults. Compare `--layout charts` with `--layout charts --no-smooth` to test the chart smoothing pass.
+|Moves surface controls within the conversion allowance. This can affect the silhouette, intersections and exported geometry.
+
+|Refine an existing B-Rep
+|Preview with `brep skin.brep smooth -t 0.2 -n`. To save a copy use `brep skin.brep smooth -t 0.2 -a 35 refined.brep`.
+|Adjusts compatible surfaces within 0.2 mm of this input B-Rep. Edges, trims, vertices and topology stay fixed.
+|===
+
+=== Changing the lighting
+
+In MGED, create a region if the primitive does not already belong to
+one. Query an existing region's shader before changing it. An assignment
+replaces its shader and parameters, so keep any other settings you need.
+
+----
+r skin.r u skin.brep
+shader skin.r
+shader skin.r plastic "{brep_smooth 16 brep_angle 35}"
+----
+
+Trace the same view again. To compare with geometric normals, set
+`brep_smooth` to zero, its default. A positive value is a maximum
+radius in model millimeters. Start near the spacing of the facet
+marks. Reduce it if tight detail disappears. Zooming the camera or
+changing the resolution leaves that radius alone.
+
+.MakeHuman with a fixed chart layout from an earlier fit, under the same light and camera. Compare rows to see what changing lighting normals does. Compare columns to see what moving the surface does.
+image::images/bot_brep_lighting.png[MakeHuman head before and after surface smoothing with and without filtered lighting,1200]
+
+Follow the highlight across the cheek and collarbone. The bottom
+row uses a 16 mm radius and a 35 degree cutoff. Both images in
+each column intersect the same surfaces. The right column uses
+`brep ... smooth -t 1 -a 35` on a copy of the left column's B-Rep.
+The 1 mm limit controls how far the geometry may move.
+
+The filter stops at a normal change of `brep_angle` or more (default
+35 degrees, greater than 0 and at most 90). It shortens its reach
+where normals vary rapidly. It can follow internal knots and sewn
+edges with straight trims in parameter space, even when the 3D edges
+are curved. Faces with unsupported trims keep their geometric normals.
+
+The `plastic`, `phong`, `mirror` and `glass` shaders support this
+filter. Hit positions, thickness, reflection and refraction paths stay
+the same. The filter works independently of the fitting method and can
+also be applied after geometry smoothing. Stored BoT normals from
+`bot normals` belong to the mesh. Conversion derives the B-Rep normals
+from its surfaces. Running `bot smooth` first moves the mesh vertices
+and changes the reference for all subsequent fits.
+
+=== Changing the shape
+
+The conversion crease angle `-a` controls where fitting may cross a
+mesh edge. The angle on `brep ... smooth` protects existing joins.
+Neither sets `brep_angle` in a shader. Each run of `brep ... smooth`
+uses its own displacement limit, so successive edits can spend more
+than the original conversion budget. It may add knots or controls and
+can leave unsupported faces unchanged. Check the dry-run report.
+The solver seeks better tangency without guaranteeing exact continuity
+or testing for intersections with distant faces.
+
+== Combining conversion options
+
+With no switches, `bot brep` compares eligible layouts and enables
+both chart refinements. To compare one pass at a time, keep the layout
+and distance budget the same.
+
+[cols="2,4",options="header"]
+|===
+|Choice |Interaction
+
+|`-r` and `-a`
+|The default distance allowance is 0.002 times each component's bounding box diagonal. Increasing the crease angle (default 45 degrees, range 0 to 180) protects fewer edges. The distance allowance stays fixed.
+
+|`--layout auto`, `charts`, `sphere` or `loft`
+|An explicit layout requires a positive relative allowance. `charts` groups input triangles. `loft` requires paired rings or a band with two usable rims on each solid shell. For open tubes, combine `loft` with `--skeleton`. `sphere` accepts only `-r` and bypasses crease protection. Spherical distance checks are sampled, so they can miss deviations between samples.
+
+|`-f`, `-s`, `--no-fit`, `--no-smooth`, `--no-knot-removal`
+|In relative fitting these select charts even with `auto`, except that `--no-smooth` and `--no-knot-removal` still allow sheet lofts. Explicit `-f` alone requests fitting and merging without tangent smoothing. Explicit `-s` alone skips the fit search and merging. Use `-f -s` for both. Use `--no-fit` or `--no-smooth` to disable the corresponding pass. Keeping knots also skips degree reduction on smoothed charts.
+
+|`-d` on a solid
+|A positive value requests cylindrical and conical recovery after fitting. It adds a separate fraction of the diagonal to the allowance, defaults to zero and rules out spherical fitting. It can also follow `-r 0`.
+
+|`--adaptive` in millimeters
+|A separate vertex-interpolating path. Omit `--layout`, `-r`, `-d` and the chart options. It accepts `-a` from 0 to 90 degrees. `--no-consolidate` keeps individual panels. On consolidated panels, `--no-knot-removal` retains knots and `--no-reparameterize` limits removal to uniform anchor spacing.
+|===
+
+The chart search switches below require fitting (the default or `-f`).
+In automatic mode they leave the spherical comparison available.
+With `--layout loft`, use `--skeleton` for guidance and, on tubes,
+`--control-growth` to allow axial smoothing. Select
+`--layout charts` when comparing their effects. `--control-growth`
+affects the number of controls allowed in competing fits. It never
+increases the distance allowance.
+
+== What does a face represent?
+
+The chart builder works directly on the cleaned triangles. It can
+pair triangles into four-sided cells and group many cells under one
+surface. Metriko also has a separate remesher that produces quads
+on closed meshes. The conversion command skips that step, so it can
+use the same chart construction on an open sheet.
+
+Try these three conversions on the same BoT and compare the wireframes.
+
+----
+bot brep --layout charts --no-fit --no-smooth skin.bot charts.brep
+bot brep --adaptive 1 --no-consolidate skin.bot panels.brep
+bot brep -r 0 skin.bot planes.brep
+----
+
+* In *charts.brep*, initial chart growth and planar simplification
+still run. Several cells may share a face even with both refinements
+disabled. The chart allowance is still 0.002 times the component diagonal.
+* In *panels.brep*, each fitted panel keeps its own face. A panel can
+span two triangles or just one. The fit anchors the cleaned vertices
+and can curve by up to 1 mm between them.
+* In *planes.brep*, faces stay flat. Coplanar neighbors can form a
+single face with more than four sides.
+
+On the Generic Twin nose plate (`41.1.t0`), the same 1,846 input
+triangles gave 251 chart faces, 1,826 individual panels and 1,844
+planar faces. The adaptive fit combined 40 triangles into 20
+four-sided panels. All three results passed
+`brep` validation and retained the centered 1.016 mm plate thickness.
+Check your own results with commands such as `brep charts.brep valid`.
+
+The original wireframe gives a reference for all eight conversions
+below. Start at the upper left and follow the window rims. The first
+row keeps most of the input triangle boundaries. The middle row
+shows how much of that structure chart fitting can remove. Its
+right-hand view uses `--layout charts --control-growth 0.1`.
+Allowing extra controls saves four faces here and costs 324 controls.
+
+.Generic Twin nose plate (41.1.t0) at the same scale and viewing angle. Gold marks the open edges of the BoT. Colors distinguish B-Rep faces. The grids on the two single-face lofts show lines of constant surface parameter.
+image::images/bot_brep_nose_modes.png[Original nose wireframe and eight fits comparing planar faces and panels and charts and periodic lofts,1350]
+
+The bottom row varies only `-r`. At 0.0002 the allowance is about
+1.58 mm and the result has 748 faces. At the default 0.002 the
+allowance is 15.85 mm. One periodic surface fits the nose with both
+windows trimmed out. Raising the fraction to 0.005 allows 39.62 mm
+and reduces the control count from 1,505 to 513. The face count
+alone misses that change. These numbers give the permitted
+displacement. The actual displacement can be smaller.
+
+A four-sided face can be curved, and a flat face can have many sides.
+None of these settings requires a mesh of planar quadrilaterals.
+Use the original BoT for each trial. Running `bot remesh` first
+changes the triangles against which the fitter checks its allowance.
+
+== How triangle pairs affect the fit
+
+A strip of six triangles can have two excellent pairs in the middle
+and a single triangle left at each end. Shifting both pairs along
+the strip can make room for a third. On a closed ring, a similar
+exchange can improve corner angles or leave more of the displacement
+allowance for smoothing. The search follows chains and rings with
+up to six replacement pairs. It stops after six passes at most, so a
+better pairing farther away can go undiscovered.
+
+An unmatched triangle needs extra cells to join a rectangular grid.
+A better pairing can eliminate those cells, but it can also break up
+a long grid elsewhere. The command compares the finished fits whenever
+the pairing changes. Use `--no-exchanges` to disable these swaps.
+
+== Choosing grid directions from a larger neighborhood
+
+A row of quads can turn abruptly where two diagonals score almost
+equally well. For a second opinion the chart builder groups triangles
+with similar normals and estimates two perpendicular directions for
+each group. A candidate quad gets more weight when its sides follow
+those directions. Neighboring groups can still share a pair across
+their provisional boundary.
+
+The groups grow together from seed triangles. Each round refits an
+area-weighted normal to every group, picks a representative triangle
+and releases the others to compete for new neighbors. Creases and
+free edges bound the search. Growth stops when a round fails to reduce
+normal disagreement or after eight rounds. The groups guide the fit.
+They need not be rectangular, and a single group can yield many faces.
+
+Regions can still pick different directions on either side of a smooth
+join. A further trial carries each neighbor's grid across the bend and
+weights its vote by the shared edge length. A quarter turn describes
+the same grid, so a neighbor can exchange its two axes without penalty.
+A crease blocks the vote. The command checks the resulting surfaces
+before accepting a different pairing.
+
+Use `--no-coherence` to skip the vote between neighbors.
+Use `--no-regrowth` to skip both regional trials. Combine it with
+`--no-exchanges` to keep the initial pairing while still allowing
+boundary moves. To explore the cost of consolidating faces, try
+`bot brep --layout charts --control-growth 0.1 input.bot output.brep`.
+A chart fit with fewer faces may use up to 10% more control points
+than the starting fit. The distance and seam checks still apply.
+
+On the Generic Twin plate below, several small faces disappear near
+the middle of the panel. Both fits use the default control limit.
+The regrown layout needs fewer controls as well as fewer faces.
+
+.Generic Twin plate 48.1.t0 with and without region guidance
+image::images/bot_brep_plate.png[Plate before and after region guidance with 109 and 93 faces,1024]
+
+== When a chart boundary gets in the way
+
+Two charts may be too curved to fit as a single face. Moving a small
+part of one chart to its neighbor can make a better fit possible.
+The chart builder looks for cells whose triangle normals agree more
+closely with the neighboring region. It recomputes the representative
+normals after each round and gives the new neighbors another chance
+to merge. It leaves creases and the free edges of a sheet in place.
+
+Both sides of a proposed move must still fit their original source
+triangles within the allowance. Fewer initial charts do not guarantee
+fewer final faces. The command finishes both fits and keeps the original
+if the trial fails its complexity or seam checks. For a comparison
+with only the boundary search disabled, run the same command a second
+time with `--no-reassign` and a different output name.
+
+== What disappears when faces merge?
+
+Before the sheet loft trials were added, automatic selection kept
+feature charts for all 507 plates and 199 solids in Generic Twin.
+Some closed components had handles. Every remaining solid component
+had protected creases. A topological match alone would have allowed
+a spherical fit on many of these mechanical parts.
+
+The Generic Twin aircraft nose is a plate with a centered thickness of
+1.016 mm. Follow the orange lines around the cockpit. In the right-hand
+view, a single trimmed face can cover several of the old charts.
+The boundary of the sheet is still there.
+
+.Generic Twin nose, object 41.1.t0. The orange lines mark 41 edges removed by grouping charts.
+image::images/bot_brep_nose.png[Pairwise and multi-chart fits of the aircraft nose,1024]
+
+This comparison shows two stages in development. Current chart fitting
+tries groups as well as pairs. Using `--no-fit` skips the search for
+alternative layouts and tensor reduction as well as merging. It cannot
+reproduce just the pairwise stage shown here.
+
+A face is a piece of a supporting surface bounded by trim curves.
+Merging two faces can remove a visible edge but leave a knot line in
+the surface underneath. A knot line divides the surface into polynomial
+spans. Removing it can save a whole row of control points, even though
+the wireframe looks identical. For a comparison that keeps the knots
+of smoothed grids, use `--no-knot-removal`.
+
+== Preserving bends and simplifying smooth regions
+
+Two settings affect how large a patch can grow. The distance allowance
+(`-r`) limits how far the fit can move away from the mesh. The crease
+angle (`-a`) determines which edges divide the surface into regions.
+If an edge marks a real fold, increasing the distance allowance alone
+will keep that fold protected. If many small patches remain on a smooth
+area, first check whether the fit needs more room between samples.
+
+To separate the two effects, keep the layout fixed, vary one setting
+at a time and inspect both a broad curved area and a known sharp detail.
+Raising the crease angle lets charts cross more edges. That can also
+erase a bend you meant to keep.
+
+For example, this MakeHuman mesh has 26,756 triangles and one component with a
+2,075.09 mm bounding box diagonal. Divide the desired allowance in
+millimeters by that length to get `-r`. The default fraction of 0.002
+gives about 4.15 mm here. These three runs use tighter limits.
+
+----
+bot brep --layout charts -r 0.0004819071 -a 45 adult2 one.brep
+bot brep --layout charts -r 0.0004819071 -a 60 adult2 one60.brep
+bot brep --layout charts -r 0.0007228607 -a 60 adult2 relaxed60.brep
+----
+
+.MakeHuman feature charts. Compare columns for crease angle and rows for allowance. Colors distinguish faces within each view.
+image::images/bot_brep_creases.png[Shoulder patches at 45 and 60 and 80 degrees with two fitting allowances,1024]
+
+At 1 mm, increasing the threshold from 45 to 80 degrees reduced the
+whole model from 1,457 to 1,242 faces. Many small patches around
+the collarbone remained. At 45 degrees, allowing 1.5 mm instead
+of 1 mm reduced the count to 1,155 and increased the control count
+from 92,910 to 103,397.
+
+Compare the last two views in the bottom row. Raising the crease
+threshold from 60 to 80 degrees saves only four faces, yet changes
+the layout across the forehead and shoulder. The longer strips in
+the right view use 13,112 more controls across the model. Inspect the
+seams where you plan to edit.
+
+== When a spherical layout helps
+
+The spherical fitter starts with six faces on a rational sphere.
+It maps a connected, closed, outward-oriented triangular shell with no
+handles to this sphere, moves seams and splits faces where the fit
+needs detail. A split follows the surface parameter grid. A crease can
+run diagonally across that grid and a tangent fit can round it off.
+This is why automatic selection keeps the chart layout when the chart builder
+finds protected edges. Sheets and shells with handles also use charts.
+
+The effect of the crease angle depends on the entire shell. Try
+these commands on the MakeHuman example with the default distance
+allowance of about 4.15 mm.
+
+----
+bot brep adult2 default.brep
+bot brep --layout charts -a 150 adult2 charts.brep
+bot brep -a 150 adult2 smooth.brep
+----
+
+.Compare the left and middle views for crease protection. Compare the middle and right views for layout at the same threshold.
+image::images/bot_brep_shoulders.png[MakeHuman feature charts at 45 and 150 degrees and spherical fit at 150 degrees,1200]
+
+At the default 45 degrees, the chart builder found 1,163 protected edges.
+At 150 degrees none remained, so automatic selection could try the
+spherical fit. The right-hand view shows larger patches across the
+torso and fewer around the eyes and mouth. Check small details before
+relaxing crease protection this far. A distance allowance suitable for
+the torso may be too large for the face.
+
+[cols="3,1,2,2,2",options="header"]
+|===
+|Layout at 4.15 mm |Faces |Surface controls |RMS jump |90th percentile
+
+|Feature charts at 45 degrees |970 |94,066 |26.49° |45.98°
+|Feature charts at 150 degrees |700 |97,988 |19.38° |29.39°
+|Spherical at 150 degrees |191 |48,131 |11.43° |10.80°
+|===
+
+The jump is the angle between the surface normals on opposite sides of
+an edge. We sampled 64 matched positions per edge and weighted the
+measurements by edge length. The figures include intentional creases.
+A large jump can be correct on an aircraft panel. On a rounded shoulder
+it can leave a visible line. Even in the smoother spherical fit some
+local jumps exceeded 90 degrees.
+
+If you know that a shell should be smooth everywhere, you can request
+`bot brep --layout sphere adult2 round.brep` directly. This skips the
+chart comparison and gives up the automatic fallback. To keep a
+specific crease angle, use automatic selection or request charts.
+
+== Placing chart boundaries near branches
+
+A tube suggests two natural grid directions. One follows its length
+and the other goes around its cross section. Near a fork, different
+arms suggest different directions. Use `--skeleton` to try a layout
+guided by those arms, for example on a branching pipe or a limb.
+
+[listing]
+....
+bot brep --layout charts --skeleton input.bot branches.brep
+....
+
+The command derives a graph from each connected mesh. Along a branch
+it projects the local axis onto the surface. A bend weakens the vote.
+The fitter also tries placing a ring of edges where each arm leaves
+the junction. A ring must close without touching a protected edge,
+revisiting a vertex or spanning different arms. A loop that runs lengthwise
+along the arm is a poor place to end its charts. To test the direction,
+the fitter compares the loop normal from its vector area with the local
+branch axes. It averages the squared projections along the perimeter,
+weighting by edge length so that dense runs of vertices do not dominate.
+The mean must exceed one half. A straight branch with an axis at 45
+degrees to the normal is on the threshold. Uncertain axes weaken the
+vote. The qualifying rings separate the initial charts in one trial.
+They still allow a smooth join, and later fitting can remove the seam.
+
+A few long faces can wind around the surface. Splitting them can shorten
+the seams and simplify the control nets. A skeleton trial that adds
+faces must save controls and shorten the seams enough to compensate
+for the extra faces. For example, doubling the face count requires
+cutting total internal seam length to less than about 71% of its
+previous value. This comparison keeps the same
+distance and normal checks as the other chart trials.
+
+=== Comparing charts with and without guidance
+
+In the comparison below, the left panel shows the extracted 3D graph. Orange nodes mark
+junctions. Compare the long strips running down the arm in the middle
+panel with the wider faces on the right. Both conversions use the
+same 90-degree crease threshold and 10% control allowance. The only
+change is adding the skeleton search.
+
+----
+bot brep --layout charts -a 90 --control-growth 0.1 adult2 ordinary.brep
+bot brep --layout charts -a 90 --control-growth 0.1 --skeleton adult2 guided.brep
+----
+
+.MakeHuman local separators, ordinary charts and skeleton-guided charts
+image::images/bot_brep_skeleton.png[Full curve skeleton and two close views of the fitted upper body,1500]
+
+On this mesh the graph has 321 nodes for 13,380 vertices. Of 34 candidate junction
+rings, 22 passed the direction test. Across the whole model
+the internal seams shortened from 71.0 m to 54.3 m. The face count
+rose from 361 to 461 while the control count fell from 122,630 to
+116,374. Inspect the ends of the seams as well as their lengths.
+For example, the shorter network still has several small turns
+near the shoulder.
+
+The skeleton search is off by default. It needs region growth and
+cannot be combined with `--no-regrowth`. Building the graph adds
+work even when the ordinary charts win.
+
+The graph is a geometric guide. It can have cycles, and its junctions
+need not match an anatomical joint or a pipe fitting. The command
+writes the fitted B-Rep only. Applications that need the graph itself
+can call `bg_trimesh_skeletonize` in libbg to obtain node positions,
+estimated radii, links and the node assigned to each input vertex.
+The implementation adapts the local separator method of Bærentzen
+and Rotenberg from link:https://github.com/janba/GEL[GEL].
+
+=== Choosing which junction rings to keep
+
+The next figure isolates the effect of junction rings on a MakeHuman mesh with balancing
+and seam routing disabled. It shows an earlier version of the
+separator search. The current version checks connectivity directly
+on the advancing front and can place different branch boundaries.
+The two middle panels are development trials that used either no
+junction rings or all eligible rings. The right panel uses the
+direction test. Follow the boundaries from the neck to the upper arm.
+The long spiral on the chest disappears, but the right panel has
+more faces than the fit with branch guidance alone. Total internal
+seam length fell from 68.5 m to 56.8 m across the whole model.
+
+.Branch guidance and junction rings at a fixed crease threshold
+image::images/bot_brep_junctions.png[MakeHuman skeleton and chart fits with no rings or all rings or transverse rings only,1200]
+
+Compare the seams around the fork and along the arms. Check whether
+the long runs follow the shape and where short seams terminate.
+The branch trials compete with the usual chart layouts. A simpler fit
+can still lose if it increases normal disagreement. On a nearly flat
+sheet or a shell with no clear branches, the extra search may yield
+little benefit.
+
+== Shorter seams and compact patches
+
+A strip of cells can wind a long way across a gently curved surface.
+Even if the fit meets its distance limit, a small edit may then involve
+a large part of the model. Look for narrow bands that cross broad
+surfaces and for seams that stop partway across them.
+
+The balance and routing figures below show the effects of these
+passes during development. The exact seams can change when an earlier
+stage selects different regions.
+
+The fitter tries a second arrangement of the winning chart layout.
+At each step it considers adding a complete row on any of four sides.
+It favors the smallest squared perimeter relative to the area covered
+by the cells, using distances on the mesh. This lets a row of small
+cells compete with a single large cell. A row cannot cross a protected
+edge. The trial uses the same shared-edge and distance checks as the
+first fit. It works with or without branch guidance.
+
+[source]
+----
+bot brep --layout charts --skeleton --no-route --no-balance input.bot previous.brep
+bot brep --layout charts --skeleton --no-route input.bot balanced.brep
+----
+
+.Compare each pair at the same crease threshold
+image::images/bot_brep_balance.png[MakeHuman before and after balancing at 45 and 90 degrees,1200]
+
+In the first pair, follow the strips across the forehead and down
+the arms. In the second pair, compare the horizontal bands across
+the chest. The broader faces still have irregular outlines. A sharp
+feature or a tight bend can make a short seam necessary.
+
+The decision uses the finished faces. Squaring each face perimeter
+before summing gives long, narrow patches more weight. For a fixed
+source area this also compares the area-weighted average of squared
+perimeter divided by area. All loops count toward a face's perimeter.
+Total internal seam length counts each shared edge once.
+
+At an interior junction of three or more edges, the fitter pairs
+the straightest continuations first. A turn of less than 30 degrees
+counts as a continuation. This angle measures the direction along
+a seam, independently of the crease angle between surface normals.
+Each unpaired direction counts as a seam end. A seam that reaches
+the free boundary of a sheet can end there without a penalty.
+
+The new layout must reduce the perimeter score or the seam-end
+count without increasing either one or the total internal seam
+length. It must also pass the usual complexity and normal checks.
+Use `--no-balance` to save the extra fitting time. A selected spherical
+layout skips this step.
+
+== Moving junctions together
+
+Short seams can still have distracting steps. A common example is a
+seam that turns twice in quick succession to meet a neighboring patch.
+Moving one end alone can leave a kink at the other end.
+
+The final chart pass tries moving one tile or two adjacent tiles from
+one merged face to its neighbor. A tile is an original rectangular
+chart, so the new seam can follow existing shared curves. Each face
+must still contain at least two tiles. Both surfaces are rebuilt using
+the original error allowances. A protected edge cannot disappear into
+either face. Each face participates in at most one accepted move.
+
+[source]
+----
+bot brep --layout charts --skeleton --no-route input.bot before.brep
+bot brep --layout charts --skeleton input.bot after.brep
+----
+
+.Detail of two MakeHuman fits with junction relocation disabled and enabled
+image::images/bot_brep_routing.png[Red marks the old seams and green the new seams. Dots show the changed junctions.,1200]
+
+Follow the seam across the base of the neck in the left pair. Moving
+both junctions removes the short step on the left. The right pair
+shows a step that disappears when one junction moves. To reproduce
+the settings for the right pair, add `-a 90 --control-growth 0.1`
+to both commands. The change is local and can be difficult to see
+at the scale of the whole model.
+
+The fitter counts a bend where two consecutive edges turn more than
+30 degrees at a vertex between junctions. This test ignores gradual
+curvature along a spline. The new layout has to reduce the number of
+bends or unpaired ends without increasing the other count. The whole
+shell must retain its face count. Control count, internal seam length,
+the perimeter score and the two normal disagreement measures must
+stay the same within numerical tolerance or improve. Use `--no-route`
+to skip the extra work when the current layout is satisfactory.
+
+== Why fewer faces can still cost more
+
+The following three chart fits use the same MakeHuman mesh, crease
+threshold and distance allowance. The middle and right views allow
+10% more controls. Compare the small faces along the collarbone and
+the strips across the forehead. The new grouping removes many seams
+but leaves some long, narrow faces, particularly on the arms.
+To isolate the effect of region growth, these examples omit the
+neighbor vote, degree reduction, balancing and seam routing.
+
+[listing]
+....
+bot brep --layout charts -a 90 --no-coherence --no-degree-reduction --no-balance --no-route adult2 base.brep
+bot brep --layout charts -a 90 --control-growth 0.1 --no-regrowth --no-degree-reduction --no-balance --no-route adult2 fixed.brep
+bot brep --layout charts -a 90 --control-growth 0.1 --no-coherence --no-degree-reduction --no-balance --no-route adult2 guided.brep
+....
+
+.Effect of control count and region guidance at a fixed crease threshold
+image::images/bot_brep_regions.png[MakeHuman with the default control limit and with extra controls before and after regrowth,1200]
+
+The guided fit used about 7% more controls than the middle fit and
+roughly half as many faces. The sampled length of seams with opposing
+normals dropped from 438 to 380 mm. The improvement varies by model.
+At the default 45 degrees, the new pairing increased the length of
+those seams on this mesh, so the command kept the previous fit.
+
+On a facetized sphere of radius 100 mm with 512 triangles, the default
+allowance is about 0.693 mm. The spherical fit reduced the face count
+from 163 to 24 and the RMS jump from 18.30 to 1.68 degrees. It used
+3,839 controls instead of 3,700. The improvement in smoothness
+outweighed that small increase.
+
+A chart can sometimes keep all its spans and use fewer controls.
+For example, a strip that bends along its length may need only a
+quadratic across its width. The fitter tries this after smoothing.
+It raises the proposed surface back to the original degree to check
+the displacement on each cell and the agreement along the rim.
+Use `--no-degree-reduction` to see the fit before this step.
+
+Two constraints explain why knot removal stops. A knot needed by either
+opposite edge must stay. Even when both edges allow removal, the
+smaller surface must still meet the position, orientation and tangent
+checks. The fitter tries the smallest changes first and can leave
+uneven spacing where the shape needs more control.
+
+On the same sphere, a 3 mm allowance admitted the original six
+rational faces with 150 controls. At 1.25 mm the closer
+fit to the facets kept six bicubic faces with 2,166 controls. Every
+interior knot line was required by a shared boundary. This is one reason
+a tighter fit to a mesh can look less like the original smooth shape.
+
+The spherical fit checks finite samples and reserves part of its
+allowance between samples during adaptive refinement. These tests
+do not establish a continuous distance bound. When the distinction
+matters, select the chart or vertex-anchored method explicitly.
+
+== When solid walls are close together
+
+A closed mesh can still have triangles that pass through one another.
+For example, two toes on a MakeHuman mesh can overlap slightly even
+when every edge has two incident triangles. Before fitting a solid,
+`bot brep` checks the cleaned triangles across the whole object.
+An `Intersection repair` message reports the largest vertex movement
+on each affected shell. That movement comes out of the shell's
+`-r` allowance. The original BoT stays unchanged. With `-r 0` or
+`--adaptive`, a crossing that requires moving a vertex stops conversion.
+
+Fitting can also introduce crossings. Two separate shells may have
+less space between them than their combined allowances. In that case
+the command limits both fits to leave a gap. In a Generic Twin trial,
+part `9616.1.t0` needed 48 faces instead of 22 to keep two repaired
+shells apart. A more detailed result can be necessary even when the
+requested tolerance is generous.
+
+Within a fitted shell the command checks a triangulated sample for
+edges that pierce faces with no shared topological vertex. If that
+screen fails on a chart fit, the command tries to keep the surrounding
+surfaces. A single broad face can cut across several neighbors. Replacing
+that face can fix all those crossings at once.
+
+The repair follows the cut along original triangle edges, half edges
+and segments from edge midpoints to triangle centers. This identifies
+the source triangles on the correct side of a thin wall. Automatic
+fitting can refit just that area with fixed vertices and progressively
+smaller allowances. It can also use planar faces inside the cut.
+The new faces must join the retained ones and the whole shell must
+pass the checks again.
+
+Look for `Local intersection repair` to see how many faces were kept.
+For example, on Generic Twin part `5533.1.t0`, one face crossed 50
+others in the sampled fit. Replacing that face with 35 patches kept
+the other 307 faces intact. The repaired shell had 342 faces. Refitting
+the whole shell with fixed vertices had taken 857.
+
+If the cut is ambiguous or the local attempts fail, the
+`Intersection fallback` message reports the replacement of the whole
+shell. The test can miss a crossing within a face, between neighboring
+faces or between samples. Inspect thin sections before using the result
+in a Boolean operation.
+
+== Checking a result
+
+. Confirm the reported conversion path for each component. Keep the
+original BoT for comparison.
+. Compare silhouettes and sections at the same scale. On a sheet, check
+the free boundary and plate settings. On a solid, check cavities and
+thin walls.
+. Use a shaded view to look for unintended creases. Use a wireframe to
+judge how many faces you will have to edit. Neither view alone measures
+distance from the mesh.
+. Check the operations you need downstream. A valid OpenNURBS solid can
+still have self-intersections or cause difficulty for a ray tracer or
+Boolean evaluator.
+
+See the link:../mann/bot.html[bot manual] for option combinations,
+including cylindrical and conical recovery on solids. See
+link:../mann/brep.html[brep smooth] for editing an existing surface and
+link:../mann/shader.html[shader] for lighting normals.
+
+The examples use BRL-CAD's Generic Twin aircraft, Hairball and
+MakeHuman meshes generated with MPFB in Blender. The measurements
+come from development builds. Counts can change with the input and
+fitter version.

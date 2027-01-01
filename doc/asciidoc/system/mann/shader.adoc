@@ -10,6 +10,7 @@ shader - Assigns shader parameters to the specified combination.
 
 [source]
 ----
+shader {combination}
 shader {combination} {shader_name} ["{shader_ args}"]
 ----
 
@@ -39,7 +40,16 @@ keep their geometric normals.
 
 Only ambient and direct lighting use the adjusted normal. Geometry,
 silhouettes, visibility, reflection paths and refraction paths stay
-unchanged.
+unchanged. This works on B-Reps independently of the method used
+to create them. The filter can be used together with geometry smoothing
+in *bot brep* or *brep smooth*. No conversion angle or displacement
+limit sets these shader parameters. See *bot*(nged), *brep*(nged)
+and the link:../articles/bot_brep.html[illustrated comparison].
+
+Query an existing region with *shader shell.r* before assigning a new
+shader. An assignment replaces the current shader and parameters.
+Preserve any other parameters you want to keep. To disable the filter
+on the example below, repeat the assignment with *brep_smooth 0*.
 
 [[examples]]
 == EXAMPLES
