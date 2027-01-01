@@ -41,7 +41,7 @@ struct fast_result {
 
 static fast_result *
 run_fast(const ON_Brep &brep, bool preserve_pullback_samples = false,
-	double relative_tolerance = 0.0)
+	double relative_tolerance = 0.0, size_t triangle_budget = 0)
 {
     fast_result *result = new fast_result;
     struct bg_tess_tol ttol = BG_TESS_TOL_INIT_TOL;
@@ -49,6 +49,8 @@ run_fast(const ON_Brep &brep, bool preserve_pullback_samples = false,
     struct brep_cdt_fast_options options;
     brep_cdt_fast_options_default(&options);
     options.max_workers = 1;
+    if (triangle_budget)
+	options.max_triangles = triangle_budget;
     options.preserve_pullback_samples = preserve_pullback_samples ? 1 : 0;
     if (relative_tolerance > 0.0) {
 	ttol.rel = relative_tolerance;
@@ -2173,6 +2175,58 @@ untrimmed_planar_face_test()
     return valid;
 }
 
+/* A long parabolic strip can have well sampled end curves but no
+ * triangles near the crown between the ends.  Exercise both parameter
+ * directions with the same shape and display budget. */
+static bool
+curved_strip_test()
+{
+    constexpr double span = 25.0;
+    constexpr double relative = 0.01;
+    constexpr size_t triangle_budget = 64;
+    bool passed = true;
+    for (bool transpose : {false, true}) {
+	ON_Brep brep;
+	ON_NurbsSurface *surface = new ON_NurbsSurface(3, false, 3, 2, 3, 2);
+	if (!surface->MakeClampedUniformKnotVector(0) ||
+		!surface->MakeClampedUniformKnotVector(1)) {
+	    delete surface;
+	    return false;
+	}
+	for (int u = 0; u < 3; ++u)
+	    for (int v = 0; v < 2; ++v)
+		surface->SetCV(u, v, ON_3dPoint(u, span * v, u == 1 ? 2.0 : 0.0));
+	if ((transpose && !surface->Transpose()) || !brep.Create(surface)) {
+	    delete surface;
+	    return false;
+	}
+
+	fast_result *result = run_fast(brep, false, relative, triangle_budget);
+	/* The exact profile is z = x(2-x) along the entire span.
+	 * Checking every chord catches missed bends between sample rows. */
+	double gap = 0.0;
+	for (int i = 0; i < result->face_count; ++i) {
+	    const int *tri = result->faces + 3 * i;
+	    for (int j = 0; j < 3; ++j) {
+		const ON_3dPoint a(result->points[tri[j]]);
+		const ON_3dPoint b(result->points[tri[(j + 1) % 3]]);
+		const ON_3dPoint mid = (a + b) * 0.5;
+		gap = std::max(gap, fabs(mid.x * (2.0 - mid.x) - mid.z));
+	    }
+	}
+	const bool valid = result->ret == BREP_CDT_FAST_OK &&
+	    result->face_count > 0 && result->face_count <= (int)triangle_budget &&
+	    gap <= span * relative;
+	if (!valid)
+	    bu_log("curved strip: %d triangles, maximum chord gap %g\n",
+		result->face_count, gap);
+	delete result;
+	passed = passed && valid;
+    }
+    return passed;
+}
+
+
 static bool
 untrimmed_curved_surface_test()
 {
@@ -2676,6 +2730,7 @@ main(int argc, const char **argv)
     RUN_FAST_TEST(periodic_singular_domain_test);
     RUN_FAST_TEST(full_periodic_face_test);
     RUN_FAST_TEST(untrimmed_planar_face_test);
+    RUN_FAST_TEST(curved_strip_test);
     RUN_FAST_TEST(untrimmed_curved_surface_test);
     RUN_FAST_TEST(untrimmed_periodic_surface_test);
     RUN_FAST_TEST(skinny_planar_strip_test);

@@ -5636,6 +5636,52 @@ struct fast_face_chart {
     std::vector<int> cleaned_triangles;
 };
 
+/* Physical arc lengths alone can make Delaunay prefer a short chord
+ * through a fold to a longer edge along a nearly straight ruling.  When
+ * the shorter direction bends more than the longer one, balance the two
+ * chart extents.  Only the metric changes, never the trim or surface UVs. */
+static void
+fast_balance_chart(fast_face_chart &chart, const ON_BrepFace &face,
+	double tolerance)
+{
+    if (!chart.boundary_point_count || (face.Degree(0) <= 1 && face.Degree(1) <= 1))
+	return;
+    ON_Interval u(chart.points.front().x, chart.points.front().x);
+    ON_Interval v(chart.points.front().y, chart.points.front().y);
+    for (size_t i = 1; i < chart.boundary_point_count; ++i) {
+	const auto &p = chart.points[i];
+	u[0] = std::min(u[0], p.x);
+	u[1] = std::max(u[1], p.x);
+	v[0] = std::min(v[0], p.y);
+	v[1] = std::max(v[1], p.y);
+    }
+    if (!u.IsIncreasing() || !v.IsIncreasing())
+	return;
+    const double width = u.Length() * chart.u_scale;
+    const double height = v.Length() * chart.v_scale;
+    if (std::min(width, height) <= tolerance)
+	return;
+
+    /* Probe only two center lines.  A full scan of interior edges costs
+     * a surface evaluation per edge, even on well sampled faces. */
+    const auto sample = [&](double x, double y) {
+	return cdt_surface_point(&face, ON_2dPoint(x, y));
+    };
+    const ON_3dPoint center = sample(u.Mid(), v.Mid());
+    const ON_Line along_u(sample(u.Min(), v.Mid()), sample(u.Max(), v.Mid()));
+    const ON_Line along_v(sample(u.Mid(), v.Min()), sample(u.Mid(), v.Max()));
+    if (!center.IsValid() || !along_u.from.IsValid() || !along_u.to.IsValid() ||
+	    !along_v.from.IsValid() || !along_v.to.IsValid())
+	return;
+    const double sag_u = along_u.MinimumDistanceTo(center);
+    const double sag_v = along_v.MinimumDistanceTo(center);
+    if ((width < height && sag_u > std::max(tolerance, sag_v)) ||
+	    (height < width && sag_v > std::max(tolerance, sag_u))) {
+	chart.u_scale = 1.0 / u.Length();
+	chart.v_scale = 1.0 / v.Length();
+    }
+}
+
 static bool
 fast_prepare_face_samples(fast_face_samples &samples, const ON_BrepFace &face,
 	const struct bg_tess_tol *ttol, const struct bn_tol *tol,
@@ -5967,7 +6013,7 @@ fast_triangulate_face_chart(fast_face_chart &chart,
 {
     const size_t boundary_point_count = chart.boundary_point_count;
     /* Scale UV coordinates by the surface's physical U/V arc-length metrics
-     * before Delaunay triangulation so anisotropic parameterizations (such as
+     * by default so anisotropic parameterizations (such as
      * radians x millimeters on ON_RevSurface cylinders) do not bias Delaunay
      * toward long circumferential chords across the curved surface. */
     const bool use_metric_scale =
@@ -6384,6 +6430,10 @@ bg_CDT_attempt(fast_face_mesh &mesh,
     if (!fast_prepare_face_chart(chart, mesh, samples, face, ttol, tol,
 	model_diagonal, track_point_sources, skipped_tolerance, diagnostic))
 	return false;
+    if (options && options->adaptive_quality && !options->preserve_pullback_samples &&
+	    !options->trim_sample_count && samples.metrics.sampling_valid)
+	fast_balance_chart(chart, face, std::max(tol->dist,
+	    std::max(ttol->abs, ttol->rel * model_diagonal)));
     detria::Triangulation<detria::PointD, int> tri;
     if (!fast_triangulate_face_chart(chart, tri, mesh, diagnostic))
 	return false;
