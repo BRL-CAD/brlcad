@@ -166,6 +166,34 @@ BG_EXPORT extern int bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, s
  */
 BG_EXPORT extern int bg_trimesh_self_isect(const int *faces, size_t num_faces,
     const point_t *points, size_t num_points);
+
+/**
+ * Test for a triangle edge piercing the open interior of another
+ * triangle, with endpoints strictly on opposite sides. Ignores contact
+ * and coplanar overlap. Suitable for screening independently tessellated
+ * patches, not a substitute for bg_trimesh_self_isect on a solid mesh.
+ * If supplied, consider(i, j, data) must return nonzero to include
+ * the pair of zero-based triangle indices. Returns 1 on the first
+ * crossing, 0 if none is found, or -1 on invalid input or failure.
+ */
+BG_EXPORT extern int bg_trimesh_crossing(const int *faces, size_t num_faces,
+    const point_t *points, size_t num_points,
+    int (*consider)(size_t i, size_t j, void *data), void *data);
+
+/**
+ * Separate intersecting triangles by relocating vertices, keeping the
+ * indexed connectivity. limits[i] is the maximum Euclidean displacement
+ * of points[i] in model units. Zero fixes that vertex. Each triangle
+ * must retain a positive projected area in its original orientation.
+ * This does not test closure or change topology.
+ *
+ * Returns 0 for clean input, 1 for a verified repair, -2 if no bounded
+ * repair was found, or -1 for invalid input or a failed check. Only a
+ * return of 1 modifies points.
+ */
+BG_EXPORT extern int bg_trimesh_untangle(const int *faces, size_t num_faces,
+	point_t *points, size_t num_points, const fastf_t *limits);
+
 /** Count hanging nodes among faces with valid vertex indices. */
 BG_EXPORT extern int bg_trimesh_hanging_nodes(int num_vertices, int num_faces, fastf_t *vertices, int *faces, struct bg_trimesh_solid_errors *errors);
 

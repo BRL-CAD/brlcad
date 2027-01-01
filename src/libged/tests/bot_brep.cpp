@@ -562,6 +562,19 @@ inputs(const char *path, std::vector<ON_3dVector> &vertices_on_sphere)
     bool ok = add("solid", RT_BOT_SOLID, 6) && add("open", RT_BOT_SOLID, 2)
 	&& add("sheet", RT_BOT_SURFACE, 2) && add("skin", RT_BOT_SURFACE, 6)
 	&& add("center", RT_BOT_PLATE, 2);
+    // Two tetrahedra overlap without either box containing the other.
+    // The near pair crosses by less than the default allowance, while
+    // the deep pair requires changes well outside it.
+    auto intersecting = [&](const char *name, double offset, int orientation, int kind) {
+	fastf_t p[] = {0,0,0, 10,0,0, 0,10,0, 0,0,10,
+	    offset,1,1, offset+10,1,1, offset,11,1, offset,1,11};
+	int f[] = {0,2,1, 0,1,3, 1,2,3, 0,3,2, 4,6,5, 4,5,7, 5,6,7, 4,7,6};
+	return !mk_bot(db,name,kind,orientation,0,8,8,p,f,nullptr,nullptr);
+    };
+    ok = ok && intersecting("near.bot",7.99,RT_BOT_UNORIENTED,RT_BOT_SOLID)
+	&& intersecting("deep.bot",1,RT_BOT_UNORIENTED,RT_BOT_SOLID)
+	&& intersecting("oriented.bot",1,RT_BOT_CCW,RT_BOT_SOLID)
+	&& intersecting("surface.bot",1,RT_BOT_CCW,RT_BOT_SURFACE);
     // Three outward pyramids, deliberately marked unoriented.
     // Even depths are material, the middle shell bounds a void.
     std::vector<fastf_t> nested;
@@ -688,6 +701,20 @@ commands(struct ged *g)
 	}
 	return true;
     };
+    if (!run("near.bot", "near.b", true) ||
+	    !std::strstr(bu_vls_addr(g->ged_result_str), "Intersection repair:") ||
+	    !std::strstr(bu_vls_addr(g->ged_result_str), "clearance limits fitting") ||
+	    !run("deep.bot", "reject", false) || !run("oriented.bot", "reject", false) ||
+	    !run("surface.bot", "surface.b", true))
+	return false;
+    const char *fixed_modes[][2] = {{"-r", "0"}, {"--adaptive", "1"}};
+    for (const auto &mode : fixed_modes) {
+	const char *args[] = {"bot", "brep", mode[0], mode[1], "near.bot", "reject", NULL};
+	bu_vls_trunc(g->ged_result_str, 0);
+	if (ged_exec(g, 6, args) != BRLCAD_ERROR || db_lookup(g->dbip, "reject", LOOKUP_QUIET) ||
+		!std::strstr(bu_vls_addr(g->ged_result_str), "self-intersects"))
+	    return false;
+    }
     auto layout = [&](const char *method, const char *src, const char *dest, const char *expected) {
 	const char *av[] = {"bot", "brep", "--layout", method, "-r", "0.01", src, dest, NULL};
 	bu_vls_trunc(g->ged_result_str, 0);
@@ -1715,6 +1742,7 @@ main(int, char **argv)
 	check(db, "fold.fit", false, false, false, 2, true) &&
 	check(db, "plate.fit", false, true, false, 1) &&
 	check(db, "sheet.fit", false, false, false, 1, true) &&
+	check(db, "near.b", true, false, false, 8) &&
 	check(db, "nested.b", true, false, false, 15) &&
 	check(db, "solid.b", true, false, false, 5) &&
 	check(db, "sheet.b", false, false, false, 1, true) &&

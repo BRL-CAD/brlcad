@@ -142,7 +142,55 @@ template <typename Real>
 		std::vector<Vector3<Real>> const& vertices,
 		std::vector<std::array<int32_t, 3>> const& triangles)
 	{
-	    return FindSelfIntersections(vertices, triangles, true) > 0;
+	    return VisitSelfIntersections(vertices, triangles, [](size_t, size_t) { return true; });
+	}
+
+	// Return true when the visitor asks to stop, false after a full scan.
+	template <typename Visitor>
+	static bool VisitSelfIntersections(
+		std::vector<Vector3<Real>> const& vertices,
+		std::vector<std::array<int32_t, 3>> const& triangles,
+		Visitor visit)
+	{
+	    return VisitOverlappingBounds(vertices, triangles, [&](size_t i, size_t j) {
+		return IntersectBeyondSharedFeature(vertices, triangles[i], triangles[j]) && visit(i, j);
+	    });
+	}
+
+	// Alternate narrow-phase tests can reject unrelated groups first.
+	template <typename Visitor>
+	static bool VisitOverlappingBounds(
+		std::vector<Vector3<Real>> const& vertices,
+		std::vector<std::array<int32_t, 3>> const& triangles,
+		Visitor visit)
+	{
+	    if (triangles.size() < 2)
+	    {
+		return false;
+	    }
+
+	    std::vector<TriangleBounds> bounds(triangles.size());
+	    for (size_t i = 0; i < triangles.size(); ++i)
+	    {
+		auto const& tri = triangles[i];
+		TriangleBounds& box = bounds[i];
+		box.min = vertices[tri[0]];
+		box.max = box.min;
+		for (size_t j = 1; j < 3; ++j)
+		{
+		    ExpandBounds(box.min, box.max, vertices[tri[j]], vertices[tri[j]]);
+		}
+		box.center = box.min / static_cast<Real>(2) +
+		    box.max / static_cast<Real>(2);
+	    }
+
+	    std::vector<size_t> order(triangles.size());
+	    std::iota(order.begin(), order.end(), 0);
+	    std::vector<TreeNode> nodes;
+	    nodes.reserve(triangles.size());
+	    BuildTree(bounds, order, nodes, 0, triangles.size());
+	    return VisitNodePairs(bounds, order, nodes,
+		0, 0, visit);
 	}
 
     private:
@@ -480,26 +528,24 @@ template <typename Real>
 	}
 
     private:
-	static size_t CountNodePairs(
-		std::vector<Vector3<Real>> const& vertices,
-		std::vector<std::array<int32_t, 3>> const& triangles,
+	template <typename Visitor>
+	static bool VisitNodePairs(
 		std::vector<TriangleBounds> const& bounds,
 		std::vector<size_t> const& order,
 		std::vector<TreeNode> const& nodes,
-		size_t a, size_t b, bool stopAtFirst)
+		size_t a, size_t b, Visitor& visit)
 	{
 	    auto const& nodeA = nodes[a];
 	    auto const& nodeB = nodes[b];
 	    if (!BoxesOverlap(nodeA.min, nodeA.max, nodeB.min, nodeB.max))
 	    {
-		return 0;
+		return false;
 	    }
 
 	    bool leafA = nodeA.left == invalidNode;
 	    bool leafB = nodeB.left == invalidNode;
 	    if (leafA && leafB)
 	    {
-		size_t count = 0;
 		for (size_t ia = nodeA.begin; ia < nodeA.end; ++ia)
 		{
 		    size_t i = order[ia];
@@ -508,92 +554,24 @@ template <typename Real>
 		    {
 			size_t j = order[ib];
 			if (BoxesOverlap(bounds[i].min, bounds[i].max,
-				bounds[j].min, bounds[j].max) &&
-			    IntersectBeyondSharedFeature(vertices, triangles[i], triangles[j]))
+				bounds[j].min, bounds[j].max) && visit(i, j))
 			{
-			    ++count;
-			    if (stopAtFirst)
-			    {
-				return count;
-			    }
+			    return true;
 			}
 		    }
 		}
-		return count;
+		return false;
 	    }
 
+	    auto descend = [&](size_t left, size_t right) {
+		return VisitNodePairs(bounds, order, nodes, left, right, visit);
+	    };
 	    if (a == b)
-	    {
-		size_t count = CountNodePairs(vertices, triangles, bounds, order,
-		    nodes, nodeA.left, nodeA.left, stopAtFirst);
-		if (stopAtFirst && count)
-		{
-		    return count;
-		}
-		count += CountNodePairs(vertices, triangles, bounds, order,
-		    nodes, nodeA.left, nodeA.right, stopAtFirst);
-		if (stopAtFirst && count)
-		{
-		    return count;
-		}
-		return count + CountNodePairs(vertices, triangles, bounds, order,
-		    nodes, nodeA.right, nodeA.right, stopAtFirst);
-	    }
-
+		return descend(nodeA.left, nodeA.left) || descend(nodeA.left, nodeA.right) ||
+		    descend(nodeA.right, nodeA.right);
 	    if (!leafA && (leafB || nodeA.end - nodeA.begin >= nodeB.end - nodeB.begin))
-	    {
-		size_t count = CountNodePairs(vertices, triangles, bounds, order,
-		    nodes, nodeA.left, b, stopAtFirst);
-		if (stopAtFirst && count)
-		{
-		    return count;
-		}
-		return count + CountNodePairs(vertices, triangles, bounds, order,
-		    nodes, nodeA.right, b, stopAtFirst);
-	    }
-
-	    size_t count = CountNodePairs(vertices, triangles, bounds, order,
-		nodes, a, nodeB.left, stopAtFirst);
-	    if (stopAtFirst && count)
-	    {
-		return count;
-	    }
-	    return count + CountNodePairs(vertices, triangles, bounds, order,
-		nodes, a, nodeB.right, stopAtFirst);
-	}
-
-	static size_t FindSelfIntersections(
-		std::vector<Vector3<Real>> const& vertices,
-		std::vector<std::array<int32_t, 3>> const& triangles,
-		bool stopAtFirst)
-	{
-	    if (triangles.size() < 2)
-	    {
-		return 0;
-	    }
-
-	    std::vector<TriangleBounds> bounds(triangles.size());
-	    for (size_t i = 0; i < triangles.size(); ++i)
-	    {
-		auto const& tri = triangles[i];
-		TriangleBounds& box = bounds[i];
-		box.min = vertices[tri[0]];
-		box.max = box.min;
-		for (size_t j = 1; j < 3; ++j)
-		{
-		    ExpandBounds(box.min, box.max, vertices[tri[j]], vertices[tri[j]]);
-		}
-		box.center = box.min / static_cast<Real>(2) +
-		    box.max / static_cast<Real>(2);
-	    }
-
-	    std::vector<size_t> order(triangles.size());
-	    std::iota(order.begin(), order.end(), 0);
-	    std::vector<TreeNode> nodes;
-	    nodes.reserve(triangles.size());
-	    BuildTree(bounds, order, nodes, 0, triangles.size());
-	    return CountNodePairs(vertices, triangles, bounds, order, nodes,
-		0, 0, stopAtFirst);
+		return descend(nodeA.left, b) || descend(nodeA.right, b);
+	    return descend(a, nodeB.left) || descend(a, nodeB.right);
 	}
 
 	static void CheckSelfIntersections(
@@ -601,7 +579,11 @@ template <typename Real>
 		std::vector<std::array<int32_t, 3>> const& triangles,
 		ValidationResult& result)
 	{
-	    result.intersectingTrianglePairs = FindSelfIntersections(vertices, triangles, false);
+	    result.intersectingTrianglePairs = 0;
+	    VisitSelfIntersections(vertices, triangles, [&](size_t, size_t) {
+		++result.intersectingTrianglePairs;
+		return false;
+	    });
 	    result.hasSelfIntersections = result.intersectingTrianglePairs > 0;
 	}
 

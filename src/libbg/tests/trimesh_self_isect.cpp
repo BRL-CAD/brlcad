@@ -22,6 +22,7 @@
 #include "common.h"
 
 #include <array>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -202,6 +203,17 @@ main(int UNUSED(argc), const char *argv[])
     const int two_faces[] = {0, 1, 2, 3, 4, 5};
     failures += check_case("unconnected contact", unconnected_touch, 6, two_faces, 2, 1, 1);
 
+    // The tessellation screen must distinguish piercing from contact
+    // even when patches lack common indices or have coincident samples.
+    auto exclude = [](size_t, size_t, void *) { return 0; };
+    if (bg_trimesh_crossing(crossing, 2, short_crossing, 5, nullptr, nullptr) != 1 ||
+	    bg_trimesh_crossing(crossing, 2, base, 5, exclude, nullptr) ||
+	    bg_trimesh_crossing(vertex_faces, 2, planar_overlap, 5, nullptr, nullptr) ||
+	    bg_trimesh_crossing(two_faces, 2, unconnected_touch, 6, nullptr, nullptr)) {
+	bu_log("Strict crossing test failed\n");
+	++failures;
+    }
+
     const point_t cube[] = {
 	{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
 	{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}
@@ -237,6 +249,51 @@ main(int UNUSED(argc), const char *argv[])
     const int triangle[] = {0, 1, 2};
     failures += check_case("nonfinite point", nonfinite, 3, triangle, 1, -1);
     failures += check_case("empty mesh", nullptr, 0, nullptr, 0, 0);
+
+    // One vertex of the second triangle pierces the first by less
+    // than its allowance. Fix the first face to exercise an asymmetric
+    // correction and verify rollback when the allowance is too small.
+    point_t shallow[] = {
+	{0, 0, 0}, {2, 0, 0}, {0, 2, 0},
+	{0.5, 0.5, -0.01}, {0.5, 0.8, 1}, {0.8, 0.5, 1}
+    };
+    point_t original_points[6];
+    std::memcpy(original_points, shallow, sizeof(shallow));
+    fastf_t limits[] = {0, 0, 0, 0.001, 0.001, 0.001};
+    if (bg_trimesh_untangle(two_faces, 2, shallow, 6, limits) != -2 ||
+	    std::memcmp(original_points, shallow, sizeof(shallow))) {
+	bu_log("Failed separation changed the input\n");
+	++failures;
+    }
+    for (int i = 3; i < 6; ++i)
+	limits[i] = 0.02;
+    if (bg_trimesh_untangle(two_faces, 2, shallow, 6, limits) != 1 ||
+	    bg_trimesh_self_isect(two_faces, 2, shallow, 6) ||
+	    bg_trimesh_untangle(two_faces, 2, shallow, 6, limits) != 0) {
+	bu_log("Bounded separation failed\n");
+	++failures;
+    }
+    for (int i = 0; i < 6; ++i) {
+	if (!(DIST_PNT_PNT(shallow[i], original_points[i]) <= limits[i])) {
+	    bu_log("Exceeded vertex %d displacement limit\n", i);
+	    ++failures;
+	}
+    }
+    // A fixed adjacent sliver would turn inside out if its apex
+    // crossed the base plane. The solver must abandon that correction.
+    point_t locked[] = {
+	{0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {0.5, 0.5, -0.01},
+	{0.5, 0.8, 1}, {0.8, 0.5, 1}, {0.5, 2.5, -0.005}, {0.5, -1, -0.005}
+    };
+    const int sliver[] = {0, 1, 2, 3, 4, 5, 3, 6, 7};
+    const fastf_t lock[] = {0, 0, 0, 0.02, 0, 0, 0, 0};
+    if (bg_trimesh_untangle(sliver, 3, locked, 8, lock) != -2 || !EQUAL(locked[3][2], -0.01)) {
+	bu_log("Inverting correction was not rolled back\n");
+	++failures;
+    }
+    limits[0] = std::numeric_limits<double>::quiet_NaN();
+    if (bg_trimesh_untangle(two_faces, 2, shallow, 6, limits) != -1)
+	++failures;
 
     // A single open triangle gets a coincident cap.  Permissive filling may
     // keep it; the explicitly requested self-intersection check rolls back.

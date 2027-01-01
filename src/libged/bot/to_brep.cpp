@@ -26,8 +26,11 @@
 #include <stdexcept>
 #include <utility>
 
+#include "bg/lseg.h"
+#include "bg/tri_pt.h"
 #include "bg/trimesh.h"
 #include "brep/assembly.h"
+#include "brep/cdt.h"
 #include "./brep_fit.h"
 #include "./ged_bot.h"
 #ifdef BOT_BREP_SUMMARY
@@ -49,7 +52,10 @@ struct sheet_data {
 // hierarchy. Walking a shell breadth first changes collapse tie breaks
 // and the initial chart placement on non-star-shaped components.
 struct Component : bot_shell {
-    std::vector<int> vertex_ids, face_ids;
+    std::vector<int> vertex_ids, face_ids, sheet_ids;
+    double diagonal = 0;
+    double movement = 0;
+    double clearance = 0;
     ON_BoundingBox box;
 
     bot_shell source_order() const
@@ -103,6 +109,8 @@ components(const bg_trimesh_sheet &s, const rt_bot_internal &bot)
 		if (index[v] < 0) {
 		    index[v] = (int)mesh.points.size();
 		    mesh.vertex_ids.push_back(s.vertex_sources[v]);
+		    if (bot.mode == RT_BOT_SOLID)
+			mesh.sheet_ids.push_back(v);
 		    mesh.points.emplace_back(bot.vertices + 3*s.vertex_sources[v]);
 		    mesh.box.Set(mesh.points.back(),true);
 		    for (int f : adjacent[v]) {
@@ -118,7 +126,134 @@ components(const bg_trimesh_sheet &s, const rt_bot_internal &bot)
 	    mesh.faces.push_back(triangle);
 	}
     }
+    for (auto &shell : shells)
+	shell.diagonal = shell.box.Diagonal().Length();
     return shells;
+}
+
+
+// Check all solid faces together, including crossings within one shell
+// and between components whose bounding boxes only partially overlap.
+// The original box defines the allowance even after vertices move.
+static void
+validate_solid(std::vector<Component> &shells, const bg_trimesh_sheet &s,
+	double relative, bu_vls *log)
+{
+    auto points = std::make_unique<point_t[]>(s.num_vertices);
+    std::vector<fastf_t> limits(s.num_vertices);
+    for (const auto &shell : shells) {
+	const double budget = relative * shell.diagonal;
+	for (size_t i = 0; i < shell.points.size(); ++i) {
+	    const int v = shell.sheet_ids[i];
+	    VMOVE(points[v], shell.points[i]);
+	    limits[v] = budget;
+	}
+    }
+    if (bg_trimesh_solid2(s.num_vertices, s.num_faces, &points[0][0], s.faces, nullptr))
+	throw std::runtime_error("Solid BOT requires closed, oriented shells");
+    const int status = bg_trimesh_untangle(s.faces, s.num_faces, points.get(), s.num_vertices, limits.data());
+    if (status == -2)
+	throw std::runtime_error("Solid BOT self-intersects and could not be separated within the vertex allowance");
+    if (status < 0)
+	throw std::runtime_error("Cannot validate solid BOT intersections");
+    if (!status)
+	return;
+
+    for (size_t k = 0; k < shells.size(); ++k) {
+	auto &shell = shells[k];
+	ON_BoundingBox box;
+	for (size_t i = 0; i < shell.points.size(); ++i) {
+	    const ON_3dPoint p(points[shell.sheet_ids[i]]);
+	    shell.movement = std::max(shell.movement, p.DistanceTo(shell.points[i]));
+	    shell.points[i] = p;
+	    box.Set(p, true);
+	}
+	if (shell.movement > 0) {
+	    bu_vls_printf(log, "Intersection repair: shell %zu, maximum displacement %.9g mm\n",
+		    k+1, shell.movement);
+	    shell.box = box;
+	}
+    }
+}
+
+
+static double
+triangle_gap(const bot_shell &first, const std::array<int, 3> &t,
+	const bot_shell &second, const std::array<int, 3> &u)
+{
+    const auto &a = first.points;
+    const auto &b = second.points;
+    // The closest features of two disjoint triangles are
+    // vertex/face or edge/edge. The solid preflight has
+    // already ruled out penetration and contact.
+    double gap = std::numeric_limits<double>::max();
+    for (int j = 0; j < 3; ++j) {
+	gap = std::min(gap, bg_tri_closest_pt(nullptr, a[t[j]], b[u[0]], b[u[1]], b[u[2]]));
+	gap = std::min(gap, bg_tri_closest_pt(nullptr, b[u[j]], a[t[0]], a[t[1]], a[t[2]]));
+	for (int k = 0; k < 3; ++k) {
+	    const double d2 = bg_distsq_lseg3_lseg3(nullptr, nullptr,
+		    a[t[j]], a[t[(j+1)%3]], b[u[k]], b[u[(k+1)%3]]);
+	    gap = std::min(gap, std::sqrt(d2));
+	}
+    }
+    return gap;
+}
+
+
+// A face on each component can move toward the other one. Query only
+// pairs whose displacement envelopes overlap, including the optional
+// second budget for developable surfaces.
+static void
+limit_clearance(std::vector<Component> &shells)
+{
+    if (shells.size() < 2)
+	return;
+
+    ON_RTree tree;
+    struct Entry {
+	const std::array<int, 3> *face;
+	Component *shell;
+    };
+    std::vector<Entry> entries;
+    for (auto &s : shells) {
+	auto envelope = [&](const std::array<int, 3> &t) {
+	    ON_BoundingBox box;
+	    for (int v : t)
+		box.Set(s.points[v], true);
+	    const double d = s.clearance;
+	    const ON_3dVector r(d, d, d);
+	    return ON_BoundingBox(box.m_min-r, box.m_max+r);
+	};
+	// Insert after querying so even a large shell never visits its
+	// own faces. A box inserted before a later reduction stays safe.
+	if (!entries.empty()) {
+	    ON_SimpleArray<int> hits;
+	    for (const auto &t : s.faces) {
+		const auto box = envelope(t);
+		hits.SetCount(0);
+		if (!tree.Search(box.m_min, box.m_max, hits))
+		    throw std::runtime_error("Cannot query shell clearance");
+		for (int h = 0; h < hits.Count(); ++h) {
+		    const auto &entry = entries[hits[h]];
+		    auto &other = *entry.shell;
+		    const auto &u = *entry.face;
+		    const double gap = triangle_gap(s, t, other, u);
+		    if (gap <= s.clearance + other.clearance) {
+			// Retain a gap even when both fits reach their limits.
+			constexpr double per_side = 0.45;
+			s.clearance = std::min(s.clearance, per_side*gap);
+			other.clearance = std::min(other.clearance, per_side*gap);
+		    }
+		}
+	    }
+	}
+	for (const auto &t : s.faces) {
+	    const auto box = envelope(t);
+	    if (!tree.Insert(box.m_min, box.m_max, int(entries.size())))
+		throw std::runtime_error("Cannot index solid shell");
+	    entries.push_back({&t, &s});
+	}
+    }
 }
 
 
@@ -126,26 +261,17 @@ components(const bg_trimesh_sheet &s, const rt_bot_internal &bot)
 // vertex is a reliable witness for the whole connected component
 // only after excluding contact or intersection between shells.
 static std::vector<bool>
-cavities(const std::vector<Component> &shells, const bg_trimesh_sheet &s, const rt_bot_internal &bot)
+cavities(const std::vector<Component> &shells, const rt_bot_internal &bot)
 {
     std::vector<bool> inside(shells.size(),false);
     if (shells.size() < 2 || bot.mode != RT_BOT_SOLID || bot.orientation != RT_BOT_UNORIENTED)
 	return inside;
 
-    bool checked = false;
     for (size_t i = 0; i < shells.size(); ++i) {
 	const auto &inner = shells[i];
 	for (const auto &outer : shells) {
 	    if (&inner == &outer || !outer.box.Includes(inner.box))
 		continue;
-	    if (!checked) {
-		auto points = std::make_unique<point_t[]>(s.num_vertices);
-		for (int v = 0; v < s.num_vertices; ++v)
-		    VMOVE(points[v],bot.vertices + 3*s.vertex_sources[v]);
-		if (bg_trimesh_self_isect(s.faces,s.num_faces,points.get(),s.num_vertices))
-		    throw std::runtime_error("Cannot establish disjoint shells for solid nesting");
-		checked = true;
-	    }
 	    // Sum oriented solid angles. Take the absolute winding
 	    // number since the containing shell may itself be reversed.
 	    const auto &p = inner.points.front();
@@ -224,6 +350,108 @@ valid(const ON_Brep &b, bool solid)
     return b.m_F.Count() && b.IsValid() && b.IsValidTopology() &&
 	b.IsValidGeometry() && b.IsValidTolerancesAndFlags() &&
 	b.IsManifold(&oriented, &open) && oriented && (!solid || (!open && b.IsSolid()));
+}
+
+
+// Independent tessellations can disagree along a common trim. Screen
+// strict piercings between faces with no shared topological vertex.
+// This is a rejection test, not a proof over the continuous surfaces.
+static bool
+screen_solid(ON_Brep &shell, bu_vls *log)
+{
+    struct Samples {
+	int *faces = nullptr;
+	point_t *points = nullptr;
+	vect_t *normals = nullptr;
+	std::vector<int> owner;
+	std::vector<std::vector<int>> corners;
+	int first = -1, second = -1;
+
+	~Samples()
+	{
+	    bu_free(faces, "screen faces");
+	    bu_free(points, "screen points");
+	    bu_free(normals, "screen normals");
+	}
+    } samples;
+    samples.corners.resize(shell.m_F.Count());
+    for (int i = 0; i < shell.m_T.Count(); ++i) {
+	const auto &trim = shell.m_T[i];
+	auto &vertices = samples.corners[trim.FaceIndexOf()];
+	vertices.push_back(trim.m_vi[0]);
+    }
+    for (auto &v : samples.corners)
+	std::sort(v.begin(), v.end());
+
+    brep_cdt_fast_options options;
+    brep_cdt_fast_options_default(&options);
+    options.allow_partial = 0;
+    options.face_output_data = &samples;
+    options.face_output = [](int index, size_t first, size_t count, size_t, size_t, void *data) {
+	auto &owner = static_cast<Samples *>(data)->owner;
+	if (owner.size() < first+count)
+	    owner.resize(first+count, -1);
+	std::fill(owner.begin()+first, owner.begin()+first+count, index);
+    };
+    int n = 0, m = 0;
+    bg_tess_tol tess = BG_TESS_TOL_INIT_TOL;
+    bn_tol tol = BN_TOL_INIT_TOL;
+    // Use finer chords than a display overview, within the standard
+    // fast tessellator limits. Never pass a partial screen as complete.
+    tess.rel = 0.00005;
+    tol.dist = ON_ZERO_TOLERANCE;
+    tol.dist_sq = tol.dist*tol.dist;
+    if (brep_cdt_fast_ex(&samples.faces, &n, &samples.normals, &samples.points, &m,
+		&shell, -1, &tess, &tol, &options, nullptr) != BREP_CDT_FAST_OK ||
+	    n <= 0 || samples.owner.size() != size_t(n) ||
+	    std::find(samples.owner.begin(), samples.owner.end(), -1) != samples.owner.end()) {
+	bu_vls_printf(log, "Incomplete solid intersection screen\n");
+	return false;
+    }
+    auto unrelated = [](size_t i, size_t j, void *data) -> int {
+	auto &s = *static_cast<Samples *>(data);
+	const int a = s.owner[i], b = s.owner[j];
+	if (a == b)
+	    return 0;
+	const auto &other = s.corners[b];
+	for (int v : s.corners[a])
+	    if (std::binary_search(other.begin(), other.end(), v))
+		return 0;
+	s.first = a;
+	s.second = b;
+	return 1;
+    };
+    const int status = bg_trimesh_crossing(samples.faces, n, samples.points, m, unrelated, &samples);
+    if (status > 0)
+	bu_vls_printf(log, "Sampled crossing between faces %d and %d\n", samples.first, samples.second);
+    if (status < 0)
+	bu_vls_printf(log, "Invalid solid intersection samples\n");
+    return !status;
+}
+
+
+// A chart can cut across a narrow gap even when its distance bound
+// holds. Pin the vertices and reduce the allowed bulge geometrically.
+// Cover two orders of magnitude with a bounded number of fit attempts.
+static bool
+retry_anchored(ON_Brep &shell, const Component &mesh, const bot_fit_options &opt,
+	double limit, double tol, bu_vls *log)
+{
+    if (opt.layout != bot_layout::automatic || !opt.smooth || opt.crease > 90)
+	return false;
+    constexpr int max_trials = 5;
+    constexpr double reduction = 0.25;
+    const auto knots = opt.keep_knots ? brep_anchor_knots::keep : brep_anchor_knots::adaptive;
+    for (int trial = 0; trial < max_trials && limit > tol; ++trial, limit *= reduction) {
+	shell.Destroy();
+	brep_anchor_result report;
+	if (brep_fit_anchored(shell, mesh.points, mesh.faces, limit, opt.crease, tol,
+		    report, opt.tensor, knots) && valid(shell, true) && screen_solid(shell, log)) {
+	    bu_vls_printf(log, "Accepted anchored retry %d, bound %.9g mm\n", trial+1, report.bound);
+	    return true;
+	}
+    }
+    return false;
 }
 
 
@@ -562,20 +790,36 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 		s.degenerate_faces, s.duplicate_faces, s.edge_splits, s.vertex_splits);
 
     auto shells = components(s, bot);
-    const auto inward = cavities(shells,s,bot);
+    if (solid)
+	validate_solid(shells, s, opt.relative, log);
+    for (auto &shell : shells) {
+	shell.clearance = opt.relative*shell.diagonal - shell.movement +
+		opt.adaptive + opt.developable*shell.diagonal;
+	if (!std::isfinite(shell.clearance) || shell.clearance < 0 || !(shell.diagonal > 0))
+	    throw std::runtime_error("Invalid component scale or fitting budget");
+    }
+    if (solid)
+	limit_clearance(shells);
+    const auto inward = cavities(shells,bot);
     std::unique_ptr<ON_Brep> model(new ON_Brep);
     size_t fitted = 0;
     int recovered = 0;
     for (size_t i = 0; i < shells.size(); ++i) {
 	auto &mesh = shells[i];
-	const double diagonal = mesh.box.Diagonal().Length();
+	const double diagonal = mesh.diagonal;
+	// On an affine triangle the largest vertex displacement bounds
+	// every barycentric point in both directions. Spend only the
+	// remaining component allowance on all subsequent fitting trials.
+	const double remaining = opt.relative*diagonal - mesh.movement;
+	const double fit_budget = std::min(remaining, mesh.clearance);
+	const double anchor_limit = std::min(opt.adaptive, mesh.clearance);
+	const double extra = std::min(opt.developable*diagonal, mesh.clearance-fit_budget);
+	if (mesh.clearance < remaining + opt.adaptive + opt.developable*diagonal)
+	    bu_vls_printf(log, "Shell %zu: clearance limits fitting to %.9g mm\n", i+1, mesh.clearance);
 	// Keep joining tolerance independent of the approximation budget.
 	const double ulp_guard = 64;
 	const double tol = std::max(ON_ZERO_TOLERANCE, ulp_guard*std::max(roundoff,
 		    diagonal * std::numeric_limits<double>::epsilon()));
-	if (!std::isfinite(diagonal) || !(diagonal > 0) ||
-		!std::isfinite((opt.relative + opt.developable)*diagonal))
-	    throw std::runtime_error("Invalid component scale or fitting budget");
 	bool reverse = bot.orientation == RT_BOT_CW;
 	if (solid && bot.orientation == RT_BOT_UNORIENTED) {
 	    double volume6 = 0;
@@ -604,7 +848,7 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 	    bot_loft_result result;
 	    if (std::none_of(graph.neighbors.begin(),graph.neighbors.end(),
 			[](const auto &neighbors) { return neighbors.size() > 2; }) &&
-		    bot_fit_tube(tube,mesh,axes,opt,opt.relative*diagonal,tol,result) &&
+		    bot_fit_tube(tube,mesh,axes,opt,fit_budget,tol,result) &&
 		    valid(tube,false)) {
 		bu_vls_printf(log,"Selected skeleton-guided tube loft: faces %d, displacement bound %.9g mm\n",
 			tube.m_F.Count(),result.bound);
@@ -626,7 +870,7 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 	    brep_anchor_result report;
 	    const auto knots = opt.keep_knots ? brep_anchor_knots::keep :
 		(opt.no_reparameterize ? brep_anchor_knots::uniform : brep_anchor_knots::adaptive);
-	    if (!brep_fit_anchored(shell,mesh.points,mesh.faces,opt.adaptive,opt.crease,tol,report,
+	    if (!brep_fit_anchored(shell,mesh.points,mesh.faces,anchor_limit,opt.crease,tol,report,
 		    !opt.no_consolidate,knots) ||
 		    !valid(shell,solid))
 		throw std::runtime_error("Anchored fit failed geometry or topology checks");
@@ -644,20 +888,20 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 			report.knots_removed, report.controls_removed, report.rms_after, report.rms_reduced,
 			report.reparameterized, report.simultaneous);
 	} else if (opt.layout == bot_layout::sphere) {
-	    if (!solid || !spherical(shell,mesh,opt.relative*diagonal,log))
+	    if (!solid || !spherical(shell,mesh,fit_budget,log))
 		throw std::runtime_error("Spherical layout requires an outward genus-zero solid within the fitting budget");
 	    success = true;
-	} else if (opt.relative > 0 && opt.layout != bot_layout::loft) {
-	    success = fit_layout(shell,mesh,graph,solid,opt,opt.relative*diagonal,tol,log);
+	} else if (fit_budget > 0 && opt.layout != bot_layout::loft) {
+	    success = fit_layout(shell,mesh,graph,solid,opt,fit_budget,tol,log);
 	    if (!success)
 		bu_vls_printf(log, "Using planar fallback for shell %zu\n", i+1);
 	}
 	// Test the complete solid, including the cost of the anchored
 	// remainder. A long loft can still fragment neighboring faces.
 	if (require_loft || (solid && opt.layout == bot_layout::automatic && !opt.no_loft &&
-		opt.relative > 0 && opt.smooth && opt.crease <= 90 && (!success || shell.m_F.Count() > 1))) {
+		fit_budget > 0 && opt.smooth && opt.crease <= 90 && (!success || shell.m_F.Count() > 1))) {
 	    const auto knots = opt.keep_knots ? brep_anchor_knots::keep : brep_anchor_knots::adaptive;
-	    const double limit = opt.relative*diagonal;
+	    const double limit = fit_budget;
 	    bool selected = false;
 	    const auto features = bot_crease_reference(mesh,opt.crease);
 	    bot_section_nets sections;
@@ -750,14 +994,14 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 	    else if (require_loft)
 		throw std::runtime_error("Loft layout requires a closed solid with compatible rings or cut sections within the fitting budget");
 	}
-	if (success) {
-	    ++fitted;
-	} else {
+	auto planar = [&]() {
 	    shell.Destroy();
 	    if (!faceted(shell, mesh, tol) || !valid(shell, solid))
 		throw std::runtime_error(solid ? "Solid BOT requires closed, oriented shells" :
 			"Invalid trimmed sheet");
-	}
+	};
+	if (!success)
+	    planar();
 	if (!(opt.adaptive > 0) && opt.layout != bot_layout::sphere && opt.layout != bot_layout::loft &&
 		(!success || !(opt.tensor || opt.smooth)) && brep_simplify_planar_patches(shell, tol) < 0)
 	    bu_vls_printf(log, "Kept original planar patches\n");
@@ -765,7 +1009,7 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 		opt.relative > 0 && shell.m_F.Count() > 1) {
 	    ON_Brep candidate;
 	    bot_loft_result loft;
-	    if (bot_fit_loft(candidate,mesh.source_order(),opt,opt.relative*diagonal,tol,loft) &&
+	    if (bot_fit_loft(candidate,mesh.source_order(),opt,fit_budget,tol,loft) &&
 		    valid(candidate,false)) {
 		bu_vls_printf(log,"Loft trial: %.2f%% of repaired area fitted, %.2f%% in panels >= %.0f%%, "
 			"faces %d (current %d), %d transitions\n",
@@ -786,23 +1030,39 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 			bu_vls_printf(log,"Paired loft: %d of 2 skins smoothed, %d controls removed\n",
 				loft.smoothed,loft.controls_saved);
 		    shell = candidate;
-		    if (!success)
-			++fitted;
+		    success = true;
 		}
 	    }
 	}
-	if (opt.developable > 0) {
+	int shell_recovered = 0;
+	if (extra > 0) {
 	    // Each pass bounds displacement relative to its own input.
 	    const auto passes = {brep_recover_developable_patches,
 		brep_recover_developable_sectors, brep_recover_developable_interiors};
-	    const double limit = opt.developable*diagonal/passes.size();
+	    const double limit = extra/passes.size();
 	    for (auto pass : passes) {
 		const int count = pass(shell, limit, tol, {});
 		if (count < 0)
 		    throw std::runtime_error("Developable surface recovery failed");
-		recovered += count;
+		shell_recovered += count;
 	    }
 	}
+	if (solid && (success || shell_recovered) && !screen_solid(shell, log)) {
+	    if (require_loft || opt.layout == bot_layout::sphere)
+		throw std::runtime_error("Requested layout failed the solid intersection screen");
+	    shell_recovered = 0;
+	    success = retry_anchored(shell, mesh, opt, fit_budget, tol, log);
+	    if (!success) {
+		planar();
+		if (brep_simplify_planar_patches(shell, tol) > 0 &&
+			(!valid(shell, true) || !screen_solid(shell, log)))
+		    planar();
+	    }
+	    bu_vls_printf(log, "Intersection fallback: %s shell %zu\n", success ? "anchored" : "planar", i+1);
+	}
+	if (success)
+	    ++fitted;
+	recovered += shell_recovered;
 	// Fit outward, including on the spherical path. Reverse only
 	// the finished cavity, leaving its shared curves unchanged.
 	if (inward[i]) {

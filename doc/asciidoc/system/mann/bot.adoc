@@ -450,12 +450,26 @@ Choose *-r* for a relative allowance on each component, or
 +
 The command separates disconnected vertex fans, resolves unambiguous
 collinear splits, and removes degenerate or duplicate triangles where
-possible. Solid shells must close. For unoriented solids the command
-uses containment to orient disjoint shells. A shell inside an odd number
+possible. Solid shells must close. The command checks the cleaned
+triangles for intersections within and between solid shells. With a
+positive *-r* allowance it can separate small overlaps by moving shared
+vertices without reversing triangles or changing connectivity. Each
+shell's largest vertex movement is deducted from its fitting allowance.
+*-r 0* and *--adaptive* keep vertices fixed. Unresolved intersections
+stop conversion without writing a result.
++
+For unoriented solids the command uses containment to orient disjoint
+shells. A shell inside an odd number
 of other shells bounds a cavity. A shell inside a cavity bounds material
-again. Ambiguous nesting can prevent conversion.
-The result must pass OpenNURBS validity and oriented manifold checks.
-These checks do not exclude self-intersections.
+again. Ambiguous nesting can prevent conversion. Where two shells could
+meet, their clearance limits the combined fitting and *-d* allowances.
++
+On fitted solids the command also screens sampled faces for crossings
+away from shared vertices. A failed screen can lead to a fixed-vertex
+refit or planar reconstruction of the affected shell. A required loft
+or spherical layout fails instead. The result must pass OpenNURBS
+validity and oriented manifold checks. Sampling cannot rule out every
+intersection of continuous surfaces.
 +
 Plate and plate-nocos inputs require one positive thickness and a single
 placement (centered or appended) across all faces. The output retains
