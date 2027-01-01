@@ -29,6 +29,7 @@ function(mesh_import_test name)
   distclean("${CMAKE_CURRENT_BINARY_DIR}/${name}")
 endfunction()
 
+mesh_import_test(csg csg-g g2asc)
 mesh_import_test(enf enf-g g2asc)
 mesh_import_test(jack jack-g g2asc)
 mesh_import_test(stl stl-g gcv gcv-stl g2asc)
@@ -36,6 +37,7 @@ mesh_import_test(tgf tgf-g g2asc)
 
 cmakefiles(
   CMakeLists.txt
+  csg.cmake
   enf.cmake
   jack.cmake
   mesh_import.cmake

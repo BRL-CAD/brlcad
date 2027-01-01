@@ -1233,6 +1233,38 @@ try_arb7(double verts[][3], int nv,
 
 
 /*
+ * Remove faces that have fewer than three vertices or refer to a vertex
+ * that doesn't exist.  Returns the number of faces left.
+ */
+static int
+discard_bad_faces(int faces[][MAX_FACE_VERTS], int face_sizes[], int nf, int nv)
+{
+    int i, j;
+    int kept = 0;
+
+    for (i = 0; i < nf; i++) {
+	int valid = (face_sizes[i] >= 3);
+
+	for (j = 0; valid && j < face_sizes[i]; j++)
+	    valid = (faces[i][j] >= 0 && faces[i][j] < nv);
+
+	if (!valid) {
+	    bu_log("WARNING: skipping invalid polyhedron face %d\n", i);
+	    continue;
+	}
+
+	if (kept != i) {
+	    memcpy(faces[kept], faces[i], sizeof(faces[i]));
+	    face_sizes[kept] = face_sizes[i];
+	}
+	kept++;
+    }
+
+    return kept;
+}
+
+
+/*
  * Create a BOT (Bag of Triangles) from a polyhedron.
  * Triangulates any non-triangular faces using a simple fan.
  */
@@ -1379,7 +1411,8 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
 				pos++;
 			}
 			double fval = parse_double();
-			faces[nf][fv] = (int)fval;
+			/* -1 marks a value that can't be a vertex index */
+			faces[nf][fv] = (fval >= 0 && fval < MAX_POLY_VERTS) ? (int)fval : -1;
 			fv++;
 		    }
 		    face_sizes[nf] = fv;
@@ -1401,6 +1434,8 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
     while (pos < buf_len && buf[pos] != ')')
 	pos++;
     if (pos < buf_len) pos++;
+
+    nf = discard_bad_faces(faces, face_sizes, nf, nv);
 
     if (nv == 0 || nf == 0) {
 	bu_log("WARNING: polyhedron with no points or faces, skipping\n");
