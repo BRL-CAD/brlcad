@@ -2543,12 +2543,11 @@ rt_eto_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         issues++;
     }
 
-    if (MAGNITUDE(eto->eto_N) > SQRT_SMALL_FASTF && MAGNITUDE(eto->eto_C) > SQRT_SMALL_FASTF) {
-        fastf_t f = VDOT(eto->eto_N, eto->eto_C) / MAGNITUDE(eto->eto_C);
-        if (!NEAR_ZERO(f, tol->perp)) {
-            bu_vls_printf(error_msg, "%s{\"problem_type\":\"n_not_perp_c\"}", comma);
-            issues++;
-        }
+    /* C may tilt relative to N.  Check the radial reach of the
+     * revolved ellipse, including both of its semi-axes. */
+    if (!issues && eto_is_self_intersecting(eto)) {
+        bu_vls_printf(error_msg, "{\"problem_type\":\"self_intersection\"}");
+        issues++;
     }
 
     bu_vls_printf(error_msg, "]");
