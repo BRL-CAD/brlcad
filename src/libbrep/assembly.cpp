@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <memory>
 #include <vector>
 
 #include "brep.h"
@@ -26,7 +28,11 @@ namespace {
  * and the comparison of their polygonal paths. */
 constexpr size_t MAX_CURVE_SUBDIVISIONS = 65536;
 constexpr unsigned int MAX_CURVE_SUBDIVISION_DEPTH = 48;
-constexpr double CURVE_APPROXIMATION_FRACTION = 0.125;
+/* Try the inexpensive half-budget comparison first. For near-limit
+ * matches progressively reduce the polygon error budget. Keep the
+ * intermediate pass since the greedy projections can change as
+ * subdivision introduces vertices. */
+constexpr double CURVE_APPROXIMATION_FRACTIONS[] = {1.0 / 8, 1.0 / 1024, 1.0 / 4096};
 constexpr size_t MAX_POINT_CURVE_SUBDIVISIONS = 4096;
 constexpr size_t MAX_PAIRED_CURVE_SUBDIVISIONS = 4096;
 
@@ -249,6 +255,45 @@ polygon_vertices_match(const std::vector<ON_3dPoint> &first,
     return true;
 }
 
+/* Pair each next vertex with a point on the other current segment.
+ * Both paths move monotonically, and between consecutive pairs both
+ * segments are linear, so the endpoint bounds hold throughout. */
+bool
+matching_projected_segments(const std::vector<ON_3dPoint> &first,
+    const std::vector<ON_3dPoint> &second, double tolerance)
+{
+    auto project = [](const ON_3dPoint &p, const ON_3dPoint &from, const ON_3dPoint &to) {
+	const ON_Line segment(from, to);
+	double t = 0.0;
+	if (!segment.ClosestPointTo(p, &t))
+	    return from;
+	return segment.PointAt(std::clamp(t, 0.0, 1.0));
+    };
+    size_t i = 0, j = 0;
+    ON_3dPoint a = first.front(), b = second.front();
+    if (!(a.DistanceTo(b) <= tolerance))
+	return false;
+    while (i + 1 < first.size() || j + 1 < second.size()) {
+	const bool has_a = i + 1 < first.size();
+	const bool has_b = j + 1 < second.size();
+	const ON_3dPoint &next_a = has_a ? first[i+1] : a;
+	const ON_3dPoint &next_b = has_b ? second[j+1] : b;
+	const ON_3dPoint on_b = project(next_a, b, next_b);
+	const ON_3dPoint on_a = project(next_b, a, next_a);
+	if (!has_b || (has_a && next_a.DistanceTo(on_b) <= next_b.DistanceTo(on_a))) {
+	    a = first[++i];
+	    b = on_b;
+	} else {
+	    a = on_a;
+	    b = second[++j];
+	}
+	if (!(a.DistanceTo(b) <= tolerance))
+	    return false;
+    }
+    return true;
+}
+
+
 bool
 matching_polygons(const std::vector<ON_3dPoint> &first,
     const std::vector<ON_3dPoint> &second, double tolerance)
@@ -400,6 +445,21 @@ merge_edge_pair(ON_Brep &brep, int first_index, int second_index,
 }
 
 
+bool
+finish_stitching(ON_Brep &brep, brep_assembly_result &report)
+{
+    if (report.merged_edges > 0 &&
+	    (!brep.CullUnusedEdges() || !brep.CullUnusedVertices() ||
+	     !brep.CullUnused3dCurves())) {
+	report.error = BREP_ASSEMBLY_CULL_FAILED;
+	return false;
+    }
+    report.remaining_naked_edges = naked_edge_count(brep);
+    report.nonmanifold_edges = nonmanifold_edge_count(brep);
+    return true;
+}
+
+
 void
 set_unset_tolerances(ON_Brep &brep, double tolerance)
 {
@@ -455,19 +515,26 @@ brep_curves_coincident(const ON_Curve &first, const ON_Curve &second,
     std::vector<ON_3dPoint> first_polygon, second_polygon;
     if (curve_has_separated_point(a, b, tolerance) || curve_has_separated_point(b, a, tolerance))
 	return false;
-    const double approximation = tolerance * CURVE_APPROXIMATION_FRACTION;
-    if (!curve_polygon(a, approximation, first_polygon) || !curve_polygon(b, approximation, second_polygon))
-	return false;
-    /* b is reversed from the control-point comparison above. */
-    /* Each curve budget also covers endpoint roundoff between spans. */
-    const double comparison = tolerance - 4.0 * approximation;
-    for (bool direction : {true, false}) {
-	if (!direction)
-	    std::reverse(second_polygon.begin(), second_polygon.end());
-	if ((direction ? reverse : forward) && matching_polygons(first_polygon, second_polygon, comparison)) {
-	    if (reversed)
-		*reversed = direction;
-	    return true;
+    for (double fraction : CURVE_APPROXIMATION_FRACTIONS) {
+	const double approximation = tolerance * fraction;
+	first_polygon.clear();
+	second_polygon.clear();
+	if (!curve_polygon(a, approximation, first_polygon) || !curve_polygon(b, approximation, second_polygon))
+	    return false;
+	/* b is reversed from the control-point comparison above.
+	 * Each curve budget also covers roundoff between spans. */
+	const double comparison = tolerance - 4.0 * approximation;
+	for (bool direction : {true, false}) {
+	    if (!(direction ? reverse : forward))
+		continue;
+	    if (!direction)
+		std::reverse(second_polygon.begin(), second_polygon.end());
+	    if (matching_polygons(first_polygon, second_polygon, comparison) ||
+		    matching_projected_segments(first_polygon, second_polygon, comparison)) {
+		if (reversed)
+		    *reversed = direction;
+		return true;
+	    }
 	}
     }
     return false;
@@ -597,15 +664,7 @@ brep_stitch_naked_edges(ON_Brep &brep, double tolerance,
 	    return -1;
 	++report.merged_edges;
     }
-    if (report.merged_edges > 0 &&
-	    (!brep.CullUnusedEdges() || !brep.CullUnusedVertices() ||
-	     !brep.CullUnused3dCurves())) {
-	report.error = BREP_ASSEMBLY_CULL_FAILED;
-	return -1;
-    }
-    report.remaining_naked_edges = naked_edge_count(brep);
-    report.nonmanifold_edges = nonmanifold_edge_count(brep);
-    return report.merged_edges;
+    return finish_stitching(brep, report) ? report.merged_edges : -1;
 }
 
 
@@ -671,15 +730,88 @@ brep_orient_faces(ON_Brep &brep)
 }
 
 
-bool
-brep_assemble(ON_Brep &brep, double tolerance,
-	brep_assembly_result *result)
-{
-    brep_assembly_result local;
-    brep_assembly_result &report = result ? *result : local;
-    if (brep_stitch_naked_edges(brep, tolerance, &report) < 0)
-	return false;
+namespace {
 
+/* The UV loop is counterclockwise. On the north and west sides the
+ * interval to trim is increasing, but the edge itself must run back. */
+ON_2dPoint
+patch_uv(const ON_NurbsSurface &s, int side, double fraction)
+{
+    const int axis = side % 2;
+    ON_2dPoint uv;
+    uv[axis] = s.Domain(axis).ParameterAt(side < 2 ? fraction : 1.0 - fraction);
+    uv[1-axis] = s.Domain(1-axis)[side == 1 || side == 2 ? 1 : 0];
+    return uv;
+}
+
+
+struct arc_use {
+    int edge;
+    bool reversed;
+};
+
+using arc_uses = std::map<int, std::vector<arc_use>>;
+
+
+bool
+add_patch(ON_Brep &brep, const brep_patch &patch, arc_uses &uses)
+{
+    if (!patch.surface || !patch.surface->IsValid() || patch.surface->Dimension() != 3)
+	return false;
+    const ON_NurbsSurface &s = *patch.surface;
+    const int si = brep.AddSurface(s.DuplicateSurface());
+    if (si < 0)
+	return false;
+    ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer, brep.NewFace(si));
+    const int first = brep.NewVertex(s.PointAt(s.Domain(0).Min(), s.Domain(1).Min())).m_vertex_index;
+    int start = first;
+    for (int side = 0; side < 4; ++side) {
+	if (s.IsSingular(side))
+	    return false;
+	const int axis = side % 2;
+	const auto &arcs = patch.sides[side];
+	const size_t count = arcs.empty() ? 1 : arcs.size();
+	double from = 0.0;
+	for (size_t i = 0; i < count; ++i) {
+	    const brep_patch_arc arc = arcs.empty() ? brep_patch_arc{-1, 1.0} : arcs[i];
+	    const bool last = i+1 == count;
+	    if (arc.edge < -1 || !ON_IsValid(arc.end) || arc.end <= from || arc.end > 1.0 ||
+		    (last && !EQUAL(arc.end, 1.0)))
+		return false;
+	    const double to = last ? 1.0 : arc.end;
+	    const ON_2dPoint a = patch_uv(s, side, from);
+	    const ON_2dPoint b = patch_uv(s, side, to);
+	    ON_Interval span(a[axis], b[axis]);
+	    if (side >= 2)
+		span.Swap();
+	    std::unique_ptr<ON_Curve> curve(s.IsoCurve(axis, a[1-axis]));
+	    if (!span.IsIncreasing() || !curve || !curve->Trim(span) ||
+		    (side >= 2 && !curve->Reverse()) || !curve->IsValid())
+		return false;
+	    const int end = (side == 3 && last) ? first : brep.NewVertex(curve->PointAtEnd()).m_vertex_index;
+	    const int c3 = brep.AddEdgeCurve(curve.release());
+	    const int c2 = brep.AddTrimCurve(new ON_LineCurve(a, b));
+	    if (c3 < 0 || c2 < 0)
+		return false;
+	    ON_BrepEdge &edge = brep.NewEdge(brep.m_V[start], brep.m_V[end], c3);
+	    brep.NewTrim(edge, false, loop, c2);
+	    if (arc.edge >= 0) {
+		auto &pair = uses[arc.edge];
+		if (pair.size() >= 2)
+		    return false;
+		pair.push_back({edge.m_edge_index, arc.reversed});
+	    }
+	    start = end;
+	    from = to;
+	}
+    }
+    return true;
+}
+
+
+bool
+finish_assembly(ON_Brep &brep, double tolerance, brep_assembly_result &report)
+{
     if (report.remaining_naked_edges == 0 && report.nonmanifold_edges == 0) {
 	report.oriented = brep_orient_faces(brep);
         if (!report.oriented)
@@ -705,6 +837,70 @@ brep_assemble(ON_Brep &brep, double tolerance,
     if (!report.valid && report.error == BREP_ASSEMBLY_OK)
 	report.error = BREP_ASSEMBLY_VALIDATION_FAILED;
     return report.valid;
+}
+
+
+} // namespace
+
+
+bool
+brep_assemble(ON_Brep &brep, double tolerance,
+	brep_assembly_result *result)
+{
+    brep_assembly_result local;
+    brep_assembly_result &report = result ? *result : local;
+    return brep_stitch_naked_edges(brep, tolerance, &report) >= 0 &&
+	finish_assembly(brep, tolerance, report);
+}
+
+
+bool
+brep_assemble_patches(ON_Brep &output, const std::vector<brep_patch> &patches,
+	double tolerance, brep_assembly_result *result)
+{
+    brep_assembly_result local;
+    brep_assembly_result &report = result ? *result : local;
+    report = brep_assembly_result();
+    if (!std::isfinite(tolerance) || tolerance <= 0.0) {
+	report.error = BREP_ASSEMBLY_INVALID_TOLERANCE;
+	return false;
+    }
+
+    ON_Brep candidate;
+    arc_uses uses;
+    report.error = BREP_ASSEMBLY_INVALID_LAYOUT;
+    if (patches.empty())
+	return false;
+    for (const auto &patch : patches)
+	if (!add_patch(candidate, patch, uses))
+	    return false;
+
+    /* Only join authored pairs. A geometric search would also sew
+     * intentionally separate boundaries on overlapping sheets. */
+    report.input_naked_edges = candidate.m_E.Count();
+    for (const auto &entry : uses) {
+	const auto &pair = entry.second;
+	if (pair.size() != 2)
+	    return false;
+	const int a = pair[0].edge;
+	const int b = pair[1].edge;
+	bool reversed = false;
+	if (!brep_curves_coincident(candidate.m_E[a], candidate.m_E[b], tolerance, &reversed) ||
+		reversed != (pair[0].reversed != pair[1].reversed)) {
+	    report.error = BREP_ASSEMBLY_ARC_MISMATCH;
+	    report.validation_log = "Inconsistent patch arc " + std::to_string(entry.first);
+	    return false;
+	}
+	if (!merge_edge_pair(candidate, a, b, reversed, &report.error))
+	    return false;
+	++report.merged_edges;
+    }
+    report.error = BREP_ASSEMBLY_OK;
+    if (!finish_stitching(candidate, report) || !finish_assembly(candidate, tolerance, report) ||
+	    report.error != BREP_ASSEMBLY_OK)
+	return false;
+    output = candidate;
+    return true;
 }
 
 /*

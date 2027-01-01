@@ -5,6 +5,8 @@ set(
   BBNode.cpp
   BRNode.cpp
   assembly.cpp
+  developable.cpp
+  planar_patches.cpp
   PullbackCurve.cpp
   Subcurve.cpp
   Subsurface.cpp
