@@ -568,6 +568,64 @@ boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tol
 }
 
 
+// Sweep both faces on the model curve. Projected traces can overlap
+// themselves at a seam, so count coverage on each face independently.
+// Parameter proximity only nominates a contact. A short parameter
+// interval can still contain a wall, or a gap between two walls.
+static inline std::vector<ON_Interval>
+boolean_common_sections(const ON_Curve &model, const std::vector<ON_Interval> &first,
+    const std::vector<ON_Interval> &second, double parameter_tolerance, double distance)
+{
+    struct Event {
+	double t;
+	int face;
+	int delta;
+    };
+    std::vector<Event> events;
+    events.reserve(2 * (first.size() + second.size()));
+    const auto collect = [&](const std::vector<ON_Interval> &spans, int face) {
+	for (const auto &span : spans) {
+	    if (!span.IsIncreasing())
+		continue;
+	    events.push_back({span.Min(), face, 1});
+	    events.push_back({span.Max(), face, -1});
+	}
+    };
+    collect(first, 0);
+    collect(second, 1);
+    std::sort(events.begin(), events.end(), [](const Event &a, const Event &b) {
+	return a.t < b.t;
+    });
+
+    const auto contact = [&](const ON_Interval &span) {
+	return span.Length() <= parameter_tolerance && boolean_point_contact(model, span, distance);
+    };
+    std::vector<ON_Interval> result;
+    int active[2] = {0, 0};
+    double start = 0.0;
+    for (size_t i = 0; i < events.size();) {
+	const bool before = active[0] && active[1];
+	const double t = events[i].t;
+	// Apply all changes at an identical knot before deciding whether
+	// a run begins or ends. A shared endpoint alone has no interior.
+	do {
+	    const auto &event = events[i++];
+	    active[event.face] += event.delta;
+	} while (i < events.size() && events[i].t <= t);
+	const bool after = active[0] && active[1];
+	if (!before && after) {
+	    start = t;
+	} else if (before && !after && !contact(ON_Interval(start, t))) {
+	    if (!result.empty() && contact(ON_Interval(result.back().Max(), start)))
+		result.back().Set(result.back().Min(), t);
+	    else
+		result.emplace_back(start, t);
+	}
+    }
+    return result;
+}
+
+
 // When a surface trace is projected independently, its parameter
 // interval need not correspond point for point with the model curve.
 // Bound its entire image and identify one unambiguous source vertex.

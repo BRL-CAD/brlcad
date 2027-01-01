@@ -1849,6 +1849,38 @@ check_curved_rim_halfspace()
 }
 
 
+static int
+check_common_sections()
+{
+    const ON_Interval domain(0.0, 1.0);
+    const double candidate = ON_ZERO_TOLERANCE;
+    const double half = domain.Mid();
+    const double next = half + candidate / 2.0;
+    const ON_Interval left(0.0, half), right(next, 1.0), wall(half, next);
+    using Spans = std::vector<ON_Interval>;
+    // The same parameter separation is a point on the short line
+    // and a feature twice the model tolerance on the long one.
+    for (bool resolved : {false, true}) {
+	const double length = resolved ? 4.0 * INTERSECTION_TOL / candidate : 1.0;
+	ON_LineCurve line(ON_3dPoint::Origin, ON_3dPoint(length, 0.0, 0.0));
+	if (!line.SetDomain(domain.Min(), domain.Max()))
+	    return 1;
+	const auto check = [&](const Spans &a, const Spans &b, const Spans &expected) {
+	    return boolean_common_sections(line, a, b, candidate, INTERSECTION_TOL) == expected &&
+		boolean_common_sections(line, b, a, candidate, INTERSECTION_TOL) == expected;
+	};
+	if (!check({right, left, left}, {domain}, resolved ? Spans{left, right} : Spans{domain}) ||
+	    !check({ON_Interval(0.0, next)}, {ON_Interval(half, 1.0)}, resolved ? Spans{wall} : Spans{}) ||
+	    !check({left}, {right}, {}) || !check({left}, {ON_Interval(half, 1.0)}, {}) ||
+	    !check({right, wall, left}, {domain}, {domain})) {
+	    bu_log("Incorrect shared section at model length %.17g\n", length);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -1856,6 +1888,7 @@ main(int, char *argv[])
 
     ON_SimpleArray<ON_Curve *> empty_loop;
     return check_loop("empty loop", empty_loop, true) +
+	check_common_sections() +
 	check_crescent_direction() + check_curved_rim_halfspace() +
 	check_endpoint_motion_preserves_direction() +
 	check_boundary_cell_containment() +

@@ -5140,11 +5140,15 @@ foreach(component IN ITEMS 1_r.trot10 3_r.trot10)
     --ray-tolerance 0.000005 --max-trim-gap 0.000001
     --check-trim-loops --require-distinct-corners --require-connected-fans)
 endforeach()
-# A shallow cut can be rediscovered inside the retained bore wall.
-# The sampled intervals still agree with a 0.0058 mm gap at that rim.
-add_exact_corpus_test(havoc 2_r.trot10 shared_bores 57 65536 TIMEOUT 300
+# A coarse split translated the sides of the cut and lost two narrow
+# end faces on the bore. Even 262144 sampled rays missed both losses.
+# On other builds check the two axial intervals before judging a
+# different partition of the rim by face count alone.
+add_exact_corpus_test(havoc 2_r.trot10 shared_bores 59 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
-  --require-distinct-corners --require-connected-fans)
+  --require-distinct-corners --require-connected-fans
+  --require-interval 1074.2593314112644,-586.75,3652.7638930950375,0.6052941089511946,0,-0.7960019105937997,100,180.000077574
+  --require-interval 1074.2593240937838,-677.25,3652.7638875306934,0.6052941089511946,0,-0.7960019105937997,100,180.000076261)
 # Four sections retrace sampled edges of the same bore. Clipping
 # each sample separately generated hundreds of apparent crossings.
 add_exact_corpus_test(havoc 4_r.trot10 shared_bores 56 65536 TIMEOUT 300
@@ -5356,10 +5360,13 @@ add_exact_corpus_test(havoc r.bld108 tapered_gap 20 1048576 TIMEOUT 180
   --require-interval 9890.8105980931,-6241.5716989665,3156.5001192249,0.33366124028563,-0.85096699556879,-0.40561724468232,10,141.84888601001
 )
 
-# The long section of a shallow wall is already an edge of a
-# coplanar join. Splitting the cap again can open the union.
-add_exact_corpus_test(havoc r.bld208 coplanar_rim 26 1048576 TIMEOUT 180
+# Keeping the native short seam in havoc_short_seam also changes
+# the partition of the coplanar end caps here. Check both supports
+# on other builds if the former 26-face partition reappears.
+add_exact_corpus_test(havoc r.bld208 coplanar_rim 25 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 19080.049756345295,-5100.614304691356,2809.116212519827,-0.8085277056965529,0.5877817801758893,0.028205106174782613,100,7317.877943122
+  --require-interval 13001.348494657475,-746.4220705706637,3017.8389205024628,0.8085241567868834,-0.5877852604625249,-0.02823429607872721,100,7380.000296930
 )
 
 # Moving common cutters outside the union exposes a planar insert.

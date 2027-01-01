@@ -912,6 +912,7 @@ struct BooleanConversionState {
     const union tree *planar_group = nullptr;
     const PlateAdjustments *adjusted_plates = nullptr;
     std::set<const struct directory *> active_combinations;
+    std::string failed_subtree;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
     bool trace_boolean = bu_str_true(getenv("LIBRT_BREP_BOOLEAN_TRACE"));
@@ -4676,7 +4677,7 @@ join_bored_plate(const CutterList &terms, const db_i *dbip, const bn_tol *tol,
 }
 
 
-enum class CutOrder { GroupPlanes, ShellFirst, Retry, Reverse };
+enum class CutOrder { GroupPlanes, ShellFirst, Retry, Exchange };
 
 
 struct SubtractionCut {
@@ -4932,7 +4933,7 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 {
     std::vector<SubtractionCut> planar, other;
     bool curved_before_planar = false;
-    const bool retry = order == CutOrder::Retry || order == CutOrder::Reverse;
+    const bool retry = order == CutOrder::Retry || order == CutOrder::Exchange;
     const bool group_planes = order == CutOrder::GroupPlanes || order == CutOrder::Retry;
     while (node && node->tr_op == OP_SUBTRACT) {
 	const union tree *cut = node->tr_b.tb_right;
@@ -4948,10 +4949,17 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	}
 	node = node->tr_b.tb_left;
     }
-    if (!node || node->tr_op != OP_DB_LEAF)
+    if (!node)
 	return nullptr;
 
-    if (order == CutOrder::Reverse) {
+    if (order == CutOrder::Exchange && node->tr_op == OP_INTERSECT && other.size() >= 2) {
+	// A late cut across a clipped shell may lose the short edge
+	// left by its predecessor. Exchange just those two tools so
+	// earlier cuts on the shell keep their established order.
+	std::swap(other[0], other[1]);
+    } else if (node->tr_op != OP_DB_LEAF) {
+	return nullptr;
+    } else if (order == CutOrder::Exchange) {
 	std::reverse(other.begin(), other.end());
     } else if (order == CutOrder::ShellFirst) {
 	if (!shell_cut_first(other, node, dbip, tol) && !arb_shell_first(other, node, dbip, tol))
@@ -6639,18 +6647,30 @@ conv_tree(
 		    }
 		}
 	    } else {
-		old = right = ON_Brep::New();
-		ret = conv_tree(&right, t->tr_b.tb_right, dbip, tol,
-		    regularization, bound, finite_context, tree_path + ".R",
-		    model_expansion, state, t->tr_op);
-		if (ret < BREP_BOOLEAN_SUCCESS) {
-		    delete old;
+		// A whole-tree retry can spend most of its time rebuilding
+		// the sibling of a failed union operand. Evaluate that operand
+		// first, preserving both its path and the final operand order.
+		const bool left_first = regularization && t->tr_op == OP_UNION &&
+		    state.failed_subtree == tree_path + ".L";
+		const auto evaluate_child = [&](bool is_left, UnionSplit *parts) {
+		    ON_Brep *&child = is_left ? left : right;
+		    ON_Brep *owner = ON_Brep::New();
+		    child = owner;
+		    const int status = conv_tree(&child, is_left ? t->tr_b.tb_left : t->tr_b.tb_right,
+			dbip, tol, regularization, bound, finite_context,
+			tree_path + (is_left ? ".L" : ".R"), model_expansion, state, t->tr_op,
+			nullptr, parts);
+		    if (status < BREP_BOOLEAN_SUCCESS)
+			delete owner;
+		    return status;
+		};
+		ret = evaluate_child(left_first, nullptr);
+		if (ret < BREP_BOOLEAN_SUCCESS)
 		    break;
-		}
-		const bool right_empty = ret == BREP_BOOLEAN_EMPTY;
-		old = left = ON_Brep::New();
+		const bool first_empty = ret == BREP_BOOLEAN_EMPTY;
+		ON_Brep *const first = left_first ? left : right;
 		const union tree *adjacent = t->tr_op == OP_UNION && !regularization &&
-		    !right_empty && t->tr_b.tb_left->tr_op == OP_UNION ?
+		    !first_empty && t->tr_b.tb_left->tr_op == OP_UNION ?
 		    t->tr_b.tb_left->tr_b.tb_right : nullptr;
 		// A pair of inserts spans two different masks. If joining
 		// the shells first divided a shared rim, reuse the two
@@ -6672,23 +6692,21 @@ conv_tree(
 		// until the next union succeeds. Defer the face search to failure.
 		check_neighbor_caps = adjacent && !shared && !joint && tol &&
 		    !fixed_member && !state.retrying_exact && !state.prefer_planar;
-		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
-		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state, t->tr_op, nullptr,
+		ret = evaluate_child(!left_first,
 		    shared || joint || check_neighbor_caps ? &previous : nullptr);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
-		    delete old;
-		    delete right;
+		    delete first;
 		    break;
 		}
 		/* Union and XOR both have the empty set as their identity.
 		 * Validate both children before propagating an empty result.
 		 * A successful empty conversion has no surface to intersect. */
-		if (right_empty || ret == BREP_BOOLEAN_EMPTY) {
-		    if (right_empty && ret == BREP_BOOLEAN_EMPTY) {
+		if (first_empty || ret == BREP_BOOLEAN_EMPTY) {
+		    if (first_empty && ret == BREP_BOOLEAN_EMPTY) {
 			(*b)->Destroy();
 		    } else {
-			**b = right_empty ? *left : *right;
+			const bool left_empty = left_first ? first_empty : ret == BREP_BOOLEAN_EMPTY;
+			**b = left_empty ? *right : *left;
 			ret = BREP_BOOLEAN_SUCCESS;
 		    }
 		    delete left;
@@ -7004,18 +7022,22 @@ conv_tree(
 	if (!alternate && t->tr_op == OP_UNION) {
 	    std::vector<const union tree *> terms;
 	    if (collect_union_terms(t, terms)) {
+		// A locally displaced pair can close yet lose a thin wall.
+		// With three terms there is just one other association in
+		// source order. Try it before accepting the displacement.
+		const bool triple = terms.size() == 3;
 		if (group_clipped_joints(t, terms, dbip, tol, path, JointOrder::WallsFirst))
 		    alternate = join_union_terms(terms, path);
-		else if (!perturbed) {
+		else if (!perturbed || triple) {
 		    // balanced_union consumes terms. Keep the existing retry
 		    // first and never try the same association twice.
-		    const auto *supported = !separate &&
+		    const auto *supported = !perturbed && !separate &&
 			state.failure.boolean_failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ?
 			supported_union(terms, dbip, tol, path) : nullptr;
 		    // Pairing from the left repeats (A u B) u C. With
 		    // three terms the only other association joins the
 		    // last two before either acquires cuts from A.
-		    if (terms.size() == 3 && t->tr_b.tb_left->tr_op == OP_UNION) {
+		    if (triple && t->tr_b.tb_left->tr_op == OP_UNION) {
 			const auto *pair = join_union_terms({terms[1], terms[2]}, path);
 			alternate = join_union_terms({terms[0], pair}, path);
 		    } else {
@@ -7030,9 +7052,9 @@ conv_tree(
 	}
 	if (t->tr_op == OP_SUBTRACT) {
 	    // Ordering by removed volume can leave two overlapping tools
-	    // in their original order. Reversing the chain exchanges every
-	    // pair once, so either tool can cut the unbroken wall first.
-	    const auto *reverse = ordered_subtractions(t, dbip, tol, CutOrder::Reverse, path);
+	    // in their original order. Exchange the cutters so either tool can
+	    // meet the unbroken wall first.
+	    const auto *reverse = ordered_subtractions(t, dbip, tol, CutOrder::Exchange, path);
 	    if (reverse && !trees_identical(reverse, t) && !trees_identical(reverse, alternate))
 		separate = reverse;
 	}
@@ -7481,6 +7503,7 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	    BooleanConversionState retry_state;
 	    retry_state.root_tree = cip->tree;
 	    retry_state.prefer_planar = state.prefer_planar;
+	    retry_state.failed_subtree = exact_failure.tree_path;
 	    ON_Brep *retry_owner = ON_Brep::New();
 	    ON_Brep *retry_result = retry_owner;
 	    bu_log("Retrying complete combination with deterministic "
