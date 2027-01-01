@@ -44,10 +44,14 @@
 /* Fast approximation to specular term */
 #define PHAST_PHONG 1	/* See Graphics Gems IV pg 387 */
 
+#define DEFAULT_BREP_CREASE_DEG 35.0
+
 struct bu_structparse phong_parse[] = {
     {"%d",	1, "shine",		PL_O(shine),		BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%d",	1, "sh",		PL_O(shine),		BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%d",	1, "face_colors",	PL_O(face_colors),	BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
+    {"%g",	1, "brep_smooth",	PL_O(brep_smooth),	BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
+    {"%g",	1, "brep_angle",	PL_O(brep_angle),	BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%g",	1, "specular",		PL_O(wgt_specular),	BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%g",	1, "sp",		PL_O(wgt_specular),	BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%g",	1, "diffuse",		PL_O(wgt_diffuse),	BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
@@ -90,17 +94,28 @@ extern double phg_ipow();
 
 #define RI_AIR 1.0    /* Refractive index of air.		*/
 
-static int
-phong_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, const struct mfuncs *mfp, struct rt_i *UNUSED(rtip))
+static struct phong_specific *
+phong_defaults(struct bu_vls *matparm, void **dpp, const struct mfuncs *mfp)
 {
-    register struct phong_specific *pp;
+    struct phong_specific *pp;
 
     BU_CK_VLS(matparm);
     BU_GET(pp, struct phong_specific);
     pp->face_colors = 0;
+    pp->brep_smooth = 0.0;
+    pp->brep_angle = DEFAULT_BREP_CREASE_DEG;
     *dpp = pp;
 
     pp->magic = PL_MAGIC;
+    pp->mfp = mfp;
+    return pp;
+}
+
+
+static int
+phong_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, const struct mfuncs *mfp, struct rt_i *UNUSED(rtip))
+{
+    struct phong_specific *pp = phong_defaults(matparm, dpp, mfp);
     pp->shine = 10;
     pp->wgt_specular = 0.7;
     pp->wgt_diffuse = 0.3;
@@ -108,7 +123,6 @@ phong_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, cons
     pp->reflect = 0.0;
     pp->refrac_index = RI_AIR;
     pp->extinction = 0.0;
-    pp->mfp = mfp;
 
     if (bu_struct_parse(matparm, phong_parse, (char *)pp, NULL) < 0) {
 	BU_PUT(pp, struct phong_specific);
@@ -124,14 +138,7 @@ phong_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, cons
 static int
 mirror_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, const struct mfuncs *mfp, struct rt_i *UNUSED(rtip))
 {
-    register struct phong_specific *pp;
-
-    BU_CK_VLS(matparm);
-    BU_GET(pp, struct phong_specific);
-    pp->face_colors = 0;
-    *dpp = pp;
-
-    pp->magic = PL_MAGIC;
+    struct phong_specific *pp = phong_defaults(matparm, dpp, mfp);
     pp->shine = 4;
     pp->wgt_specular = 0.6;
     pp->wgt_diffuse = 0.4;
@@ -139,7 +146,6 @@ mirror_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, con
     pp->reflect = 0.75;
     pp->refrac_index = 1.65;
     pp->extinction = 0.0;
-    pp->mfp = mfp;
 
     if (bu_struct_parse(matparm, phong_parse, (char *)pp, NULL) < 0) {
 	BU_PUT(pp, struct phong_specific);
@@ -155,14 +161,7 @@ mirror_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, con
 static int
 glass_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, const struct mfuncs *mfp, struct rt_i *UNUSED(rtip))
 {
-    register struct phong_specific *pp;
-
-    BU_CK_VLS(matparm);
-    BU_GET(pp, struct phong_specific);
-    pp->face_colors = 0;
-    *dpp = pp;
-
-    pp->magic = PL_MAGIC;
+    struct phong_specific *pp = phong_defaults(matparm, dpp, mfp);
     pp->shine = 4;
     pp->wgt_specular = 0.7;
     pp->wgt_diffuse = 0.3;
@@ -171,7 +170,6 @@ glass_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, cons
     /* leaving 0.1 for diffuse/specular */
     pp->refrac_index = 1.65;
     pp->extinction = 0.0;
-    pp->mfp = mfp;
 
     if (bu_struct_parse(matparm, phong_parse, (char *)pp, NULL) < 0) {
 	BU_PUT(pp, struct phong_specific);
@@ -324,15 +322,22 @@ phong_render(register struct application *ap, const struct partition *pp, struct
 
     if (!PM_Visualize)
     {
+	/* Visibility and secondary rays still need the geometric normal. */
+	vect_t lighting_normal;
+	VMOVE(lighting_normal, swp->sw_hit.hit_normal);
+	if (ps->brep_smooth > 0.0)
+	    rt_brep_shading_normal(lighting_normal, pp->pt_inseg->seg_stp,
+		    &swp->sw_hit, ps->brep_smooth, ps->brep_angle);
+
 	/* Diffuse reflectance from "Ambient" light source (at eye) */
-	if ((cosine = -VDOT(swp->sw_hit.hit_normal, ap->a_ray.r_dir)) > 0.0) {
+	if ((cosine = -VDOT(lighting_normal, ap->a_ray.r_dir)) > 0.0) {
 	    if (cosine > 1.00001) {
 		bu_log("cosAmb=1+%g %s surfno=%d (x%d, y%d, lvl%d)\n",
 		       cosine-1,
 		       pp->pt_inseg->seg_stp->st_dp->d_namep,
 		       swp->sw_hit.hit_surfno,
 		       ap->a_x, ap->a_y, ap->a_level);
-		VPRINT(" normal", swp->sw_hit.hit_normal);
+		VPRINT(" normal", lighting_normal);
 		VPRINT(" r_dir ", ap->a_ray.r_dir);
 		cosine = 1;
 	    }
@@ -369,7 +374,7 @@ phong_render(register struct application *ap, const struct partition *pp, struct
 	    to_light = swp->sw_tolight+3*i;
 
 	    /* Diffuse reflectance from this light source. */
-	    if ((cosine=VDOT(swp->sw_hit.hit_normal, to_light)) > 0.0) {
+	    if ((cosine=VDOT(lighting_normal, to_light)) > 0.0) {
 		if (cosine > 1.00001) {
 		    bu_log("cosI=1+%g (x%d, y%d, lvl%d)\n", cosine-1,
 			   ap->a_x, ap->a_y, ap->a_level);
@@ -396,7 +401,7 @@ phong_render(register struct application *ap, const struct partition *pp, struct
 	     * Cos(s) = Reflected ray DOT Incident ray.
 	     */
 	    cosine *= 2;
-	    VSCALE(work, swp->sw_hit.hit_normal, cosine);
+	    VSCALE(work, lighting_normal, cosine);
 	    VSUB2(reflected, work, to_light);
 	    if ((cosine = -VDOT(reflected, ap->a_ray.r_dir)) > 0) {
 		if (cosine > 1.00001) {

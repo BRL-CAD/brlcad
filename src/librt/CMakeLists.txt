@@ -178,6 +178,7 @@ set(
   primitives/bot/repair.cpp
   primitives/bot/sampling_checks.cpp
   primitives/brep/brep.cpp
+  primitives/brep/shading.cpp
   primitives/bspline/bspline.cpp
   primitives/bspline/bspline_brep.cpp
   primitives/bspline/bspline_mirror.c

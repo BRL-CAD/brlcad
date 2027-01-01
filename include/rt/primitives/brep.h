@@ -36,6 +36,7 @@
 __BEGIN_DECLS
 
 struct soltab;
+struct hit;
 struct rt_bot_internal;
 
 /** Tessellate a closed B-Rep directly to a certified solid BoT.
@@ -49,6 +50,14 @@ rt_brep_tessellate_bot(struct rt_bot_internal **bot,
 /** Get a prepared BRep face's explicit RGB and transparency (0 opaque, 255 clear).
  * Returns one if the face has an appearance override, zero otherwise. */
 RT_EXPORT extern int rt_brep_face_color(const struct soltab *stp, int face, unsigned char rgba[4]);
+
+/** Evaluate a lighting normal for a prepared B-Rep hit.  Supply the
+ * oriented hit normal, a positive model-space radius (mm), and a crease
+ * angle in degrees (0 < angle <= 90).  Returns one on adjustment, zero
+ * with output unchanged otherwise.  Never use this for ray geometry. */
+RT_EXPORT extern int
+rt_brep_shading_normal(vect_t normal, const struct soltab *stp,
+	const struct hit *hitp, fastf_t radius, fastf_t angle);
 
 /* BREP drawing routines */
 RT_EXPORT extern int rt_brep_plot(struct bu_list                *vhead,

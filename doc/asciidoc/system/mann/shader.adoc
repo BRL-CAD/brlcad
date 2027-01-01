@@ -20,10 +20,37 @@ shader {combination} {shader_name} ["{shader_ args}"]
 Assigns shader parameters to the specified combination. The __shader_name__ indicates which shader should be assigned. If __shader_args__ are supplied, they will be assigned to parameters of the indicated shader. This performs a similar function as the *mater* command.
 
 
+=== B-Rep lighting normals
+
+The *plastic*, *phong*, *mirror*, and *glass* shaders accept
+*brep_smooth* and *brep_angle*. Set *brep_smooth* to the maximum
+smoothing radius in model millimeters. Its default of zero keeps
+the geometric normal. Choose a radius near the spacing of the facet
+marks you want to soften. A radius stays fixed when the camera moves
+or the image resolution changes.
+
+*brep_angle* sets the crease threshold in degrees (default 35, greater
+than 0 and at most 90). The filter stops at or above that change in
+normal direction and reduces its reach in areas of rapid variation.
+It follows internal NURBS knots and sewn edges of faces with straight
+parameter-space trims. A trim can be straight in parameter space and
+curved in 3D. Unsupported faces, including those with curved UV trims,
+keep their geometric normals.
+
+Only ambient and direct lighting use the adjusted normal. Geometry,
+silhouettes, visibility, reflection paths and refraction paths stay
+unchanged.
+
 [[examples]]
 == EXAMPLES
 
-The example shows the use of the *shader* command to assign shader parameters to a specified combination.
+.Soften facet marks on a B-Rep within a 16 mm radius.
+====
+[source,console]
+----
+mged> shader shell.r plastic "{brep_smooth 16 brep_angle 35}"
+----
+====
 
 .Assign shader parameters to a specified combination.
 ====

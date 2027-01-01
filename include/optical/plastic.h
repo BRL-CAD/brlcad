@@ -48,6 +48,8 @@ struct phong_specific {
     double	extinction;
     double	emission[3];
     const struct mfuncs *mfp;
+    double	brep_smooth;    /**< @brief Lighting normal radius in mm, zero disables */
+    double	brep_angle;     /**< @brief B-Rep crease threshold in degrees */
 };
 
 extern struct bu_structparse phong_parse[];

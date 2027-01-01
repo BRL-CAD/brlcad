@@ -276,6 +276,9 @@ brlcad_add_test(NAME rt_primitive_brep COMMAND rt_primitive_brep)
 brlcad_addexec(rt_brep_io brep_io.cpp "librt;libbrep;libbu;Threads::Threads;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_brep_io COMMAND rt_brep_io)
 
+brlcad_addexec(rt_brep_shading brep_shading.cpp "librt;libbrep;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_brep_shading COMMAND rt_brep_shading)
+
 # stand-alone Crofton estimator tests
 brlcad_addexec(rt_crofton crofton.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_crofton COMMAND rt_crofton)
@@ -318,6 +321,7 @@ set(
   brep_boolean_tests.g
   brep_import.c
   brep_io.cpp
+  brep_shading.cpp
   canonicalize.c
   crofton.c
   cyclic_tests.g
