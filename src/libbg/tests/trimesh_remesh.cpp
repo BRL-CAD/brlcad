@@ -89,6 +89,14 @@ test_null_params(void)
 	return -1;
     }
 
+    const int bad[] = {0, 1, 12};
+    ret = bg_trimesh_remesh(&ofaces, &n_ofaces, &opnts, &n_opnts,
+	    bad, 1, ico_pts, 12, NULL);
+    if (ret != -1 || ofaces || opnts || n_ofaces || n_opnts) {
+	bu_log("FAIL: remesh accepted an out-of-range vertex\n");
+	return -1;
+    }
+
     bu_log("PASS test_null_params\n");
     return 0;
 }
