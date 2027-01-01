@@ -175,6 +175,7 @@ endforeach()
 file(REMOVE
   "${OUTPUT_DIR}/brep_trimmed.g"
   "${OUTPUT_DIR}/brep_invalid.g"
+  "${OUTPUT_DIR}/g_step_brep_sphere.g"
   "${OUTPUT_DIR}/g_step_brep_cobb.g")
 foreach(generator IN ITEMS BREP_TRIMMED BREP_INVALID)
   execute_process(
@@ -191,7 +192,21 @@ foreach(generator IN ITEMS BREP_TRIMMED BREP_INVALID)
   endif()
 endforeach()
 execute_process(
-  COMMAND "${BREP_COBB}" g_step_brep_cobb.g
+  COMMAND "${BREP_COBB}" g_step_brep_sphere.g
+  WORKING_DIRECTORY "${OUTPUT_DIR}"
+  COMMAND_ERROR_IS_FATAL ANY
+)
+execute_process(
+  COMMAND "${MGED}" -c "${OUTPUT_DIR}/g_step_brep_sphere.g" brep cobb.s info
+  OUTPUT_VARIABLE sphere_output
+  ERROR_VARIABLE sphere_error
+  COMMAND_ERROR_IS_FATAL ANY
+)
+foreach(expected "Valid: YES, Solid: YES" "faces:     6" "edges:     12" "vertices:  8")
+  require_text("${sphere_output}${sphere_error}" "${expected}" "Cobb sphere topology")
+endforeach()
+execute_process(
+  COMMAND "${BREP_COBB}" --unsewn g_step_brep_cobb.g
   WORKING_DIRECTORY "${OUTPUT_DIR}"
   RESULT_VARIABLE cobb_result
   OUTPUT_VARIABLE cobb_output

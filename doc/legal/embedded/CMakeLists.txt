@@ -2,7 +2,7 @@ brlcad_manage_files(alphanum.txt               ${DOC_DIR}/legal/embedded TRIGGER
 brlcad_manage_files(amgcl.txt                  ${DOC_DIR}/legal/embedded TRIGGER libbg)
 brlcad_manage_files(apple.txt                  ${DOC_DIR}/legal/embedded TRIGGER mged)
 brlcad_manage_files(art.txt                    ${DOC_DIR}/legal/embedded TRIGGER art)
-brlcad_manage_files(ayam.txt                   ${DOC_DIR}/legal/embedded TRIGGER brep_cobb)
+brlcad_manage_files(ayam.txt                   ${DOC_DIR}/legal/embedded TRIGGER libbrep)
 brlcad_manage_files(b64.txt                    ${DOC_DIR}/legal/embedded TRIGGER libbu)
 brlcad_manage_files(breeze_style.txt           ${DOC_DIR}/legal/embedded TRIGGER qged)
 brlcad_manage_files(brledit.txt                ${DOC_DIR}/legal/embedded TRIGGER brledit)

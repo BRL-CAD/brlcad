@@ -7,6 +7,7 @@ set(
   anchored.cpp
   region_fit.cpp
   region_join.cpp
+  cobb.cpp
   assembly.cpp
   developable.cpp
   planar_patches.cpp

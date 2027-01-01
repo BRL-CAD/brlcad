@@ -127,6 +127,11 @@ brep_fit_regions(const std::vector<ON_3dPoint> &points,
 	double vertex_limit, double crease, std::vector<brep_surface_region> &out,
 	brep_region_joints *joints = nullptr);
 
+/** Construct the six rational patches of a unit Cobb sphere centered
+ * at the origin. The optional unsewn form is for open shell tests. */
+BREP_EXPORT bool
+brep_cobb_sphere(ON_Brep &out, bool unsewn = false);
+
 struct brep_smooth_result {
     size_t interiors = 0;
     size_t joints = 0;
