@@ -45476,10 +45476,23 @@ boolean_retained_chord(const ON_BrepEdge &edge, const ON_BrepEdge &other,
     if (!(line.Length() > 2.0 * tolerance && line.Length() <= BN_TOL_DIST &&
 	    peer.Length() > 2.0 * tolerance && peer.Length() <= BN_TOL_DIST))
 	return false;
-    for (int end : {0, 1}) {
+    // A refit can move the discarded model end farther than its trim.
+    // For two complete uses of the same section, the peer model only
+    // needs to identify the correct end. Keep its search radius below
+    // half the vertex separation to avoid ambiguity. Both trim lifts
+    // must still follow the retained chord at the original tolerance.
+    const auto complete = [](const ON_Interval &span) {
+	return std::fabs(span.Min()) <= BOOLEAN_SPAN_ROUNDOFF &&
+	    std::fabs(span.Max() - 1.0) <= BOOLEAN_SPAN_ROUNDOFF;
+    };
+    const bool same_section = x.section && y.section && x.source > 0 && x.source == y.source &&
+	complete(x.input_span) && complete(y.input_span);
+    const double separation = edge.Vertex(0)->Point().DistanceTo(edge.Vertex(1)->Point());
+    for (bool end : {false, true}) {
 	const auto &point = edge.Vertex(end)->Point();
+	const double distance = point.DistanceTo(peer.PointAt(end != reverse));
 	if (point.DistanceTo(line.PointAt(end)) > tolerance ||
-	    point.DistanceTo(peer.PointAt(end != reverse)) > tolerance)
+	    (distance > tolerance && (!same_section || 2.0 * distance >= separation)))
 	    return false;
     }
 
@@ -49395,6 +49408,12 @@ expand_boolean_planar_output_support(
 }
 
 
+struct BooleanWallPartition {
+    int edge = -1;
+    bool second = false;
+};
+
+
 struct BooleanEvaluationEvidence {
     std::set<int> matched_ends;
     BooleanCoplanarMerges merges;
@@ -49414,6 +49433,7 @@ struct BooleanEvaluationEvidence {
     bool clipped_rim = false;
     bool folded_partition = false;
     bool folded_cap = false;
+    BooleanWallPartition exposed_wall;
 };
 
 
@@ -54052,6 +54072,66 @@ touching_outer_corners(const ON_BrepTrim &a, const ON_BrepTrim &b)
 }
 
 
+// Two faces can each supply an accurate corner while the sewn model
+// switches between their lifts on successive edges. When the two
+// errors are reciprocal, the midpoint minimizes the largest residual.
+// Keep the trims fixed and check both complete edges against both faces.
+static bool
+balance_boolean_corner(ON_Brep &solid)
+{
+    const auto gaps = boolean_trim_gaps(solid, nullptr, INTERSECTION_TOL);
+    if (gaps.size() != 2)
+	return false;
+    const auto &a = gaps.front(), &b = gaps.back();
+    const auto &first = solid.m_T[a.trim];
+    const auto &second = solid.m_T[b.trim];
+    const int vertex = first.m_vi[a.end];
+    const double roundoff = boolean_coordinate_roundoff_tolerance(solid.BoundingBox());
+    if (first.m_ei == second.m_ei || vertex != second.m_vi[b.end] ||
+	a.displacement.from.DistanceTo(b.displacement.to) > roundoff ||
+	a.displacement.to.DistanceTo(b.displacement.from) > roundoff)
+	return false;
+
+    const auto point = a.displacement.PointAt(0.5);
+    const int start = a.end ? solid.NextTrim(a.trim) : a.trim;
+    std::vector<int> fan;
+    if (start < 0 || solid.m_V[vertex].Point().DistanceTo(point) > INTERSECTION_TOL ||
+	!boolean_corner_fan(solid, start, point, fan, INTERSECTION_TOL) ||
+	fan.size() != static_cast<size_t>(solid.m_V[vertex].EdgeCount()))
+	return false;
+
+    ON_Brep trial(solid);
+    for (const auto &gap : gaps) {
+	const auto &trim = trial.m_T[gap.trim];
+	auto &edge = *trim.Edge();
+	const bool last = (gap.end != 0) != trim.m_bRev3d;
+	const auto *mate = boolean_opposite_trim(&trim);
+	if (!mate || boolean_lifted_trim_endpoint(*mate, last != mate->m_bRev3d).DistanceTo(
+		gap.displacement.to) > roundoff)
+	    return false;
+	std::unique_ptr<ON_Curve> model(edge.DuplicateCurve());
+	if (!model || !(last ? model->SetEndPoint(point) : model->SetStartPoint(point)) ||
+	    !model->IsValid() || !brep_curves_coincident(edge, *model, INTERSECTION_TOL) ||
+	    !edge.ChangeEdgeCurve(trial.AddEdgeCurve(model.release())))
+	    return false;
+	for (const auto *side : {&trim, mate}) {
+	    std::unique_ptr<ON_Curve> lift(pushup_boolean_trim_curve(side->SurfaceOf(), *side));
+	    bool reverse = false;
+	    if (!lift || !brep_curves_coincident(edge, *lift, INTERSECTION_TOL, &reverse) ||
+		reverse != side->m_bRev3d)
+		return false;
+	}
+	if (edge.m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
+	    edge.m_edge_user.i = 0;
+    }
+    if (!trial.m_V[vertex].SetPoint(point) || !validate_boolean_solid_partition(trial) ||
+	boolean_maximum_trim_gap(trial) > INTERSECTION_TOL)
+	return false;
+    solid = trial;
+    return true;
+}
+
+
 // A remainder can consist of two lobes touching at one point.
 // Reconnect the two visits only when each lobe bounds a positive face
 // and the incident edge cycles join into a single manifold vertex.
@@ -54411,6 +54491,163 @@ boolean_disconnected_fans(const ON_Brep &brep)
 	    return true;
     }
     return false;
+}
+
+
+// An internal partition can survive on only one side of a cut. Look
+// for the complete input edge on the source face of a single open
+// cycle. A second candidate makes the choice of partition ambiguous.
+static BooleanWallPartition
+exposed_revolution_partition(const ON_Brep &output, const ON_Brep *left, const ON_Brep *right)
+{
+    std::vector<int> edges, vertices;
+    std::vector<bool> reversed;
+    if (!collect_boolean_naked_edge_cycle(&output, edges, vertices, reversed))
+	return {};
+    BooleanWallPartition found;
+    for (int ei : edges) {
+	const auto &open = output.m_E[ei];
+	const int source = open.Trim(0)->Face()->m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+	const ON_Brep *body;
+	int face;
+	std::set<int> candidates;
+	if (!boolean_global_face_reference(left, right, source, body, face) ||
+	    !ON_RevSurface::Cast(body->m_F[face].SurfaceOf()) ||
+	    !boolean_face_edge_indices(body, face, candidates))
+	    continue;
+	for (int index : candidates) {
+	    const auto &edge = body->m_E[index];
+	    if (edge.TrimCount() != 2 || edge.Trim(0)->Face() == edge.Trim(1)->Face() ||
+		!boolean_same_revolution_chart(edge.Trim(0)->SurfaceOf(), edge.Trim(1)->SurfaceOf()) ||
+		!brep_curves_coincident(open, edge, INTERSECTION_TOL))
+		continue;
+	    if (found.edge >= 0)
+		return {};
+	    found.edge = index;
+	    found.second = body == right;
+	}
+    }
+    return found;
+}
+
+
+static bool
+boolean_wall_overlap(const ON_Brep &brep, const ON_BrepFace &first,
+    const ON_BrepFace &second, std::vector<int> &overlap)
+{
+    if (!boolean_order_outer_cycle(brep, overlap))
+	return false;
+
+    // Both cycles can wind positively. Check which one bounds the
+    // double coverage. Each wall must contribute a cut strictly inside
+    // the other, and no witness may lie outside or be indeterminate.
+    bool inside_first = false, inside_second = false;
+    for (int ti : overlap) {
+	const auto &trim = brep.m_T[ti];
+	const bool on_first = trim.Face() == &first;
+	const ON_2dPoint uv(trim.PointAt(trim.Domain().Mid()));
+	const int side = point_face_location(uv, on_first ? second : first, &brep, INTERSECTION_TOL);
+	if (side == INSIDE_FACE)
+	    (on_first ? inside_second : inside_first) = true;
+	else if (side != ON_FACE_BOUNDARY)
+	    return false;
+    }
+    return inside_first && inside_second;
+}
+
+
+// The discarded trims must bound either the double coverage of two
+// overlapping walls or the two uses of a single internal partition.
+// In both cases keep the paired trims forming one exterior.
+static std::unique_ptr<ON_Brep>
+joined_revolution_walls(const ON_Brep &brep, const ON_BrepFace &first,
+    const ON_BrepFace &second, const ON_BrepEdge *partition)
+{
+    if (first.m_bRev != second.m_bRev || !boolean_same_revolution_chart(first.SurfaceOf(), second.SurfaceOf()))
+	return nullptr;
+    std::vector<int> interior, exterior;
+    for (const auto *face : {&first, &second}) {
+	const auto *loop = face->OuterLoop();
+	if (!loop || face->LoopCount() != 1 || boolean_loop_direction(*loop) != LOOP_DIRECTION_CCW)
+	    return nullptr;
+	for (int i = 0; i < loop->TrimCount(); ++i) {
+	    const auto &trim = *loop->Trim(i);
+	    const auto *edge = trim.Edge();
+	    if (!edge || (edge->TrimCount() != 1 && edge->TrimCount() != 2))
+		return nullptr;
+	    (edge == partition || edge->TrimCount() == 1 ? interior : exterior).push_back(trim.m_trim_index);
+	}
+    }
+    if (!boolean_order_outer_cycle(brep, exterior))
+	return nullptr;
+    if (partition) {
+	bool reverse = false;
+	if (interior.size() != 2 || !brep_curves_coincident(brep.m_T[interior.front()],
+		brep.m_T[interior.back()], INTERSECTION_TOL, &reverse) || !reverse)
+	    return nullptr;
+    } else if (!boolean_wall_overlap(brep, first, second, interior))
+	return nullptr;
+
+    std::unique_ptr<ON_Brep> result(new ON_Brep(brep));
+    auto &trial = *result;
+    // Deleting an edge with attached trims also deletes its faces.
+    for (int ti : interior)
+	trial.DeleteTrim(trial.m_T[ti], false);
+    for (int ti : interior) {
+	auto &edge = trial.m_E[brep.m_T[ti].m_ei];
+	if (edge.m_edge_index >= 0)
+	    trial.DeleteEdge(edge, true);
+    }
+    auto &loop = trial.m_L[first.OuterLoop()->m_loop_index];
+    trial.m_L[second.OuterLoop()->m_loop_index].m_ti.SetCount(0);
+    loop.m_ti.SetCount(0);
+    for (int ti : exterior) {
+	trial.m_T[ti].m_li = loop.m_loop_index;
+	loop.m_ti.Append(ti);
+    }
+    trial.DeleteFace(trial.m_F[second.m_face_index], false);
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	auto &before = *loop.Trim(i);
+	auto &after = *loop.Trim((i + 1) % loop.TrimCount());
+	if (brep.m_T[before.m_trim_index].m_li == brep.m_T[after.m_trim_index].m_li)
+	    continue;
+	// MatchTrimEnds also returns false when no edit was needed.
+	trial.MatchTrimEnds(before, after);
+	if (before.PointAtEnd().DistanceTo(after.PointAtStart()) > ON_ZERO_TOLERANCE)
+	    return nullptr;
+	for (auto *edge : {before.Edge(), after.Edge()}) {
+	    if (edge->m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
+		edge->m_edge_user.i = 0;
+	}
+    }
+    if (!validate_boolean_solid_partition(trial) || boolean_disconnected_fans(trial) ||
+	boolean_maximum_trim_gap(trial) > INTERSECTION_TOL)
+	return nullptr;
+    return result;
+}
+
+
+static void
+join_revolution_walls(ON_Brep &brep, int first_face_count)
+{
+    std::set<int> faces;
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	if (!is_active_boolean_naked_edge(&brep, i))
+	    continue;
+	faces.insert(brep.m_E[i].Trim(0)->FaceIndexOf());
+	if (faces.size() > 2)
+	    return;
+    }
+    if (faces.size() != 2)
+	return;
+    const auto &first = brep.m_F[*faces.begin()];
+    const auto &second = brep.m_F[*faces.rbegin()];
+    const int a = first.m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+    const int b = second.m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+    if (a < 0 || b < 0 || (a < first_face_count) == (b < first_face_count))
+	return;
+    if (auto joined = joined_revolution_walls(brep, first, second, nullptr))
+	brep = *joined;
 }
 
 
@@ -56237,6 +56474,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	recover_partial_cap(*evaluated_brep, *brep1, *brep2, shared_curves);
     if (operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
 	resolve_boolean_split_lifts(*evaluated_brep);
+    if (operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
+	join_revolution_walls(*evaluated_brep, brep1->m_F.Count());
     // After refinement, partition repair can give the last two
     // fragments common vertices. Recheck their overlap and trim
     // senses. On the first pass, nearby but distinct rims also
@@ -56300,6 +56539,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 
     // Keep the input face indices through validation so every open
     // edge can identify its source. Only publish a clean B-Rep.
+    if (evidence && operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
+	evidence->exposed_wall = exposed_revolution_partition(*evaluated_brep, brep1, brep2);
     plot_boolean_edges("result", *evaluated_brep);
     const int result = finalize_boolean_output(evaluated_brep, evidence, recovery);
     if (evidence && result == BREP_BOOLEAN_INDETERMINATE && boolean_failure_info &&
@@ -57432,15 +57673,19 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// Recompute both sides at the same finer resolution.
 	// If the second operand spans shells, it can also own a coincident
 	// face. Try that order only if the original ownership fails.
-	enum class Retry { Section, Ownership, Corners, Partitions };
-	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners, Retry::Partitions}) {
+	enum class Retry { Section, Ownership, Corners, Wall, Partitions };
+	BooleanWallPartition wall;
+	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners, Retry::Wall, Retry::Partitions}) {
 	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION)
 		break;
+	    if (retry == Retry::Wall && wall.edge < 0)
+		continue;
+	    const bool corners = retry == Retry::Corners || retry == Retry::Wall;
 	    const bool partitions = retry == Retry::Partitions;
 	    const bool exposed = partitions && evidence.merges.partitioned.empty();
 	    const auto &keep = exposed ? evidence.merges.exposed : evidence.merges.partitioned;
 	    if (unbalanced_reclip) {
-		if (retry != Retry::Corners)
+		if (!corners)
 		    continue;
 	    } else if (partitions) {
 		// Recover the original subdivision when all faces were split.
@@ -57473,13 +57718,30 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// A finer arrangement can lose a mate, or a missing mate can
 		// lead to an unbalanced arrangement. Keep the section resolution
 		// independent of the final side test in either order.
-		const bool refine_sides = retry == Retry::Corners &&
+		const bool refine_sides = corners &&
 		    (unbalanced_reclip || (refine_section && open_section));
-		if (retry == Retry::Corners) {
+		if (corners) {
 		    first = boolean_refine_planar_corners(*left);
 		    second = boolean_refine_planar_corners(*right);
 		    if (!first && !second && !refine_sides)
 			continue;
+		    // Rebuild only the partition exposed by the open cycle.
+		    // Use a fresh evaluation scope so the previous classification
+		    // cannot change the arc resolution of this cut.
+		    if (retry == Retry::Wall) {
+			auto &copy = wall.second ? second : first;
+			const auto &operand = copy ? *copy : *(wall.second ? right : left);
+			if (wall.edge >= operand.m_E.Count())
+			    continue;
+			const auto &edge = operand.m_E[wall.edge];
+			if (edge.TrimCount() != 2 || edge.Trim(0)->Face() == edge.Trim(1)->Face())
+			    continue;
+			auto joined = joined_revolution_walls(operand, *edge.Trim(0)->Face(),
+			    *edge.Trim(1)->Face(), &edge);
+			if (!joined)
+			    continue;
+			copy = std::move(joined);
+		    }
 		    // A section recovered from an unbalanced split can leave
 		    // both sides of a thin strip inside the original rim band.
 		    if (refine_section && open_section)
@@ -57490,10 +57752,14 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// the model curve while their trims still end separately.
 		const double side_limit = refine_sides ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL;
 		const double edge_limit = exposed && rim_pair ? tolerance : side_limit;
+		BooleanEvaluationEvidence corner;
+		const bool inspect = unbalanced_reclip && retry == Retry::Corners;
 		refined = evaluate_boolean(evaluated_brep, first ? first.get() : left,
 		    second ? second.get() : right, operation, BREP_EDGE_MISS_TOLERANCE,
-		    BrepBooleanStrategy::General, nullptr, nullptr, edge_limit,
+		    BrepBooleanStrategy::General, inspect ? &corner : nullptr, nullptr, edge_limit,
 		    partitions ? &keep : nullptr, side_limit);
+		if (inspect && refined == BREP_BOOLEAN_INDETERMINATE)
+		    wall = corner.exposed_wall;
 	    } catch (const BooleanBudgetExceeded &) {
 		// Report the exhausted operation in the caller's face order.
 		if (swap_operands)
@@ -57512,6 +57778,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    return false;
 		if (!boolean_rim_contact || gap <= INTERSECTION_TOL)
 		    return true;
+		if (retry == Retry::Section)
+		    return balance_boolean_corner(*evaluated_brep);
 		if (!exposed)
 		    return false;
 		const auto new_gaps = [&]() {

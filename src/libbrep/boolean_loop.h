@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <utility>
 #include <set>
 #include <vector>
@@ -1226,6 +1227,61 @@ static int
 boolean_loop_direction(const ON_BrepLoop &loop)
 {
     return boolean_loop_direction(loop.TrimCount(), [&](int i) { return loop.Trim(i); });
+}
+
+
+// Moving a trim between faces requires identical parameterizations.
+// A different angular origin or profile speed invalidates trim transfer.
+static inline bool
+boolean_same_revolution_chart(const ON_Surface *first, const ON_Surface *second)
+{
+    const auto *a = ON_RevSurface::Cast(first);
+    const auto *b = ON_RevSurface::Cast(second);
+    if (!a || !b || a->m_bTransposed != b->m_bTransposed ||
+	a->m_axis.from != b->m_axis.from || a->m_axis.to != b->m_axis.to ||
+	a->m_t != b->m_t || a->m_angle != b->m_angle)
+	return false;
+    const auto *p = ON_NurbsCurve::Cast(a->m_curve);
+    const auto *q = ON_NurbsCurve::Cast(b->m_curve);
+    return p && q && p->IsDuplicate(*q, false, 0.0);
+}
+
+
+// Each vertex must have a unique successor. A positive winding on the
+// exposed edges distinguishes duplicate coverage from a missing patch.
+static inline bool
+boolean_order_outer_cycle(const ON_Brep &brep, std::vector<int> &trims)
+{
+    std::map<int, int> next;
+    for (int ti : trims) {
+	if (!next.emplace(brep.m_T[ti].m_vi[0], ti).second)
+	    return false;
+    }
+    if (next.empty())
+	return false;
+    const int start = next.begin()->first;
+    int vertex = start;
+    for (int &ti : trims) {
+	auto it = next.find(vertex);
+	if (it == next.end())
+	    return false;
+	ti = it->second;
+	vertex = brep.m_T[ti].m_vi[1];
+	next.erase(it);
+    }
+    if (vertex != start)
+	return false;
+    const int count = static_cast<int>(trims.size());
+    for (int i = 0; i < count; ++i) {
+	const auto &a = brep.m_T[trims[i]];
+	const auto &b = brep.m_T[trims[(i + 1) % count]];
+	// A periodic seam can have matching lifts in different charts.
+	if (a.m_li != b.m_li && (a.PointAtEnd().DistanceTo(b.PointAtStart()) > INTERSECTION_TOL ||
+		boolean_lifted_trim_endpoint(a, true).DistanceTo(
+		    boolean_lifted_trim_endpoint(b, false)) > INTERSECTION_TOL))
+	    return false;
+    }
+    return boolean_loop_direction(count, [&](int i) { return &brep.m_T[trims[i]]; }) > 0;
 }
 
 

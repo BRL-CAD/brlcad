@@ -339,6 +339,42 @@ make_quarter_cylinder(ON_RevSurface &wall)
 
 
 static int
+check_revolution_cycles()
+{
+    ON_RevSurface wall;
+    if (!make_quarter_cylinder(wall))
+	return 1;
+    ON_RevSurface copy(wall);
+    if (!boolean_same_revolution_chart(&wall, &copy))
+	return 1;
+    // An unchanged angular locus can still use a different UV map.
+    copy.m_t = ON_Interval(-1.0, 1.0);
+    if (boolean_same_revolution_chart(&wall, &copy))
+	return 1;
+
+    ON_Brep sheet;
+    if (!sheet.NewFace(wall) || !sheet.NewFace(wall))
+	return 1;
+    auto &loop = *sheet.m_F[0].OuterLoop();
+    const auto indices = [](const ON_BrepLoop &rim) {
+	return std::vector<int>(rim.m_ti.Array(), rim.m_ti.Array() + rim.TrimCount());
+    };
+    auto boundary = indices(loop);
+    std::reverse(boundary.begin(), boundary.end());
+    if (!boolean_order_outer_cycle(sheet, boundary))
+	return 1;
+    // Two independent rings must not be joined by proximity.
+    const auto other = indices(*sheet.m_F[1].OuterLoop());
+    boundary.insert(boundary.end(), other.begin(), other.end());
+    if (boolean_order_outer_cycle(sheet, boundary))
+	return 1;
+    sheet.FlipLoop(loop);
+    boundary = indices(loop);
+    return boolean_order_outer_cycle(sheet, boundary) ? 1 : 0;
+}
+
+
+static int
 check_revolution_coverage()
 {
     ON_RevSurface outer;
@@ -1907,7 +1943,7 @@ main(int, char *argv[])
 	check_seam_chord() + check_translated_segment() +
 	check_collapsed_trace() + check_polyline_endpoint() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
-	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
+	check_inverted_tip() + check_polygon_coverage() + check_revolution_cycles() + check_revolution_coverage() +
 	check_ruled_coverage() +
 	check_shallow_crossing() + check_line_proximity() + check_short_curve_contact() + check_split_circle() +
 	check_isolated_overlap_contact() +
