@@ -127,6 +127,7 @@ set(
   polygon_triangulate.cpp
   polygon_point_in.c
   sat.cpp
+  gel/skeleton.cpp
   spsr.cpp
   tri_pt.cpp
   tri_ray.cpp
@@ -176,6 +177,7 @@ brlcad_addlib(libbg "${LIBBG_SOURCES}" "" "${BG_INCLUDE_DIRS}"
   UNITY_BUILD_SKIP
     polygon.c
     polygon_triangulate.cpp
+    gel/skeleton.cpp
     spsr.cpp
     trimesh_isect.cpp
     trimesh_plot3.cpp

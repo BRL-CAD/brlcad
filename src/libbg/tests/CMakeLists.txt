@@ -33,6 +33,9 @@ brlcad_addexec(bg_aabb_ray aabb_ray.c "${BG_TEST_LIBS}" TEST)
 
 brlcad_add_test(NAME bg_aabb_ray COMMAND bg_aabb_ray)
 
+brlcad_addexec(bg_test_skeleton skeleton.c "${BG_TEST_LIBS}" TEST)
+brlcad_add_test(NAME bg_skeleton COMMAND bg_test_skeleton)
+
 brlcad_addexec(bg_spsr spsr.cpp "${BG_TEST_LIBS}" TEST)
 
 brlcad_add_test(NAME bg_spsr COMMAND bg_spsr)

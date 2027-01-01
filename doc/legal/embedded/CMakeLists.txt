@@ -26,6 +26,7 @@ brlcad_manage_files(gif_load.txt               ${DOC_DIR}/legal/embedded TRIGGER
 brlcad_manage_files(osifont.txt                ${DOC_DIR}/legal/embedded TRIGGER librt)
 brlcad_manage_files(fort.txt                   ${DOC_DIR}/legal/embedded TRIGGER libbu)
 brlcad_manage_files(gecode.txt                 ${DOC_DIR}/legal/embedded TRIGGER librt)
+brlcad_manage_files(gel.txt                    ${DOC_DIR}/legal/embedded TRIGGER libbg)
 brlcad_manage_files(geogram.txt                ${DOC_DIR}/legal/embedded TRIGGER libbg)
 brlcad_manage_files(gdal_gcv_plugin1.txt       ${DOC_DIR}/legal/embedded TRIGGER libgcv)
 brlcad_manage_files(gdal_gcv_plugin2.txt       ${DOC_DIR}/legal/embedded TRIGGER libgcv)

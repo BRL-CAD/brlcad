@@ -606,6 +606,40 @@ bg_trimesh_pca_equal(
 
 
 
+/** Curve skeleton of one connected, indexed triangle mesh.
+ * Node i has neighbors[offsets[i] ... offsets[i+1]-1]. Each undirected
+ * link is stored both ways. owner[v] is the node assigned to input
+ * vertex v. Each ordinary node is the centroid of its assigned points.
+ * radii[i] estimates local size using their upper median distance from
+ * that centroid. Inserted junctions have no assigned vertices and use
+ * weighted averages of neighboring nodes and radii. These are curve
+ * skeleton estimates, without any guarantee of inscribed spheres.
+ */
+struct bg_skeleton {
+    size_t node_count;
+    point_t *nodes;
+    fastf_t *radii;
+    size_t *offsets;
+    int *neighbors;
+    int *owner;
+};
+#define BG_SKELETON_INIT {0, NULL, NULL, NULL, NULL, NULL}
+
+/** Estimate a curve skeleton using local separators. Supply an empty
+ * BG_SKELETON_INIT result, n_faces triples of zero-based indices and
+ * n_points finite points. Boundaries are allowed. Returns 0 on success,
+ * -1 for invalid input or no complete assignment. Failure leaves the
+ * result unchanged.
+ */
+BG_EXPORT extern int
+bg_trimesh_skeletonize(struct bg_skeleton *out, const int *faces, int n_faces,
+	const point_t *points, int n_points);
+
+/** Release all arrays and reset the result for reuse. */
+BG_EXPORT extern void
+bg_skeleton_free(struct bg_skeleton *skeleton);
+
+
 /** Indexed sheet with zero-based provenance.  Each faces[] index addresses
  * vertex_sources[], which indexes the original point array.  face_sources[]
  * indexes the original faces, including for children of a subdivided face.
