@@ -70,6 +70,7 @@ volatile bu_sig_t interrupt_signal_func[INTERRUPT_MAX_SIGNUM] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
+static volatile sig_atomic_t interrupt_suspend_depth = 0;
 
 /* temporary signal handler to detect when a signal that has been
  * suspended is raised.
@@ -156,6 +157,10 @@ int
 bu_interrupt_suspend(void)
 {
     int ret = 0;
+    if(interrupt_suspend_depth > 0) {
+        interrupt_suspend_depth++;
+        return 0;
+    }
 
 #ifdef SIGINT
     ret += interrupt_suspend_signal(SIGINT);
@@ -171,9 +176,10 @@ bu_interrupt_suspend(void)
 #endif
 
     /* should do something sensible on Windows here */
+    interrupt_suspend_depth = 1;
 
     if (ret > 0)
-	return 1;
+	    return 1;
     return 0;
 }
 
@@ -182,6 +188,14 @@ int
 bu_interrupt_restore(void)
 {
     int ret = 0;
+
+    if(interrupt_suspend_depth == 0) {
+        return 1;
+    }
+    
+    if(--interrupt_suspend_depth > 0) {
+        return 0;
+    }
 
 #ifdef SIGINT
     ret += interrupt_restore_signal(SIGINT);
