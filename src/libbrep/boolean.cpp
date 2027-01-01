@@ -2923,12 +2923,14 @@ struct BooleanBoundarySection {
 	return false;
     }
 
-    // A fresh polyline can weave across an edge fitted in an earlier
-    // operation. Allow for both approximations only when the operands
-    // have the same two supports and their complete edges agree to
-    // roundoff. The section must also end at the same two vertices.
-    bool shares_native_rim(const BooleanBoundarySection &other) const
+    // A new section and a previous Boolean edge each have their own
+    // fit error. Use their combined budget only between the same two
+    // endpoints and only with independent evidence of shared support.
+    const ON_BrepTrim *fitted_rim_mate() const
     {
+	const auto *loop = face.OuterLoop();
+	if (!loop)
+	    return nullptr;
 	const ON_3dPoint start = model.PointAtStart(), end = model.PointAtEnd();
 	const double roundoff = boolean_coordinate_roundoff_tolerance(model.BoundingBox());
 	const double fit_limit = INTERSECTION_TOL + boolean_ssi_tolerance;
@@ -2939,18 +2941,20 @@ struct BooleanBoundarySection {
 		return false;
 	    return boolean_curves_match(model, edge, fit_limit, BooleanCurveMatch::SharedBoundary);
 	};
-	const auto rim = [&](const BooleanBoundarySection &side) -> const ON_BrepEdge * {
-	    const auto *loop = side.face.OuterLoop();
-	    if (!loop)
-		return nullptr;
-	    const auto *mate = boolean_opposite_trim(boolean_polygonal_rim(*loop, model, fit_limit, matches));
-	    if (!mate || !is_same_surface(mate->SurfaceOf(), side.peer.SurfaceOf(), nullptr, ON_ZERO_TOLERANCE))
-		return nullptr;
-	    return mate->Edge();
-	};
-	const auto *first = rim(*this);
-	const auto *second = first ? rim(other) : nullptr;
-	return second && brep_curves_coincident(*first, *second, roundoff);
+	return boolean_opposite_trim(boolean_polygonal_rim(*loop, model, fit_limit, matches));
+    }
+
+    // Suppressing the cut on both operands requires both supports
+    // and both complete native edges to agree at roundoff.
+    bool shares_native_rim(const BooleanBoundarySection &other) const
+    {
+	const auto *first = fitted_rim_mate();
+	if (!first || !is_same_surface(first->SurfaceOf(), peer.SurfaceOf(), nullptr, ON_ZERO_TOLERANCE))
+	    return false;
+	const auto *second = other.fitted_rim_mate();
+	return second && is_same_surface(second->SurfaceOf(), face.SurfaceOf(), nullptr, ON_ZERO_TOLERANCE) &&
+	    brep_curves_coincident(*first->Edge(), *second->Edge(),
+		boolean_coordinate_roundoff_tolerance(model.BoundingBox()));
     }
 
     bool shares_support(const ON_BrepTrim &mate) const
@@ -3052,6 +3056,7 @@ struct BooleanBoundarySection {
 	    return false;
 	const auto neighbor = [&](int i) { return i == index || shared_wall(outer_mate(i)); };
 	if (!brep_curves_coincident(model, *other->Edge(), INTERSECTION_TOL) &&
+	    !(other->Edge()->Degree() == 1 && fitted_rim_mate() == other) &&
 	    !boolean_divided_rim(*face.OuterLoop(), index, model, INTERSECTION_TOL,
 		boolean_coordinate_roundoff_tolerance(model.BoundingBox()), neighbor)) {
 	    // A coarse section can overshoot a corner. Resolve both

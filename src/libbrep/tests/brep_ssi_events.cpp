@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <utility>
 #include <vector>
@@ -5810,6 +5811,15 @@ check_newton_steps()
     using brep_newton::Matrix;
     // A one-ulp pivot can be significant in a compressed chart.
     const double gap = std::nextafter(1.0, 2.0) - 1.0;
+    using brep_newton::Projection;
+    using brep_newton::curve_projection;
+    if (curve_projection({1, 2, 0}, {1, 2 + 2 * gap, 2}) != Projection::YZ ||
+	curve_projection({1, 2 + 2 * gap, 2}, {1, 2, 0}) != Projection::YZ ||
+	curve_projection({1e200, 0, 0}, {0, gap, 1}) != Projection::XZ ||
+	curve_projection({1, 0, 0}, {0, 1, 2}) != Projection::XY) {
+	bu_log("Incorrect projection for a curve intersection\n");
+	return 1;
+    }
     Matrix<2, 2> chart = {{{1.0, 1.0}, {1.0, 1.0 + gap}}};
     const Matrix<2, 1> offset = {{{0.0}, {gap}}};
     Matrix<2, 1> uv;
@@ -5841,7 +5851,8 @@ check_newton_steps()
     Matrix<3, 4> pair = {{{0, 0, 2, 0}, {3, 0, 0, 0}, {0, 1, 0, 1}}};
     const Matrix<3, 1> separation = {{{4}, {9}, {8}}};
     Matrix<4, 1> correction;
-    if (!brep_newton::step(pair, separation, correction) ||
+    using brep_newton::SurfaceStep;
+    if (brep_newton::surface_step(pair, separation, correction, true) != SurfaceStep::Gram ||
 	!ON_NearZero(correction[0][0] - 3.0) || !ON_NearZero(correction[1][0] - 4.0) ||
 	!ON_NearZero(correction[2][0] - 2.0) || !ON_NearZero(correction[3][0] - 4.0)) {
 	bu_log("Incorrect surface-surface correction\n");
@@ -5849,9 +5860,23 @@ check_newton_steps()
     }
     // A repeated row whose squared length (197) has the same issue.
     pair = {{{14, 1, 0, 0}, {0, 0, 1, 0}, {14, 1, 0, 0}}};
-    if (brep_newton::step(pair, separation, correction)) {
+    if (brep_newton::surface_step(pair, separation, correction, true) != SurfaceStep::Failed) {
 	bu_log("Accepted a rank-deficient surface intersection step\n");
 	return 1;
+    }
+    // These planes differ by a slope whose square rounds away in
+    // the Gram matrix. The minimum-norm correction has both v's -1.
+    const double slope = std::sqrt(std::numeric_limits<double>::epsilon());
+    for (double h : {slope, -slope}) {
+	pair = {{{1, 0, -1, 0}, {0, 1, 0, -1}, {0, 1, 0, -1 - h}}};
+	const Matrix<3, 1> gap_vector = {{{0}, {0}, {h}}};
+	if (brep_newton::surface_step(pair, gap_vector, correction, true) != SurfaceStep::QR ||
+	    !ON_NearZero(correction[0][0]) || !ON_NearZero(correction[2][0]) ||
+	    !ON_NearZero(correction[1][0] + 1.0, 4.0 * slope) ||
+	    !ON_NearZero(correction[3][0] + 1.0, 4.0 * slope)) {
+	    bu_log("Lost a shallow plane crossing with slope %.17g\n", h);
+	    return 1;
+	}
     }
     return 0;
 }

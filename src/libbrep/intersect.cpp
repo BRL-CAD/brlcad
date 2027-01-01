@@ -1144,7 +1144,8 @@ ON_Intersect(const ON_3dPoint &pointA,
  */
 
 static void
-newton_cci(double &t_a, double &t_b, const ON_Curve *curveA, const ON_Curve *curveB, double isect_tol)
+newton_cci(double &t_a, double &t_b, const ON_Curve *curveA, const ON_Curve *curveB,
+    const ON_Interval &part_a, const ON_Interval &part_b, double isect_tol)
 {
     // Equations:
     //   x_a(t_a) - x_b(t_b) = 0 (1)
@@ -1165,8 +1166,8 @@ newton_cci(double &t_a, double &t_b, const ON_Curve *curveA, const ON_Curve *cur
 	   && iteration++ < CCI_MAX_ITERATIONS) {
 	last_t_a = t_a, last_t_b = t_b;
 	ON_3dVector derivA, derivB;
-	curveA->Ev1Der(t_a, pointA, derivA);
-	curveB->Ev1Der(t_b, pointB, derivB);
+	if (!curveA->Ev1Der(t_a, pointA, derivA) || !curveB->Ev1Der(t_b, pointB, derivB))
+	    break;
 	brep_newton::Matrix<2, 1> delta;
 	const auto projected_step = [&](int i, int k) {
 	    const brep_newton::Matrix<2, 2> j = {{
@@ -1177,6 +1178,23 @@ newton_cci(double &t_a, double &t_b, const ON_Curve *curveA, const ON_Curve *cur
 	    }};
 	    return brep_newton::step(j, f, delta);
 	};
+	using brep_newton::Projection;
+	const auto plane = brep_newton::curve_projection({derivA.x, derivA.y, derivA.z},
+	    {derivB.x, derivB.y, derivB.z});
+	if (plane != Projection::XY && projected_step(plane == Projection::XZ ? 0 : 1, 2)) {
+	    // Switching planes can select a different crossing. Only
+	    // take a local correction that improves all three coordinates
+	    // together. Otherwise keep the original projection order.
+	    const double a = t_a - delta[0][0], b = t_b - delta[1][0];
+	    ON_3dPoint p, q;
+	    if (part_a.Includes(a) && part_b.Includes(b) &&
+		curveA->EvPoint(a, p) && curveB->EvPoint(b, q) &&
+		p.IsValid() && q.IsValid() && p.DistanceTo(q) < pointA.DistanceTo(pointB)) {
+		t_a = a;
+		t_b = b;
+		continue;
+	    }
+	}
 	if (!projected_step(0, 1) && !projected_step(0, 2) && !projected_step(1, 2))
 	    break;
 	t_a -= delta[0][0];
@@ -3143,9 +3161,9 @@ ON_Intersect(const ON_Curve *curveA,
 	    const ON_Curve *a = polylineA ? i->first->m_curve : curveA;
 	    const ON_Curve *b = polylineB ? i->second->m_curve : curveB;
 	    double t_a1 = i->first->m_t.Min(), t_b1 = i->second->m_t.Min();
-	    newton_cci(t_a1, t_b1, a, b, isect_tol);
+	    newton_cci(t_a1, t_b1, a, b, i->first->m_t, i->second->m_t, isect_tol);
 	    double t_a2 = i->first->m_t.Max(), t_b2 = i->second->m_t.Max();
-	    newton_cci(t_a2, t_b2, a, b, isect_tol);
+	    newton_cci(t_a2, t_b2, a, b, i->first->m_t, i->second->m_t, isect_tol);
 	    if (std::isnan(t_a1) || std::isnan(t_b1)) {
 		// the first iteration result is not sufficient
 		std::swap(t_a1, t_a2);
@@ -4627,7 +4645,7 @@ add_points_to_closed_seams(
 }
 
 
-enum class SSIStepMetric { Native, Normalized };
+enum class SSISolve { Native, Normalized, PivotedQR };
 
 
 // Reserve most of the distance budget for the chord joining two
@@ -4638,7 +4656,7 @@ static constexpr double SSI_SOLVE_FRACTION = 0.25;
 static bool
 solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
     const ON_Surface *surfA, const ON_Surface *surfB, double isect_tol,
-    SSIStepMetric metric)
+    SSISolve method)
 {
     ON_3dPoint pointA, pointB;
 
@@ -4653,7 +4671,7 @@ solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
     // The pseudoinverse minimizes the length of the parameter step.
     // To measure that step in fractions of the domains, scale the
     // Jacobian columns and map the correction back to native UV.
-    const bool normalized = metric == SSIStepMetric::Normalized;
+    const bool normalized = method != SSISolve::Native;
     const double au = normalized ? surfA->Domain(0).Length() : 1.0;
     const double av = normalized ? surfA->Domain(1).Length() : 1.0;
     const double bu = normalized ? surfB->Domain(0).Length() : 1.0;
@@ -4673,13 +4691,25 @@ solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
 	    j[i][3] = -deriv_vB[i] * bv;
 	    f[i][0] = pointA[i] - pointB[i];
 	}
-	if (!brep_newton::step(j, f, delta)) {
+	const auto step = brep_newton::surface_step(j, f, delta, method == SSISolve::PivotedQR);
+	if (step == brep_newton::SurfaceStep::Failed)
 	    break;
+	const double u = uA - delta[0][0] * au, v = vA - delta[1][0] * av;
+	const double s = uB - delta[2][0] * bu, t = vB - delta[3][0] * bv;
+	if (step == brep_newton::SurfaceStep::QR) {
+	    // A reliable linear solve can still jump off the patch or
+	    // increase the nonlinear residual near a grazing contact.
+	    ON_3dPoint a, b;
+	    if (!surfA->Domain(0).Includes(u) || !surfA->Domain(1).Includes(v) ||
+		!surfB->Domain(0).Includes(s) || !surfB->Domain(1).Includes(t) ||
+		!surfA->EvPoint(u, v, a) || !surfB->EvPoint(s, t, b) ||
+		!a.IsValid() || !b.IsValid() || !(a.DistanceTo(b) < pointA.DistanceTo(pointB)))
+		break;
 	}
-	uA -= delta[0][0] * au;
-	vA -= delta[1][0] * av;
-	uB -= delta[2][0] * bu;
-	vB -= delta[3][0] * bv;
+	uA = u;
+	vA = v;
+	uB = s;
+	vB = t;
 	if (fabs(delta[0][0]) + fabs(delta[1][0]) +
 	    fabs(delta[2][0]) + fabs(delta[3][0]) <= ON_ZERO_TOLERANCE)
 	    break;
@@ -4704,13 +4734,13 @@ solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
 static bool
 newton_ssi(double &uA, double &vA, double &uB, double &vB,
     const ON_Surface *surfA, const ON_Surface *surfB, double isect_tol,
-    SSIStepMetric metric = SSIStepMetric::Native)
+    SSISolve method = SSISolve::Native)
 {
     const ON_3dPoint a = surfA->PointAt(uA, vA);
     const ON_3dPoint b = surfB->PointAt(uB, vB);
     const double gap = a.DistanceTo(b);
     if (!(gap < isect_tol))
-	return solve_ssi_parameters(uA, vA, uB, vB, surfA, surfB, isect_tol, metric);
+	return solve_ssi_parameters(uA, vA, uB, vB, surfA, surfB, isect_tol, method);
 
     // At shallow crossings the positional error can approach the
     // residual divided by the sine of the crossing angle. Keep an
@@ -4723,7 +4753,7 @@ newton_ssi(double &uA, double &vA, double &uB, double &vB,
     if (!(slope > std::sin(ANGLE_TOL)) || gap < SSI_SOLVE_FRACTION * isect_tol * slope)
 	return true;
     double u = uA, v = vA, s = uB, t = vB;
-    if (solve_ssi_parameters(u, v, s, t, surfA, surfB, gap, metric) &&
+    if (solve_ssi_parameters(u, v, s, t, surfA, surfB, gap, method) &&
 	surfA->PointAt(u, v).DistanceTo(a) <= isect_tol / slope &&
 	surfB->PointAt(s, t).DistanceTo(b) <= isect_tol / slope) {
 	uA = u;
@@ -4757,13 +4787,27 @@ refine_ssi_seed(ON_2dPoint &a, ON_2dPoint &b,
     if (distance <= 1.0)
 	return true;
 
-    ON_2dPoint uv = seedA, st = seedB;
-    if (!newton_ssi(uv.x, uv.y, st.x, st.y, surfA, surfB, tolerance,
-	    SSIStepMetric::Normalized) || motion(uv, st) >= distance)
-	return found;
-    a = uv;
-    b = st;
-    return true;
+    // On nearly coincident surfaces two accurate solves can select
+    // different branches. Preserve a successful solve in either
+    // metric. Only recover a failed seed with QR in domain fractions,
+    // and require the new point to stay within one subdivision cell.
+    for (const auto method : {SSISolve::Normalized, SSISolve::PivotedQR}) {
+	ON_2dPoint uv = seedA, st = seedB;
+	if (!newton_ssi(uv.x, uv.y, st.x, st.y, surfA, surfB, tolerance, method)) {
+	    if (found)
+		return true;
+	    continue;
+	}
+	const double travel = motion(uv, st);
+	if (method == SSISolve::PivotedQR && !(travel <= 1.0))
+	    return false;
+	if (travel >= distance)
+	    return found;
+	a = uv;
+	b = st;
+	return true;
+    }
+    return false;
 }
 
 
