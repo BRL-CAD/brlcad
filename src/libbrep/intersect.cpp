@@ -3139,11 +3139,42 @@ ON_Intersect(const ON_Curve *curveA,
 		continue;
 	    }
 
+	    double u = domainA.ParameterAt(ta), v = domainB.ParameterAt(tb);
+	    ON_3dPoint p = lineA.PointAt(ta), q = lineB.PointAt(tb);
+	    // Subcurve uses IsLinear() at ON_ZERO_TOLERANCE. A tighter
+	    // query can resolve the bow of either chord. Test each side
+	    // independently: a larger offset on the other curve can be
+	    // caused by nonuniform speed and gives no evidence of a bow.
+	    const auto resolved_bow = [isect_tol](const ON_Curve &curve, double t, const ON_3dPoint &hit) {
+		const double error = curve.PointAt(t).DistanceTo(hit);
+		return error > isect_tol && error <= ON_ZERO_TOLERANCE;
+	    };
+	    // Within the chord's uncertainty of a native end the same
+	    // correction can cross the corner onto a different trim.
+	    const auto interior = [](const ON_Curve &curve, const ON_3dPoint &hit) {
+		return hit.DistanceTo(curve.PointAtStart()) > ON_ZERO_TOLERANCE &&
+		    hit.DistanceTo(curve.PointAtEnd()) > ON_ZERO_TOLERANCE;
+	    };
+	    if (isect_tol < ON_ZERO_TOLERANCE &&
+		(resolved_bow(*curveA, u, p) || resolved_bow(*curveB, v, q)) &&
+		interior(*curveA, p) && interior(*curveB, q)) {
+		double s = u, t = v;
+		newton_cci(s, t, curveA, curveB, domainA, domainB, isect_tol);
+		if (domainA.Includes(s) && domainB.Includes(t)) {
+		    const auto a_hit = curveA->PointAt(s), b_hit = curveB->PointAt(t);
+		    if (a_hit.DistanceTo(b_hit) <= isect_tol) {
+			u = s;
+			v = t;
+			p = a_hit;
+			q = b_hit;
+		    }
+		}
+	    }
 	    XEventProxy event(ON_X_EVENT::ccx_point);
-	    event.SetAPoint(lineA.PointAt(ta));
-	    event.SetBPoint(lineB.PointAt(tb));
-	    event.SetACurveParameter(domainA.ParameterAt(ta));
-	    event.SetBCurveParameter(domainB.ParameterAt(tb));
+	    event.SetAPoint(p);
+	    event.SetBPoint(q);
+	    event.SetACurveParameter(u);
+	    event.SetBCurveParameter(v);
 	    tmp_x.Append(event.Event());
 	} else {
 	    // They are not both linear.
@@ -14937,6 +14968,153 @@ translated_profiles(const ON_Surface *first, const ON_Surface *second,
 }
 
 
+// Two crossing elliptical strips can taper along their common
+// normal. In the plane perpendicular to that normal the two signed
+// radial coordinates determine both ruling heights by a linear solve.
+struct TaperRail : Rail {
+    const ON_NurbsSurface *surface;
+    ON_3dVector ruling;
+    double radius, slope;
+    double station, own_scale, peer_scale;
+
+    bool load(const ON_NurbsSurface &input, double roundoff)
+    {
+	surface = &input;
+	Rail top;
+	if (!Rail::load(*surface, 0, roundoff) || !top.load(*surface, 1, roundoff) ||
+	    (top.a - a).Length() > roundoff)
+	    return false;
+	ruling = top.center - center;
+	radius = b.Length();
+	const double end_radius = top.b.Length();
+	slope = end_radius - radius;
+	return radius > roundoff && end_radius > roundoff &&
+	    (top.b - (end_radius / radius) * b).Length() <= roundoff;
+    }
+
+    bool project(const TaperRail &other, const ON_3dVector &normal, double roundoff)
+    {
+	if (ON_CrossProduct(b, normal).Length() > roundoff || std::fabs(a * normal) > roundoff)
+	    return false;
+	const ON_3dVector dual = ON_CrossProduct(other.ruling, normal);
+	const double divisor = dual * ruling;
+	if (std::fabs(divisor) <= roundoff * dual.Length())
+	    return false;
+	station = (other.center - center) * dual / divisor;
+	own_scale = -(a * dual) / divisor;
+	peer_scale = (other.a * dual) / divisor;
+	// No section may run off a finite end.
+	return std::min(station, 1.0 - station) > std::fabs(own_scale) + std::fabs(peer_scale) +
+	    roundoff * dual.Length() / std::fabs(divisor);
+    }
+
+    double height(double u, double v) const { return station + own_scale*u + peer_scale*v; }
+    double width(double u, double v) const { return radius + slope*height(u, v); }
+    double variation() const { return std::fabs(slope) * (std::fabs(own_scale) + std::fabs(peer_scale)); }
+
+    // The smaller profile supplies its angle. At fixed cosine u,
+    // intersect this rail's width times sqrt(1-v^2) with the other
+    // rail's linear height in v. On either half this is strictly
+    // concave for the shallow slopes admitted below. Its endpoint
+    // signs bracket a single crossing. Factor the difference of
+    // squares to retain the separation near a turn.
+    double branch_cosine(const TaperRail &other, double u, double sine, int side) const
+    {
+	double lo = std::fabs(u), hi = 1.0;
+	while (hi - lo > ON_EPSILON) {
+	    const double mid = 0.5 * (lo + hi);
+	    const double small = other.width(u, side * mid);
+	    const double large = width(side * mid, u);
+	    if ((mid - std::fabs(u)) * (mid + std::fabs(u)) * large * large <
+		(large - small) * (large + small) * sine * sine)
+		lo = mid;
+	    else
+		hi = mid;
+	}
+	return side * (0.5 * (lo + hi));
+    }
+
+    ON_3dPoint uv(double u, double sine, double v, int bank) const
+    {
+	const double fraction = quadrant_fraction(u, sine);
+	return ON_3dPoint(surface->Domain(0).ParameterAt(bank > 0 ? fraction : 1.0 - fraction),
+	    surface->Domain(1).ParameterAt(height(u, v)), 0.0);
+    }
+};
+
+
+static bool
+crossed_tapers(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const auto *left = elliptical_strip(first);
+    const auto *right = elliptical_strip(second);
+    if (!left || !right)
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*first), ruled_coordinate_scale(*second));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    TaperRail a, b;
+    if (!a.load(*left, roundoff) || !b.load(*right, roundoff) ||
+	(std::fabs(a.slope) <= roundoff && std::fabs(b.slope) <= roundoff))
+	return false;
+    ON_3dVector normal = ON_CrossProduct(a.ruling, b.ruling);
+    if (!normal.Unitize() || std::fabs((a.center - b.center) * normal) > roundoff ||
+	!a.project(b, normal, roundoff) || !b.project(a, normal, roundoff))
+	return false;
+
+    const SectionFit fit(*first, *second, tolerance);
+    const double difference = b.width(0, 0) - a.width(0, 0);
+    const bool flip = difference < 0.0;
+    if (flip)
+	std::swap(a, b);
+    const double variation = a.variation() + b.variation();
+    const bool contact = std::fabs(difference) <= roundoff;
+    // At a common support the two arcs meet. Use the limiting
+    // branches only if the width error over the entire crossing
+    // fits inside the lift allowance.
+    if (contact) {
+	if (variation + roundoff >= fit.tolerance)
+	    return false;
+    } else if (std::fabs(difference) <= variation + roundoff) {
+	return false;
+    }
+    // For width w(v), the curvature numerator is
+    // -w(v) - 2*w'(v)*v*(1-v^2). Bound it over the full rail.
+    if (b.width(0, 0) - b.variation() <= 2.0 * std::fabs(b.slope * b.own_scale))
+	return false;
+
+    // Each half turn has a single sign of sine. Assign both seam
+    // copies from that sign, including at a shared endpoint.
+    const int sense = a.b * b.b > 0.0 ? 1 : -1;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int bank : {-1, 1}) {
+	for (int side : {-1, 1}) {
+	    const auto sample = [&](double angle) -> Sample {
+		const double u = EQUAL(angle, M_PI_2) ? 0.0 : std::cos(angle);
+		const double sine = angle >= ON_PI ? 0.0 : std::sin(angle);
+		double v = side * std::fabs(u);
+		double other = sine;
+		if (!contact && sine > 0.0) {
+		    v = b.branch_cosine(a, u, sine, side);
+		    other = sine * a.width(u, v) / b.width(v, u);
+		}
+		const auto p = a.uv(u, sine, v, bank);
+		const auto q = b.uv(v, other, u, bank * sense);
+		const auto model = a.surface->PointAt(p.x, p.y);
+		return flip ? Sample{model, q, p} : Sample{model, p, q};
+	    };
+	    if (contact) {
+		if (!fit.append(pending, ON_Interval(0.0, M_PI_2), sample, 0.5) ||
+		    !fit.append(pending, ON_Interval(M_PI_2, ON_PI), sample, 0.5))
+		    return false;
+	    } else if (!fit.append(pending, ON_Interval(0.0, ON_PI), sample, 0.5))
+		return false;
+	}
+    }
+    return append_section_events(events, pending);
+}
+
+
 struct Section {
     Profile first, second;
     ON_3dVector normal;
@@ -17830,6 +18008,7 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 	separated_by_ruled_rim(face_a, face_b, tolerance) ||
 	separated_by_ruled_rim(face_b, face_a, tolerance) ||
 	elliptical_sections::crossed_extrusions(first, second, events, tolerance) ||
+	elliptical_sections::crossed_tapers(first, second, events, tolerance) ||
 	trimmed_ruled_faces_separated(face_a, face_b, tolerance))
 	return true;
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;

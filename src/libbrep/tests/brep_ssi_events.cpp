@@ -339,6 +339,41 @@ check_sampled_section()
 }
 
 
+// The middle control is within IsLinear's default tolerance but
+// the crossing at the midpoint is two query tolerances off the chord.
+// Uneven spacing on the straight cut must not mask that discrepancy.
+static int
+check_section_chord_parameters()
+{
+    ON_NurbsCurve rim(2, false, 3, 3), cut(2, false, 3, 3);
+    const double tolerance = ON_ZERO_TOLERANCE / 8.0;
+    const ON_3dPoint crossing(0.5, 2.0 * tolerance, 0.0);
+    if (!rim.MakeClampedUniformKnotVector() ||
+	!rim.SetCV(0, ON_3dPoint(0, 0, 0)) ||
+	!rim.SetCV(1, ON_3dPoint(crossing.x, 2.0 * crossing.y, 0)) ||
+	!rim.SetCV(2, ON_3dPoint(1, 0, 0)) ||
+	!cut.MakeClampedUniformKnotVector() ||
+	!cut.SetCV(0, ON_3dPoint(crossing.x, -1, 0)) ||
+	!cut.SetCV(1, ON_3dPoint(crossing.x, -0.5, 0)) ||
+	!cut.SetCV(2, ON_3dPoint(crossing.x, 1, 0)))
+	return 1;
+    for (bool swap : {false, true}) {
+	const ON_Curve *a = &rim, *b = &cut;
+	if (swap)
+	    std::swap(a, b);
+	ON_SimpleArray<ON_X_EVENT> hits;
+	if (ON_Intersect(a, b, hits, tolerance) != 1 || hits.Count() != 1 ||
+	    hits[0].m_type != ON_X_EVENT::ccx_point ||
+	    a->PointAt(hits[0].m_a[0]).DistanceTo(crossing) > tolerance ||
+	    b->PointAt(hits[0].m_b[0]).DistanceTo(crossing) > tolerance) {
+	    bu_log("Section crossing lost its native trim parameters.\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 // Both extrusions start at the same parabola. Rational weights
 // concentrate the curvature in a small part of its parameter domain.
 // The surface samples agree even when the chords miss the rim.
@@ -1573,6 +1608,69 @@ check_mirrored_ruled_sections()
 	    }
 	    if (std::find(std::begin(found), std::end(found), false) != std::end(found))
 		return 1;
+	}
+    }
+    return 0;
+}
+
+
+// Equal base widths do not imply tangency at the crossing. Moving
+// the upright along the horizontal bar changes which profile turns
+// first. At the middle station both pairs of arcs share their tips.
+static int
+check_crossed_tapers()
+{
+    const double radius = 70.0;
+    const double length = 40.0 * radius;
+    const double taper = 0.1 * SSI_INTERSECTION_TOLERANCE;
+    const auto bar = [&](ON_Brep &brep, const ON_3dPoint &base, const ON_3dVector &axis) {
+	ON_NurbsSurface wall;
+	const ON_Plane frame(base, axis, ON_3dVector::YAxis);
+	ON_Plane top(frame);
+	top.Translate(length * frame.zaxis);
+	return loft_ellipses(wall, ON_Ellipse(frame, radius, radius),
+	    ON_Ellipse(top, radius, radius + taper), 0.0) && brep.NewFace(wall);
+    };
+    ON_Brep horizontal;
+    if (!bar(horizontal, ON_3dPoint(0, 0, length / 2), -ON_3dVector::ZAxis))
+	return 1;
+    for (double station : {0.25, 0.5, 0.75}) {
+	ON_Brep vertical;
+	if (!bar(vertical, ON_3dPoint(station * length, 0, 0), ON_3dVector::XAxis))
+	    return 1;
+	const bool contact = EQUAL(station, 0.5);
+	for (bool swap : {false, true}) {
+	    const auto &a = (swap ? vertical : horizontal).m_F[0];
+	    const auto &b = (swap ? horizontal : vertical).m_F[0];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!brep_boolean_supporting_sections(a, b, events, SSI_INTERSECTION_TOLERANCE) ||
+		events.Count() != (contact ? 8 : 4)) {
+		bu_log("Incomplete tapered crossing at station %g (swap %d)\n", station, swap);
+		return 1;
+	    }
+	    int ends[2][2] = {};
+	    for (int i = 0; i < events.Count(); ++i) {
+		const auto &event = events[i];
+		const auto *curve = event.m_curve3d;
+		if (event.m_type != ON_SSX_EVENT::ssx_transverse || !curve ||
+		    !event.m_curveA || !event.m_curveB || !coherent_ssi_event(event, &a, &b) ||
+		    !oriented_ssi_event(event, &a, &b, curve->Domain().Mid()))
+		    return 1;
+		for (const auto &p : {curve->PointAtStart(), curve->PointAtEnd()}) {
+		    if (contact && std::fabs(p.y) > radius / 2)
+			continue;
+		    const double x = p.x - station * length, z = p.z - length / 2;
+		    if (std::fabs(p.y) > SSI_FITTING_TOLERANCE ||
+			std::fabs(std::fabs(x) - radius) > SSI_FITTING_TOLERANCE ||
+			std::fabs(std::fabs(z) - radius) > SSI_FITTING_TOLERANCE)
+			return 1;
+		    ++ends[x > 0][z > 0];
+		}
+	    }
+	    for (const auto &row : ends)
+		for (int count : row)
+		    if (count != 2)
+			return 1;
 	}
     }
     return 0;
@@ -5893,7 +5991,8 @@ main(int, char *argv[])
     return check_newton_steps() + check_sample_order() + check_sampled_section() +
 	check_bicubic_plane_sections() +
 	check_section_knot(false) + check_section_knot(true) +
-	check_short_open_section() + check_curved_common_rim() +
+	check_short_open_section() + check_section_chord_parameters() +
+	check_curved_common_rim() +
 	check_affine_planar_events() + check_short_plane_section() +
 	check_shallow_plane_section() +
 	check_closed_ruled_rim() + check_bilinear_rim() +
@@ -5908,7 +6007,7 @@ main(int, char *argv[])
 	check_reflected_strips() +
 	check_crossing_conic_strips() +
 	check_mirrored_ruled_sections() +
-	check_taper_turn() +
+	check_taper_turn() + check_crossed_tapers() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_cylinder_sections() +
 	check_planar_revolution_events() + check_large_latitude() +

@@ -1051,25 +1051,24 @@ add_brep_boolean_success_case(
   --check-trim-loops --require-connected-fans --require-distinct-corners
 )
 
-# A uniform offset keeps the taper and can leave a closed but
-# incorrect subtraction. Check the inner radius through the picket
-# and the outer cutter radius through the gap in the rail.
-# When the bars form a subassembly, both the disjoint and bored
-# panel must retain their original outer dimensions.
+# At the crossing the rail is narrower than the picket. The intersection
+# takes the rail width and the union takes the picket width. Check the
+# original taper away from the crossing and both panel placements too.
 foreach(part grate notch overlap panel perforated)
-  set(interval "")
   if(part STREQUAL "grate")
-    set(interval --require-interval 0,-100,-500,0,1,0,75.000008,124.999992)
+    set(interval --require-interval 0,-100,-500,0,1,0,75.00000647619,124.99999352381)
   elseif(part STREQUAL "notch")
     set(interval --require-interval -350,0,0,1,0,0,50,325,375,1100)
+  elseif(part STREQUAL "overlap")
+    set(interval --require-interval 0,-100,0,0,1,0,75.00000571429,124.99999428571)
   elseif(part STREQUAL "panel")
     set(interval --require-interval 900,-100,0,0,1,0,50,150)
   elseif(part STREQUAL "perforated")
-    set(interval --require-interval 900,-100,0,0,1,0,50,75,125,150)
+    set(interval --require-interval 900,-100,0,0,1,0,50,75.00000266667,124.99999733333,150)
   endif()
   add_brep_boolean_success_case(
     brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
-    FIDELITY approximate TIMEOUT_SECONDS 60
+    FIDELITY exact TIMEOUT_SECONDS 60
     --require-trim-closure --require-material-match --ray-tolerance 0.000005
     --check-trim-loops --require-connected-fans --require-distinct-corners ${interval}
   )
@@ -4682,10 +4681,13 @@ add_section_test(comgeom/ADA073408 r120 8 exact)
 add_section_test(demo ant.p 10 exact)
 add_section_test(photo_holder karton.r 18 exact)
 
-# Each grille uses a bounded taper approximation. Check the original
-# and both placements independently of the surrounding masonry.
+# The taper changes the order of the two support radii along a bar.
+# Require the original walls and the clear spaces between the three
+# uprights and the two slightly inclined rails in each placement.
 foreach(grille IN ITEMS portcullis port1 port2)
-  add_section_test(castle ${grille} 27 approximate)
+  add_section_test(castle ${grille} ANY exact
+    --require-interval -100,0,1500,1,0,0,930.0000077,1069.9999923,1530.0000077,1669.9999923,2130.0000077,2269.9999923
+    --require-interval 1200,0,-100,0,0,1,929.999955246,1069.999939846,2129.999955246,2269.999939846)
 endforeach()
 
 # The CLINE chains have few hits even at this density. Their nominal
@@ -4805,9 +4807,10 @@ add_exact_corpus_test(chess/knight knight.r shared_sides 52 65536 TIMEOUT 360
   --require-interval -50,4,55,1,0,0,42.19979504347469,57.80020495652531
 )
 
-# The pillars meet the outer wall flush. Check both openings under
-# the arches, the projecting caps, and the keystone between them.
-add_exact_corpus_test(castle gshaft flush_supports 67 65536 TIMEOUT 150
+# Resolving crossings near the ends of the arch trims can subdivide
+# the wall differently. Check both cap clearances, the flush pillars
+# and the keystone independently of those partitions.
+add_exact_corpus_test(castle gshaft flush_supports ANY 65536 TIMEOUT 150
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans
   --require-interval 1400,4400,-1,0,0,1,1,3001.000045,3001.00005542635,7001
@@ -4818,7 +4821,6 @@ add_exact_corpus_test(castle gshaft flush_supports 67 65536 TIMEOUT 150
 
 # Joining the grilles before completing the masonry split the
 # supports under the pillars. Check both pillars and both grilles.
-# The near-cylindrical bars use the bounded taper approximation.
 brlcad_add_test(
   NAME brep_corpus_castle_gatehouse
   COMMAND test_brep_corpus
@@ -4826,7 +4828,7 @@ brlcad_add_test(
     --component gatehouse
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_castle_gatehouse.csv
     --rays 65536 --timeout-ms 300000 --ray-tolerance 0.000005
-    --require-semantic-pass --require-material-match --require-fidelity approximate
+    --require-semantic-pass --require-material-match --require-fidelity exact
     --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
     --require-interval 1500,0,2200,0,1,0,3100,6700
     --require-interval 4350,0,2200,0,1,0,3100,6700
@@ -4836,7 +4838,7 @@ set_tests_properties(brep_corpus_castle_gatehouse PROPERTIES TIMEOUT 315)
 
 # Assemble the towers, walls and floor before joining the gatehouse.
 # The nested gatehouse still needs its own planar group and local
-# grille bounds. The back wall has a window whose sill is at 2200.
+# grille cuts. The back wall has a window whose sill is at 2200.
 # Probe both grilles on either side of the sill, then both pillars,
 # the cap and the step where the base meets the short wall.
 brlcad_add_test(
@@ -4846,7 +4848,7 @@ brlcad_add_test(
     --component castle
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_castle_assembly.csv
     --rays 65536 --timeout-ms 600000 --ray-tolerance 0.000005
-    --require-semantic-pass --require-material-match --require-fidelity approximate
+    --require-semantic-pass --require-material-match --require-fidelity exact
     --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
     --require-interval 8900,-2000,2199,0,1,0,4430.0000153,4569.9999847,7030.0000153,7169.9999847,16449.9993796901,16849.9995016901
     --require-interval 8900,-2000,2201,0,1,0,4430.0000153,4569.9999847,7030.0000153,7169.9999847

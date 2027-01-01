@@ -1414,13 +1414,17 @@ check_synchronized_lines()
     ON_LineCurve second(ON_2dPoint(0, 0), ON_2dPoint(0.125, 0));
     const double gap = ON_ZERO_TOLERANCE / 8.0;
     const ON_Interval span(gap, 1.0 - gap);
-    const bool refined = boolean_refined_line_section(&model, &first, &second,
-	INTERSECTION_TOL / 10.0);
+    const double refined_tol = INTERSECTION_TOL / 10.0;
+    const bool refined = boolean_refined_line_section(&model, &first, &second, refined_tol);
     if (!refined || boolean_refined_line_section(&model, &first, &second, INTERSECTION_TOL))
 	return 1;
-    for (auto *line : {&model, &first, &second}) {
-	if (!line->SetDomain(0.0, 1.0))
-	    return 1;
+    ON_NurbsCurve space, trace;
+    if (!model.SetDomain(0.0, 1.0) || !first.SetDomain(0.0, 1.0) || !second.SetDomain(0.0, 1.0) ||
+	model.GetNurbForm(space) != 1 || second.GetNurbForm(trace) != 1 ||
+	!boolean_refined_line_section(&space, &first, &trace, refined_tol))
+	return 1;
+    const ON_Curve *lines[] = {&model, &first, &second, &space, &trace};
+    for (const auto *line : lines) {
 	std::unique_ptr<ON_Curve> cut(boolean_resolved_interval(line, span, refined));
 	if (!cut || cut->Domain() != span || cut->Dimension() != line->Dimension() ||
 	    cut->PointAtStart().DistanceTo(line->PointAt(span.Min())) > ON_ZERO_TOLERANCE ||
@@ -1430,6 +1434,9 @@ check_synchronized_lines()
 	    return 1;
 	}
     }
+    // A polyline can turn at its interior knot.
+    if (!trace.InsertKnot(0.5, 1) || boolean_refined_line_section(&space, &first, &trace, refined_tol))
+	return 1;
     return 0;
 }
 

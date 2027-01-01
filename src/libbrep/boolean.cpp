@@ -7580,13 +7580,15 @@ get_subcurves_inside_faces(
 	    return false;
 	const auto &model = *event->m_curve3d;
 	const bool line = boolean_line_section(&model, event->m_curveA, event->m_curveB);
-	const double roundoff = line ? boolean_coordinate_roundoff_tolerance(model.BoundingBox()) : 0.0;
+	const bool refined = boolean_refined_line_section(&model, event->m_curveA,
+	    event->m_curveB, boolean_ssi_tolerance);
+	const double roundoff = line || refined ? boolean_coordinate_roundoff_tolerance(model.BoundingBox()) : 0.0;
 	bool displaced = false;
 	for (int end = 0; end < 2; ++end) {
 	    const double gap = fabs(part[end] - curve3d_domain[end]);
 	    if (gap > 0.0 && gap <= ON_SQRT_EPSILON) {
 		const double shift = model.PointAt(part[end]).DistanceTo(model.PointAt(curve3d_domain[end]));
-		if (shift > boolean_ssi_tolerance)
+		if (shift > boolean_ssi_tolerance || (refined && !line && shift > roundoff))
 		    return true;
 		// If both faces independently trim the same end to one point,
 		// snapping back to the supporting line loses their junction.
@@ -7729,9 +7731,11 @@ get_subcurves_inside_faces(
     const bool preserve_full_synchronized_event =
 	preserve_first_synchronized_curve || preserve_second_synchronized_curve;
 
+    // Only native lines use the short straight-section ownership rules.
+    // A linear NURBS may need a preserved end knot without owning a cut.
     const bool refined_line = first_synchronized && second_synchronized &&
-	boolean_refined_line_section(event->m_curve3d, event->m_curveA,
-	    event->m_curveB, boolean_ssi_tolerance);
+	boolean_ssi_tolerance < INTERSECTION_TOL &&
+	boolean_line_section(event->m_curve3d, event->m_curveA, event->m_curveB);
     const double tolerance = std::min(boolean_arc_tolerance, boolean_ssi_tolerance);
     for (size_t interval_index = 0;
 	 interval_index < merged_common_intervals.size(); ++interval_index)

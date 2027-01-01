@@ -57,7 +57,9 @@ function(check_exact_solid COMBINATION FACES)
   if(BREP_COMMAND_OUTPUT MATCHES "Retrying .*regularized")
     message(FATAL_ERROR "${COMBINATION} used perturbed operands: ${BREP_COMMAND_OUTPUT}")
   endif()
-  require_output("brep ${RESULT} info" "faces: +${FACES}[\r\n]")
+  if(NOT FACES STREQUAL "ANY")
+    require_output("brep ${RESULT} info" "faces: +${FACES}[\r\n]")
+  endif()
   require_output("brep ${RESULT} valid" "brep is valid")
   require_output("brep ${RESULT} solid" "brep is solid")
 endfunction()
@@ -156,12 +158,11 @@ foreach(region IN ITEMS r.rot428 r.rot128)
   check_exact_solid(${region} 27)
 endforeach()
 
-# The shallow tapers need a local union retry. A transform on the
-# combination is applied after the retry, so its scale must already
-# be included in the model-space displacement budget.
+# The two tapered bars now intersect on the original walls. Neither
+# placing nor scaling the combination should perturb a primitive.
 set(TEST_DB "${TEST_DIR}/tapers.g")
 file(COPY_FILE "${TAPER_DB}" "${TEST_DB}")
-check_retry_solid(grate.r 2)
+check_exact_solid(grate.r ANY)
 set(SCALE_MATRIX "1.5 0 0 0 0 1.5 0 0 0 0 1.5 0 0 0 0 1")
 execute_brep_command(
   "put retry_transformed comb region yes tree {l grate.r {${TRANSLATION_MATRIX}}}")
@@ -169,10 +170,10 @@ execute_brep_command(
   "put retry_scaled_nested comb region yes tree {l grate.r {${SCALE_MATRIX}}}")
 set(taper_checks --require-trim-closure --check-trim-loops --require-connected-fans
   --require-distinct-corners --ray-tolerance 0.000005)
-# Check the inscribed radius away from the rail under both transforms.
-check_retry_solid(retry_transformed 2)
-check_intervals(retry_transformed approximate ${taper_checks}
-  --require-interval 100,-100,-500,0,1,0,75.000008,124.999992)
-check_retry_solid(retry_scaled_nested 2)
-check_intervals(retry_scaled_nested approximate ${taper_checks}
-  --require-interval 0,-150,-750,0,1,0,112.500012,187.499988)
+# Probe the picket 200 mm along its 1050 mm axis before scaling.
+check_exact_solid(retry_transformed ANY)
+check_intervals(retry_transformed exact ${taper_checks}
+  --require-interval 100,-100,-500,0,1,0,75.00000647619,124.99999352381)
+check_exact_solid(retry_scaled_nested ANY)
+check_intervals(retry_scaled_nested exact ${taper_checks}
+  --require-interval 0,-150,-750,0,1,0,112.50000971429,187.49999028571)

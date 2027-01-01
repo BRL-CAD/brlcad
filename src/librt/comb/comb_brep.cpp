@@ -7028,10 +7028,12 @@ conv_tree(
 		const bool triple = terms.size() == 3;
 		if (group_clipped_joints(t, terms, dbip, tol, path, JointOrder::WallsFirst))
 		    alternate = join_union_terms(terms, path);
-		else if (!perturbed || triple) {
-		    // balanced_union consumes terms. Keep the existing retry
-		    // first and never try the same association twice.
-		    const auto *supported = !perturbed && !separate &&
+		else {
+		    // A child can recover a missing mate by displacing a
+		    // primitive. Its successful return still leaves the flush
+		    // supports eligible for the exact association. Inspect the
+		    // original terms before balanced_union consumes them.
+		    const auto *supported = !separate &&
 			state.failure.boolean_failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ?
 			supported_union(terms, dbip, tol, path) : nullptr;
 		    // Pairing from the left repeats (A u B) u C. With
@@ -7040,7 +7042,7 @@ conv_tree(
 		    if (triple && t->tr_b.tb_left->tr_op == OP_UNION) {
 			const auto *pair = join_union_terms({terms[1], terms[2]}, path);
 			alternate = join_union_terms({terms[0], pair}, path);
-		    } else {
+		    } else if (!perturbed || triple) {
 			const auto *balanced = balanced_union(terms, path);
 			if (balanced && !trees_identical(t, balanced))
 			    alternate = balanced;
@@ -7059,7 +7061,7 @@ conv_tree(
 		separate = reverse;
 	}
 	std::unique_ptr<ON_Brep> fallback;
-	if (perturbed && alternate)
+	if (perturbed && (alternate || separate))
 	    fallback.reset(ON_Brep::New(**b));
 	int status = ret;
 	const auto attempt = [&](const union tree *plan, const FlushSleeves *fit = nullptr) {

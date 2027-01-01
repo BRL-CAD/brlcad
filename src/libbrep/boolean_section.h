@@ -631,14 +631,24 @@ boolean_line_section(const ON_Curve *model, const ON_Curve *first, const ON_Curv
 }
 
 
-// Refinement keeps the actual boundary hits of a synchronized cut.
-// Splitting off the unused end of a line may snap one of those hits
-// back to a knot. Trim all three lines directly on the retry.
+// A ruled surface can supply an isocurve as a two-control NURBS
+// even when its mate is a line. Splitting off the unused end may
+// snap a resolved trim hit back to a knot on just one of the three
+// curves. Trim their synchronized intervals directly on refinement.
 inline bool
 boolean_refined_line_section(const ON_Curve *model, const ON_Curve *first,
     const ON_Curve *second, double tolerance)
 {
-    return tolerance < INTERSECTION_TOL && boolean_line_section(model, first, second);
+    if (tolerance >= INTERSECTION_TOL)
+	return false;
+    for (const auto *curve : {model, first, second}) {
+	if (ON_LineCurve::Cast(curve))
+	    continue;
+	const auto *line = ON_NurbsCurve::Cast(curve);
+	if (!line || line->Degree() != 1 || line->CVCount() != 2)
+	    return false;
+    }
+    return true;
 }
 
 
