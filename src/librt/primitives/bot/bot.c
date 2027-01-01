@@ -6328,34 +6328,70 @@ bot_kpt_end:
 
 
 
+/* Geometry validation uses a distance tolerance.  Keep it independent
+ * of the triangle filtering used to build the raytracing BVH. */
+static int
+bot_face_meets_tol(const fastf_t *a, const fastf_t *b, const fastf_t *c, const struct bn_tol *tol)
+{
+    vect_t ab, ac, bc, cross;
+    fastf_t longest_sq, cross_sq;
+
+    if (VINVALID(a) || VINVALID(b) || VINVALID(c))
+	return 0;
+
+    VSUB2(ab, b, a);
+    VSUB2(ac, c, a);
+    VSUB2(bc, c, b);
+    VCROSS(cross, ab, ac);
+    longest_sq = FMAX(MAGSQ(ab), FMAX(MAGSQ(ac), MAGSQ(bc)));
+    cross_sq = MAGSQ(cross);
+
+    /* Twice the area divided by the longest edge is the shortest
+     * altitude.  Compare squared lengths without a division. */
+    return isfinite(longest_sq) && isfinite(cross_sq) &&
+	cross_sq > 0.0 && cross_sq >= tol->dist_sq * longest_sq;
+}
+
+
 int
 rt_bot_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *ip, const struct bn_tol *tol)
 {
     struct rt_bot_internal *bot;
     int issues = 0;
     size_t i;
-    int not_solid = 0;
+    struct bn_tol defaults = BN_TOL_INIT_TOL;
+    int safe_indices = 1;
 
     RT_CK_DB_INTERNAL(ip);
     bot = (struct rt_bot_internal *)ip->idb_ptr;
     RT_BOT_CK_MAGIC(bot);
+    if (!tol)
+	tol = &defaults;
 
-    for (i = 0; i < bot->num_faces; i++) {
-        fastf_t curr_c[3];
-        fastf_t curr_b[6];
-        int ok = validate_bot_face(curr_c, curr_b, bot, i, tol);
-        if (!ok) {
-            issues |= 1;
-        }
+    if (!bot->num_faces || !bot->num_vertices || !bot->faces || !bot->vertices) {
+	issues |= 1;
+	safe_indices = 0;
+    }
+    for (i = 0; safe_indices && i < bot->num_faces; i++) {
+	const int *face = &bot->faces[3*i];
+	for (int j = 0; j < 3; j++) {
+	    if (face[j] < 0 || (size_t)face[j] >= bot->num_vertices) {
+		issues |= 1;
+		safe_indices = 0;
+		break;
+	    }
+	}
+	if (safe_indices && !bot_face_meets_tol(
+		&bot->vertices[3*(size_t)face[0]],
+		&bot->vertices[3*(size_t)face[1]],
+		&bot->vertices[3*(size_t)face[2]], tol))
+	    issues |= 1;
     }
 
-    /* Check manifold status if it's supposed to be a solid */
-    if (bot->mode == RT_BOT_SOLID) {
-        not_solid = bg_trimesh_solid2(bot->num_vertices, bot->num_faces, bot->vertices, bot->faces, NULL);
-        if (not_solid) {
-            issues |= 2;
-        }
-    }
+    /* If this is supposed to be a solid bot, verify that. */
+    if (safe_indices && bot->mode == RT_BOT_SOLID &&
+	bg_trimesh_solid2(bot->num_vertices, bot->num_faces, bot->vertices, bot->faces, NULL))
+	issues |= 2;
 
     if (issues && error_msg) {
         const char *comma = "";

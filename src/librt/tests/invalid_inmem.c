@@ -28,6 +28,7 @@
  */
 
 #include "common.h"
+#include <string.h>
 #include "vmath.h"
 #include "bu/app.h"
 #include "bu/vls.h"
@@ -297,6 +298,92 @@ int test_rhc(void) {
 }
 
 
+/* The small right triangle has a minimum altitude more than ten
+ * times the default distance tolerance.  Exercise cyclic vertex orders
+ * and two unit scales with the same physical distance tolerance. */
+static int
+test_bot_faces(void)
+{
+    struct rt_db_internal ip;
+    struct rt_bot_internal bot = {0};
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    struct bu_vls msg = BU_VLS_INIT_ZERO;
+    fastf_t vertices[9] = {0};
+    int indices[] = {0, 1, 2};
+    const double leg = 0.01;
+    const double scale = 1000.0;
+    int errors = 0;
+
+    RT_DB_INTERNAL_INIT(&ip);
+    ip.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    ip.idb_type = ID_BOT;
+    ip.idb_ptr = &bot;
+    ip.idb_meth = &OBJ[ID_BOT];
+    bot.magic = RT_BOT_INTERNAL_MAGIC;
+    bot.mode = RT_BOT_SURFACE;
+    bot.num_vertices = 3;
+    bot.num_faces = 1;
+    bot.vertices = vertices;
+    bot.faces = indices;
+
+    for (int pass = 0; pass < 2; pass++) {
+	double length = pass ? leg * scale : leg;
+	VSET(&vertices[3], length, 0, 0);
+	VSET(&vertices[6], 0, length, 0);
+	for (int first = 0; first < 3; first++) {
+	    for (int j = 0; j < 3; j++)
+		indices[j] = (first+j) % 3;
+	    if (ip.idb_meth->ft_validate(&msg, &ip, &tol)) {
+		bu_log("Valid BOT face rejected at scale %g\n", length);
+		errors++;
+	    }
+	}
+	/* All three edges are long, but the altitude is below tolerance. */
+	VSET(&vertices[6], length/2, tol.dist/2, 0);
+	if (!ip.idb_meth->ft_validate(&msg, &ip, &tol)) {
+	    bu_log("BOT validation missed sub-tolerance altitude\n");
+	    errors++;
+	}
+	tol.dist *= scale;
+	tol.dist_sq = tol.dist * tol.dist;
+    }
+
+    VSET(&vertices[6], 0, leg * scale, 0);
+    for (int pass = 0; pass < 2; pass++) {
+	bot.mode = pass ? RT_BOT_SOLID : RT_BOT_SURFACE;
+	for (int j = 0; j < 3; j++) {
+	    int saved = indices[j];
+	    for (int side = 0; side < 2; side++) {
+		indices[j] = side ? (int)bot.num_vertices : -1;
+		bu_vls_trunc(&msg, 0);
+		if (!ip.idb_meth->ft_validate(&msg, &ip, NULL) ||
+		    !strstr(bu_vls_cstr(&msg), "invalid_face")) {
+		    bu_log("BOT validation missed invalid vertex index %d\n", indices[j]);
+		    errors++;
+		}
+	    }
+	    indices[j] = saved;
+	}
+    }
+    bot.mode = RT_BOT_SURFACE;
+    VSET(&vertices[6], leg, 0, 0);
+    if (!ip.idb_meth->ft_validate(NULL, &ip, NULL))
+	errors++;
+    VSET(&vertices[6], 0, leg * scale, 0);
+    if (ip.idb_meth->ft_validate(NULL, &ip, NULL))
+	errors++;
+    bot.vertices = NULL;
+    if (!ip.idb_meth->ft_validate(NULL, &ip, NULL))
+	errors++;
+    bot.vertices = vertices;
+    bot.faces = NULL;
+    if (!ip.idb_meth->ft_validate(NULL, &ip, NULL))
+	errors++;
+    bu_vls_free(&msg);
+    return errors;
+}
+
+
 int test_bot(void) {
     struct rt_db_internal intern;
     struct rt_db_internal transformed;
@@ -346,6 +433,7 @@ int main(int UNUSED(argc), const char **argv) {
 
     bu_log("Testing BOT...\n");
     errors += test_bot();
+    errors += test_bot_faces();
 
     if (errors > 0) {
 	bu_log("FAILED\n");
