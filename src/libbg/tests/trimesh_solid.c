@@ -89,6 +89,8 @@ static int
 test_invalid_indices(void)
 {
     point_t points[] = {{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}};
+    /* C before C23 has no implicit point_t * to const point_t * conversion. */
+    const point_t *cpoints = (const point_t *)points;
     fastf_t *v = points[0];
     int good[] = {0,2,1, 0,1,3, 1,2,3, 2,0,3};
     const int expected_edges[] = {0, 1, 0, 2, 1, 2};
@@ -100,9 +102,9 @@ test_invalid_indices(void)
 	bg_trimesh_invalid_indices(4, 1, NULL, NULL, NULL) != -1 ||
 	!bg_trimesh_manifold_closed(4, 4, v, good) ||
 	!bg_trimesh_oriented(4, 4, v, good) ||
-	bg_trimesh_area(good, 4, points, 4) <= 0 ||
-	bg_trimesh_volume(good, 4, points, 4) <= 0 ||
-	bg_trimesh_aabb(&lo, &hi, good, 4, points, 4) < 0)
+	bg_trimesh_area(good, 4, cpoints, 4) <= 0 ||
+	bg_trimesh_volume(good, 4, cpoints, 4) <= 0 ||
+	bg_trimesh_aabb(&lo, &hi, good, 4, cpoints, 4) < 0)
 	return 1;
 
     for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
@@ -127,10 +129,10 @@ test_invalid_indices(void)
 	    errors.degenerate.count || errors.unmatched.count != 3 ||
 	    memcmp(edges, expected_edges, sizeof(expected_edges)) != 0 ||
 	    errors.excess.count || errors.misoriented.count ||
-	    bg_trimesh_area(bad, 4, points, 4) >= 0 ||
-	    bg_trimesh_volume(bad, 4, points, 4) >= 0 ||
-	    bg_trimesh_aabb(&lo, &hi, bad, 4, points, 4) || hi[2] >= 1 ||
-	    bg_trimesh_aabb(&lo, &hi, bad+3, 3, points, 4) >= 0 ||
+	    bg_trimesh_area(bad, 4, cpoints, 4) >= 0 ||
+	    bg_trimesh_volume(bad, 4, cpoints, 4) >= 0 ||
+	    bg_trimesh_aabb(&lo, &hi, bad, 4, cpoints, 4) || hi[2] >= 1 ||
+	    bg_trimesh_aabb(&lo, &hi, bad+3, 3, cpoints, 4) >= 0 ||
 	    bg_trimesh_isect(NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL,
 		bad, 4, points, 4, good, 4, points, 4) || count ||
 	    bg_trimesh_isect(NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL,
