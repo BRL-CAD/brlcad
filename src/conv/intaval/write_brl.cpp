@@ -85,6 +85,9 @@ void addTriangle
 	}
     }
 
+    if (num_faces >= MAX_TRIANGLES)
+	bu_exit(1, "Shape has more than %zu different triangles\n", MAX_TRIANGLES);
+
     // add a new triangle
     faces[num_faces * 3 + 0] = (int)a;
     faces[num_faces * 3 + 1] = (int)b;
