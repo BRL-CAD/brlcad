@@ -8,6 +8,7 @@ set(
   region_fit.cpp
   region_join.cpp
   cobb.cpp
+  spherical_fit.cpp
   assembly.cpp
   developable.cpp
   planar_patches.cpp
@@ -78,7 +79,7 @@ set(
 set_source_files_properties(anchored.cpp brep_refine.cpp region_join.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 # Keep the sparse solver templates private to the fitting sources.
-set_source_files_properties(opennurbs_fit.cpp bounded_fit.cpp region_fit.cpp PROPERTIES
+set_source_files_properties(opennurbs_fit.cpp bounded_fit.cpp region_fit.cpp spherical_fit.cpp PROPERTIES
   INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}"
   SKIP_UNITY_BUILD_INCLUSION ON
 )

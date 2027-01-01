@@ -132,6 +132,54 @@ brep_fit_regions(const std::vector<ON_3dPoint> &points,
 BREP_EXPORT bool
 brep_cobb_sphere(ON_Brep &out, bool unsewn = false);
 
+struct brep_spherical_level {
+    size_t faces = 0;
+    size_t controls = 0;
+    size_t reversed = 0;
+    double vertex_error = 0;
+    double peak = 0;
+    double rms = 0;
+};
+
+struct brep_spherical_result {
+    // Unit directions of the selected map in input vertex order.
+    // The first level always describes the original seed. Normalize affine
+    // interpolation on a triangle to obtain its spherical image.
+    std::vector<ON_3dVector> directions;
+    std::vector<brep_spherical_level> levels;
+};
+
+/** Experimental six-chart fit on a connected, outward oriented,
+ * closed triangle mesh of genus zero. Check the initial rational
+ * sphere first. Relax stretched chart interiors, then allow local
+ * movement across pairs of charts while pinning their junctions.
+ * Compare bicubic layouts with moving and fixed seams. Prefer fixed
+ * seams if they reduce face or control count without increasing the
+ * other. Retry the original correspondence if both fail.
+ * Adjacent tiles share a positional boundary spline. Knot removal
+ * preserves these splines and retests both original and reduced grids.
+ * Fit first interior rows toward common tangent planes across paired
+ * trim intervals. Accept only sampled improvements that pass the
+ * original position and orientation checks. Then try removing simple
+ * knot lines independently, starting with the smallest control-hull
+ * changes. This selects a nonuniform subset of the tile grid. Keep
+ * shared 3D curves unchanged and require an improvement in sampled
+ * tangent energy for each removal. G1 is not guaranteed.
+ * Limit is a model-space sample tolerance. Validation uses corners,
+ * edge midpoints and centroids. Adaptive tiles also check triangle
+ * quarter sites, both incident normals along mesh edges, and the
+ * center and four quarter sites per span. Check more densely at
+ * sharp turns and near tile boundaries. The solve reserves 20% of
+ * the tolerance for variation between sites. This is not a global error or
+ * self-intersection certificate. max_controls limits the sum of
+ * retained tensor net sizes per level, counting shared rows on each
+ * incident face. Leave out unchanged on failure. The report retains
+ * the map and completed trials even when the budget is insufficient. */
+BREP_EXPORT bool
+brep_fit_spherical(ON_Brep &out, const std::vector<ON_3dPoint> &points,
+	const std::vector<std::array<int,3>> &triangles, double limit,
+	size_t max_controls, brep_spherical_result &report);
+
 struct brep_smooth_result {
     size_t interiors = 0;
     size_t joints = 0;

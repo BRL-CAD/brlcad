@@ -1981,6 +1981,222 @@ test_sewn_shell()
 
 
 bool
+test_spherical()
+{
+    ON_Brep seed;
+    if (!brep_cobb_sphere(seed) || !seed.IsSolid() || !seed.IsValid() ||
+	    seed.m_F.Count() != 6 || seed.m_E.Count() != 12 || seed.m_V.Count() != 8)
+	return false;
+    for (int i = 0; i < seed.m_E.Count(); ++i)
+	if (seed.m_E[i].m_ti.Count() != 2)
+	    return false;
+    if (!brep_cobb_sphere(seed,true) || seed.IsSolid() || seed.m_E.Count() != 24)
+	return false;
+
+    // Subdivide an octahedron on a translated sphere. Every direction
+    // already has the correct correspondence, including chart corners.
+    using Tri = std::array<int,3>;
+    using V = ON_3dVector;
+    std::vector<V> v{V::XAxis,V::YAxis,-V::XAxis,-V::YAxis,V::ZAxis,-V::ZAxis};
+    std::vector<Tri> faces;
+    for (int i = 0; i < 4; ++i) {
+	faces.push_back({4,i,(i+1)%4});
+	faces.push_back({5,(i+1)%4,i});
+    }
+    for (int pass = 0; pass < 3; ++pass) {
+	std::map<std::pair<int,int>,int> mids;
+	std::vector<Tri> next;
+	for (const auto &t : faces) {
+	    Tri m;
+	    for (int j = 0; j < 3; ++j) {
+		int a = t[j], b = t[(j+1)%3];
+		auto entry = mids.emplace(std::minmax(a,b),int(v.size()));
+		if (entry.second) {
+		    V d = v[a]+v[b];
+		    d.Unitize();
+		    v.push_back(d);
+		}
+		m[j] = entry.first->second;
+	    }
+	    for (int j = 0; j < 3; ++j)
+		next.push_back({t[j],m[j],m[(j+2)%3]});
+	    next.push_back(m);
+	}
+	faces.swap(next);
+    }
+    const ON_3dPoint center(2,3,-1);
+    std::vector<ON_3dPoint> p;
+    for (const auto &d : v)
+	p.push_back(center+d);
+    brep_spherical_result report;
+    ON_Brep b;
+    constexpr size_t seed_budget = 150;
+    if (!brep_fit_spherical(b,p,faces,0.1,seed_budget,report) || !b.IsSolid() ||
+	    report.levels.size() != 1 || report.levels.front().vertex_error > seam_tol)
+	return false;
+    for (int i = 0; i < b.m_V.Count(); ++i)
+	if (!NEAR_EQUAL(center.DistanceTo(b.m_V[i].Point()),1.0,seam_tol))
+	    return false;
+
+    // The tighter sphere fit needs bicubic tiles. Their independent
+    // transverse derivatives used to differ by almost twenty degrees.
+    constexpr double sphere_limit = 0.0125, max_jump = 5*DEG2RAD;
+    constexpr int edge_samples = 64;
+    constexpr size_t fit_budget = 50000;
+    if (!brep_fit_spherical(b,p,faces,sphere_limit,fit_budget,report) ||
+	    report.levels.size() < 2 || report.levels.back().peak > sphere_limit ||
+	    report.levels.back().reversed || b.m_F.Count() != 6 ||
+	    !b.IsValid() || !b.IsSolid() || !check_trim_edges(b,true,edge_samples))
+	return false;
+    for (int i = 0; i < b.m_E.Count(); ++i) {
+	const auto &e = b.m_E[i];
+	for (int j = 0; j < edge_samples; ++j) {
+	    const double f = (j+0.5)/edge_samples;
+	    V normal[2];
+	    for (int side = 0; side < 2; ++side) {
+		const auto &t = b.m_T[e.m_ti[side]];
+		const auto uv = t.PointAt(t.Domain().ParameterAt(t.m_bRev3d ? 1-f : f));
+		normal[side] = t.Face()->NormalAt(uv.x,uv.y);
+	    }
+	    if (!(normal[0]*normal[1] >= std::cos(max_jump)))
+		return false;
+	}
+    }
+
+    // A localized bump requires more than the rational sphere.
+    // Neither a short budget nor an open mesh may replace b.
+    constexpr double bump_limit = 0.06;
+    p[4] += 0.3*V::ZAxis;
+    if (brep_fit_spherical(b,p,faces,bump_limit,seed_budget,report) || !b.IsSolid() ||
+	    b.m_F.Count() != 6 || report.levels.size() != 1)
+	return false;
+    // The looser tolerance admits a net smaller than even six
+    // full bicubic tiles. The budget counts retained rows.
+    constexpr size_t compact_budget = 1000;
+    if (!brep_fit_spherical(b,p,faces,bump_limit,compact_budget,report) ||
+	    report.levels.size() < 2 || report.levels.back().controls > compact_budget ||
+	    report.levels.back().peak > bump_limit || !b.IsSolid() || !b.IsValid())
+	return false;
+
+    // Check that partial reduction can leave nonuniform spans even
+    // when a whole direction cannot be halved. Count the final nets
+    // independently and retry with only that many controls.
+    constexpr double stretch = 5, limit = 0.025;
+    auto stretched = p;
+    for (auto &pt : stretched)
+	pt.x *= stretch;
+    if (!brep_fit_spherical(b,stretched,faces,limit,fit_budget,report) ||
+	    report.levels.back().peak > limit || report.levels.back().reversed ||
+	    !b.IsValid() || !b.IsSolid() || !check_trim_edges(b,true,edge_samples))
+	return false;
+    bool nonuniform = false;
+    size_t retained = 0;
+    for (int i = 0; i < b.m_F.Count(); ++i) {
+	const auto *s = ON_NurbsSurface::Cast(b.m_F[i].SurfaceOf());
+	if (!s)
+	    return false;
+	retained += s->CVCount(0)*s->CVCount(1);
+	for (int d : {0,1}) {
+	    const int first = s->Degree(d);
+	    const double width = s->Knot(d,first)-s->Knot(d,first-1);
+	    for (int j = first+1; j <= s->KnotCount(d)-first; ++j) {
+		const double span = s->Knot(d,j)-s->Knot(d,j-1);
+		if (!(span > 0))
+		    return false;
+		nonuniform |= !NEAR_EQUAL(width,span,seam_tol);
+	    }
+	}
+    }
+    if (!nonuniform || retained != report.levels.back().controls ||
+	    !brep_fit_spherical(b,stretched,faces,limit,retained,report) ||
+	    report.levels.back().controls > retained || !b.IsValid() || !b.IsSolid())
+	return false;
+
+    // At this aspect ratio moving a seam is still competitive
+    // with the reduced fixed-seam layout.
+    constexpr double seam_stretch = 4.5;
+    for (auto &pt : p)
+	pt.x *= seam_stretch;
+    if (!brep_fit_spherical(b,p,faces,limit,fit_budget,report) ||
+	    report.levels.size() < 3 || b.m_F.Count() <= 6 || report.levels.back().peak > limit ||
+	    report.levels.back().reversed || !b.IsSolid() || !b.IsValid() ||
+	    !check_trim_edges(b,true,32))
+	return false;
+    size_t controls = 0;
+    bool rectangular = false, split = false;
+    for (int i = 0; i < b.m_F.Count(); ++i) {
+	const auto &face = b.m_F[i];
+	const auto *surface = ON_NurbsSurface::Cast(face.SurfaceOf());
+	if (!surface)
+	    return false;
+	controls += surface->CVCount(0)*surface->CVCount(1);
+	rectangular |= surface->CVCount(0) != surface->CVCount(1);
+	split |= face.Loop(0)->TrimCount() > 4;
+    }
+    if (!rectangular || !split || controls != report.levels.back().controls)
+	return false;
+    // The initial map is radial. Verify that a seam actually moved,
+    // while directions at three-chart junctions stayed pinned.
+    ON_BoundingBox box;
+    for (const auto &pt : p)
+	box.Set(pt,true);
+    const auto &map = report.directions;
+    if (map.size() != p.size())
+	return false;
+    std::vector<V> radial(p.size());
+    auto sector = [](const V &d) {
+	const int axis = d.MaximumCoordinateIndex();
+	return 2*axis+int(d[axis]>0);
+    };
+    std::vector<std::set<int>> incident(p.size());
+    for (size_t i = 0; i < p.size(); ++i) {
+	radial[i] = p[i]-box.Center();
+	if (!radial[i].Unitize() || !NEAR_EQUAL(map[i].Length(),1.0,seam_tol))
+	    return false;
+    }
+    for (const auto &t : faces) {
+	if (!(map[t[0]]*ON_CrossProduct(map[t[1]],map[t[2]]) > 0))
+	    return false;
+	for (int i : t)
+	    for (int j : t)
+		incident[i].insert(sector(radial[j]));
+    }
+    bool crossed = false, junction = false;
+    for (size_t i = 0; i < p.size(); ++i) {
+	if (!incident[i].count(sector(map[i])))
+	    return false;
+	if (incident[i].size() > 2) {
+	    junction = true;
+	    if ((map[i]-radial[i]).Length() > seam_tol)
+		return false;
+	}
+	crossed |= sector(map[i]) != sector(radial[i]);
+    }
+    if (!crossed || !junction)
+	return false;
+    // This budget excludes the relaxed net. The original map
+    // still admits a different valid layout with fewer controls.
+    const auto retry_budget = controls-1;
+    if (!brep_fit_spherical(b,p,faces,limit,retry_budget,report) ||
+	    report.levels.back().controls > retry_budget ||
+	    report.levels.back().peak > limit || report.levels.back().reversed ||
+	    report.directions.size() != radial.size() || !b.IsValid() ||
+	    !b.IsSolid() || !check_trim_edges(b,true,32))
+	return false;
+    for (size_t i = 0; i < p.size(); ++i)
+	if ((report.directions[i]-radial[i]).Length() > seam_tol)
+	    return false;
+    const int saved = b.m_F.Count();
+    if (brep_fit_spherical(b,p,faces,limit,compact_budget,report) ||
+	    b.m_F.Count() != saved || !b.IsSolid())
+	return false;
+    faces.pop_back();
+    return !brep_fit_spherical(b,p,faces,bump_limit,fit_budget,report) &&
+	report.directions.empty() && b.IsSolid();
+}
+
+
+bool
 test_supports()
 {
     using Tri = std::array<int,3>;
@@ -2092,7 +2308,7 @@ main(int argc, char **argv)
     if (argc != 2)
 	return 1;
     if (BU_STR_EQUAL(argv[1], "regions"))
-	return test_supports() && test_sewn_shell() ? 0 : 1;
+	return test_supports() && test_sewn_shell() && test_spherical() ? 0 : 1;
     if (BU_STR_EQUAL(argv[1], "junction"))
 	return test_junction() && test_sharp_box() && test_joint_rows() && test_joint_tangents() &&
 	    test_trimmed_grid() && test_grid_removal() ? 0 : 1;
