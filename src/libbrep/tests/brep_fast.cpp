@@ -359,18 +359,25 @@ main(int argc, const char **argv)
 	same_wire_report(wire_admission_parallel.report,
 	    wire_admission_serial.report);
 
-    wire_output wire_approximated;
-    int wire_approximated_ret = run_wire(&wire_approximated, &intern, 1,
-	4 * 1024 * 1024, 1);
-    bool wire_approximated_cleanly = true;
-    if (wire_approximated.report.requested_surface_cues > 0) {
-	wire_approximated_cleanly =
-	    wire_approximated_ret == RT_BREP_DRAW_PARTIAL &&
-	    wire_approximated.report.approximated_surface_cues > 0 &&
-	    wire_approximated.report.completed_edges ==
-		wire_approximated.report.requested_edges &&
-	    !wire_approximated.report.hit_memory_limit &&
-	    !wire_approximated.commands.empty();
+    /* Edge sampling and the surface cue tree share the working limit.
+     * Find enough room for curved edges before testing tree fallback.
+     * A hard edge limit is never a successful cue approximation. */
+    bool wire_approximated_cleanly = wire_serial.report.requested_surface_cues == 0;
+    if (!wire_approximated_cleanly) {
+	for (size_t bytes = 1; bytes <= working_budget; bytes *= 2) {
+	    wire_output limited_wire;
+	    const int status = run_wire(&limited_wire, &intern, 1,
+		4 * 1024 * 1024, bytes);
+	    const auto &report = limited_wire.report;
+	    if (status == RT_BREP_DRAW_LIMIT && report.hit_memory_limit &&
+		    report.completed_edges < report.requested_edges)
+		continue;
+	    wire_approximated_cleanly = status == RT_BREP_DRAW_PARTIAL &&
+		report.memory_approximated_surface_cues > 0 &&
+		report.completed_edges == report.requested_edges &&
+		!report.hit_memory_limit && !limited_wire.commands.empty();
+	    break;
+	}
     }
 
     wire_output shaded;
