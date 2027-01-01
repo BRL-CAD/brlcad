@@ -5539,14 +5539,14 @@ fast_face_report_set(struct bg_triangulation_report *report,
     return reason == BG_TRIANGULATION_OK;
 }
 
-static void
+static bool
 fast_triangle_display_normals(const ON_3dPoint points[3],
 	ON_3dVector normals[3])
 {
     ON_3dVector geometric = ON_CrossProduct(points[1] - points[0],
 	points[2] - points[0]);
     if (!geometric.IsValid() || !geometric.Unitize())
-	return;
+	return false;
     /* Coarse chords and exact boundary samples can disagree with the
      * source tangent plane.  An opposing smooth normal cannot light the
      * realized facet consistently; use its geometric normal at that corner. */
@@ -5555,6 +5555,7 @@ fast_triangle_display_normals(const ON_3dPoint points[3],
 		!(geometric * normals[corner] > 0.0))
 	    normals[corner] = geometric;
     }
+    return true;
 }
 
 int
@@ -5572,18 +5573,15 @@ cdt_test_fast_display_normals(void)
 	ON_3dVector normals[3] = {
 	    smooth, ON_3dVector(0, direction, -direction), ON_3dVector(1, 0, 0)
 	};
-	fast_triangle_display_normals(points, normals);
-	if (normals[0] != smooth || normals[1] != expected ||
-		normals[2] != expected)
+	if (!fast_triangle_display_normals(points, normals) ||
+		normals[0] != smooth || normals[1] != expected || normals[2] != expected)
 	    return 1;
 	normals[0] = ON_3dVector::UnsetVector;
-	fast_triangle_display_normals(points, normals);
-	if (normals[0] != expected)
+	if (!fast_triangle_display_normals(points, normals) || normals[0] != expected)
 	    return 2;
 	points[2] = points[1];
 	normals[0] = smooth;
-	fast_triangle_display_normals(points, normals);
-	if (normals[0] != smooth)
+	if (fast_triangle_display_normals(points, normals) || normals[0] != smooth)
 	    return 3;
     }
     return 0;
@@ -6254,6 +6252,7 @@ fast_realize_face_chart(fast_face_mesh &mesh, fast_face_chart &chart,
 	    return;
 	}
 
+	int indices[3];
 	for (size_t j = 0; j < 3; j++) {
 	    const fast_realized_vertex &realized = realized_vertices[tris[j]];
 	    const int singular_side = realized.singular_side;
@@ -6277,26 +6276,23 @@ fast_realize_face_chart(fast_face_mesh &mesh, fast_face_chart &chart,
 		    }
 		}
 	    }
-	    if (point_index != SIZE_MAX) {
-		mesh.faces.push_back(point_index);
-	    } else if (existing != chart.mesh_indices.end()) {
-		point_index = existing->second;
-		mesh.faces.push_back(point_index);
-		if (singular_side >= 0)
-		    singular_pind_map[singular_side] = point_index;
-	    } else {
-		mesh.points.push_back(triangle_points[j].x);
-		mesh.points.push_back(triangle_points[j].y);
-		mesh.points.push_back(triangle_points[j].z);
-		if (track_point_sources)
-		    mesh.sources.push_back(NULL);
-		chart.mesh_indices[tris[j]] = mesh.points.size()/3 - 1;
-		point_index = chart.mesh_indices[tris[j]];
-		mesh.faces.push_back(point_index);
+	    if (point_index == SIZE_MAX) {
+		if (existing != chart.mesh_indices.end()) {
+		    point_index = existing->second;
+		} else {
+		    point_index = mesh.points.size() / 3;
+		    chart.mesh_indices[tris[j]] = point_index;
+		    mesh.points.push_back(triangle_points[j].x);
+		    mesh.points.push_back(triangle_points[j].y);
+		    mesh.points.push_back(triangle_points[j].z);
+		    if (track_point_sources)
+			mesh.sources.push_back(NULL);
+		}
 		if (singular_side >= 0)
 		    singular_pind_map[singular_side] = point_index;
 	    }
-	    if (seam_point && point_index != SIZE_MAX) {
+	    indices[j] = (int)point_index;
+	    if (seam_point) {
 		bool recorded = false;
 		for (const std::pair<ON_3dPoint, size_t> &seam :
 			seam_pind_map)
@@ -6313,12 +6309,16 @@ fast_realize_face_chart(fast_face_mesh &mesh, fast_face_chart &chart,
 	    if (face.m_bRev)
 		triangle_normals[j] = triangle_normals[j] * -1.0;
 	}
-	/* Reused edge, seam, and singular indices may resolve to coordinates
-	 * different from the surface evaluations used during triangulation. */
+	/* Reusing boundary, seam or pole samples can collapse an otherwise
+	 * valid parameter triangle.  Validate the final coordinates before
+	 * publishing either the indices or their corner normals. */
 	for (size_t corner = 0; corner < 3; ++corner)
-	    triangle_points[corner] = ON_3dPoint(&mesh.points[(size_t)
-		mesh.faces[mesh.faces.size() - 3 + corner] * 3]);
-	fast_triangle_display_normals(triangle_points, triangle_normals);
+	    triangle_points[corner] = ON_3dPoint(&mesh.points[(size_t)indices[corner] * 3]);
+	if (!fast_triangle_display_normals(triangle_points, triangle_normals)) {
+	    degenerate_triangles++;
+	    return;
+	}
+	mesh.faces.insert(mesh.faces.end(), indices, indices + 3);
 	for (const ON_3dVector &normal : triangle_normals)
 	    mesh.normals.insert(mesh.normals.end(), {normal.x, normal.y, normal.z});
     };
