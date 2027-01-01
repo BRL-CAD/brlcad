@@ -3217,66 +3217,64 @@ get_curve_intervals_inside_or_on_face(
 		}
 		continue;
 	    }
-	    if (fragmented)
-		fragmented_boundary_curves.push_back(face_loops[i][j]);
-	    if (DEBUG_BREP_BOOLEAN) {
+	    if (DEBUG_BREP_BOOLEAN)
 		bu_log("Boolean closed SSI boundary intersection loop %d curve %d "
 		    "added %d events.\n", i, j, added_events);
-		if (fragmented) {
-		    int point_events = 0;
-		    int overlap_events = 0;
-		    ON_Interval first_event_range(ON_DBL_MAX, -ON_DBL_MAX);
-		    ON_Interval second_event_range(ON_DBL_MAX, -ON_DBL_MAX);
-		    for (int event_index = event_start;
-			 event_index < ccx_events.Count(); ++event_index)
-		    {
-			const ON_X_EVENT &event = ccx_events[event_index];
-			point_events += event.m_type ==
-			    ON_X_EVENT::ccx_point;
-			overlap_events += event.m_type ==
-			    ON_X_EVENT::ccx_overlap;
-			const int endpoint_count = event.m_type ==
-			    ON_X_EVENT::ccx_overlap ? 2 : 1;
-			for (int endpoint = 0; endpoint < endpoint_count; ++endpoint) {
-			    first_event_range.m_t[0] = std::min(
-				first_event_range.m_t[0], event.m_a[endpoint]);
-			    first_event_range.m_t[1] = std::max(
-				first_event_range.m_t[1], event.m_a[endpoint]);
-			    second_event_range.m_t[0] = std::min(
-				second_event_range.m_t[0], event.m_b[endpoint]);
-			    second_event_range.m_t[1] = std::max(
-				second_event_range.m_t[1], event.m_b[endpoint]);
-			}
-		    }
-		    ON_NurbsCurve boundary_nurbs;
-		    const int nurbs_form = face_loops[i][j] ?
-			face_loops[i][j]->GetNurbForm(boundary_nurbs) : 0;
-		    bu_log("  excessive boundary events: points %d overlaps %d; "
-			"boundary class %s NURBS form/order/CVs %d/%d/%d.\n",
-			point_events, overlap_events,
-			face_loops[i][j] && face_loops[i][j]->ClassId() ?
-			    face_loops[i][j]->ClassId()->ClassName() : "unknown",
-			nurbs_form, nurbs_form > 0 ? boundary_nurbs.Order() : 0,
-			nurbs_form > 0 ? boundary_nurbs.CVCount() : 0);
-		    bu_log("  SSI event range %.17g -> %.17g of %.17g -> %.17g; "
-			"boundary range %.17g -> %.17g of %.17g -> %.17g.\n",
-			first_event_range.Min(), first_event_range.Max(),
-			curve2D->Domain().Min(), curve2D->Domain().Max(),
-			second_event_range.Min(), second_event_range.Max(),
-			face_loops[i][j]->Domain().Min(),
-			face_loops[i][j]->Domain().Max());
-		    for (int event_index = event_start;
-			 event_index < std::min(ccx_events.Count(), event_start + 8);
-			 ++event_index)
-		    {
-			const ON_X_EVENT &event = ccx_events[event_index];
-			bu_log("    event %d type %d A %.17g -> %.17g, "
-			    "B %.17g -> %.17g.\n", event_index - event_start,
-			    event.m_type, event.m_a[0], event.m_a[1],
-			    event.m_b[0], event.m_b[1]);
-		    }
+	    if (!fragmented)
+		continue;
+
+	    int point_events = 0;
+	    ON_Interval first_event_range;
+	    ON_Interval second_event_range;
+	    for (int k = event_start; k < ccx_events.Count(); ++k) {
+		const ON_X_EVENT &event = ccx_events[k];
+		const bool point = event.m_type == ON_X_EVENT::ccx_point;
+		if (point)
+		    ++point_events;
+		first_event_range.Union(point ? 1 : 2, event.m_a);
+		second_event_range.Union(point ? 1 : 2, event.m_b);
+	    }
+	    if (DEBUG_BREP_BOOLEAN) {
+		ON_NurbsCurve boundary_nurbs;
+		const int nurbs_form = boundary->GetNurbForm(boundary_nurbs);
+		bu_log("  excessive boundary events: points %d overlaps %d; "
+		    "boundary class %s NURBS form/order/CVs %d/%d/%d.\n",
+		    point_events, added_events - point_events,
+		    boundary->ClassId() ?
+		        boundary->ClassId()->ClassName() : "unknown",
+		    nurbs_form, nurbs_form > 0 ? boundary_nurbs.Order() : 0,
+		    nurbs_form > 0 ? boundary_nurbs.CVCount() : 0);
+		bu_log("  SSI event range %.17g -> %.17g of %.17g -> %.17g; "
+		    "boundary range %.17g -> %.17g of %.17g -> %.17g.\n",
+		    first_event_range.Min(), first_event_range.Max(),
+		    curve2D->Domain().Min(), curve2D->Domain().Max(),
+		    second_event_range.Min(), second_event_range.Max(),
+		    boundary->Domain().Min(),
+		    boundary->Domain().Max());
+		for (int event_index = event_start;
+		     event_index < std::min(ccx_events.Count(), event_start + 8);
+		     ++event_index)
+		{
+		    const ON_X_EVENT &event = ccx_events[event_index];
+		    bu_log("    event %d type %d A %.17g -> %.17g, "
+		        "B %.17g -> %.17g.\n", event_index - event_start,
+		        event.m_type, event.m_a[0], event.m_a[1],
+		        event.m_b[0], event.m_b[1]);
 		}
 	    }
+
+	    // Coincident arcs can yield a cloud of point hits. Classifying
+	    // the tiny cells between them independently can punch gaps in
+	    // the rim. Keep only the two limits of a certified overlap;
+	    // crossings from other trims still partition this span.
+	    if (point_events == added_events && boolean_planar_boundary_span(*surface,
+		    *curve2D, first_event_range, *boundary, second_event_range, isect_tol)) {
+		ccx_events.SetCount(event_start);
+		isect_curve_t.Append(first_event_range.Min());
+		isect_curve_t.Append(first_event_range.Max());
+		continue;
+	    }
+	    fragmented_boundary_curves.push_back(boundary);
 	}
     }
 

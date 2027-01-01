@@ -1192,11 +1192,17 @@ check_nurbs_trim_overlap()
     ON_PlaneSurface plane(ON_xy_plane);
     ON_NurbsSurface curved;
     const ON_Sphere sphere(ON_3dPoint::Origin, 1.0);
+    // A cluster of point hits may cover only part of the original
+    // section. Compare that part with the reversed trim in its own domain.
+    const auto covers_span = [&](const ON_Surface &surface) {
+	return boolean_planar_boundary_span(surface, whole, span, cut,
+	    cut.Domain(), INTERSECTION_TOL);
+    };
     if (!sphere.GetNurbForm(curved) || !cut.Reparameterize(2.0) ||
 	!cut.Reverse() || !boolean_planar_boundary_span(plane, cut, part, INTERSECTION_TOL) ||
-	boolean_planar_boundary_span(curved, cut, part, INTERSECTION_TOL) ||
+	!covers_span(plane) || covers_span(curved) ||
 	!cut.SetWeight(1, cut.Weight(1) * 2.0) ||
-	boolean_planar_boundary_span(plane, cut, part, INTERSECTION_TOL))
+	covers_span(plane) || boolean_planar_boundary_span(plane, cut, part, INTERSECTION_TOL))
     {
 	bu_log("Incorrect overlap of a reparameterized boundary span\n");
 	return 1;

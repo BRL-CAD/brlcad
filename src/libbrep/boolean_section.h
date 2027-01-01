@@ -896,6 +896,22 @@ boolean_planar_boundary_span(const ON_Surface &surface, const ON_Curve &section,
 }
 
 
+// A trim can depart from the section beyond a cluster of point events.
+// Certify just the two spans identified by those events, retaining each
+// curve's native parameters even when the trim runs in reverse.
+inline bool
+boolean_planar_boundary_span(const ON_Surface &surface,
+    const ON_Curve &section, const ON_Interval &section_span,
+    const ON_Curve &boundary, const ON_Interval &boundary_span, double uv_tolerance)
+{
+    if (!section_span.IsIncreasing() || !boundary_span.IsIncreasing())
+	return false;
+    std::unique_ptr<ON_Curve> cut(boolean_trim_exact_domain(section, section_span));
+    std::unique_ptr<ON_Curve> rim(boolean_trim_exact_domain(boundary, boundary_span));
+    return cut && rim && boolean_planar_boundary_span(surface, *cut, *rim, uv_tolerance);
+}
+
+
 // A straight trim can cross several rational patches. Split at the
 // native knots so each piece can be composed without fitting. Keep
 // each crossed coordinate exactly on its knot, even when the crossing
