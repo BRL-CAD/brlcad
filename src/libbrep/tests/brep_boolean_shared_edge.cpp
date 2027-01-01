@@ -1467,6 +1467,30 @@ check_section_speed()
 
 
 static int
+check_input_coverage()
+{
+    // The seam is split on only one bank. Its interior gaps must
+    // survive subdivision regardless of the order of the pieces.
+    const BooleanInputSpan full{{1.0, 0.0}, false, false};
+    const BooleanInputSpan start{{0.0, 0.25}, false, true};
+    const BooleanInputSpan end{{0.75, 1.0}, true, false};
+    const BooleanInputSpan middle{{0.25, 0.75}, false, false};
+    if (!boolean_partial_input_coverage({end, full, start}) ||
+	!boolean_partial_input_coverage({full, start}) ||
+	boolean_partial_input_coverage({start, middle, end, full}) ||
+	boolean_partial_input_coverage({start, end}) ||
+	boolean_partial_input_coverage({full, start, start}) ||
+	boolean_partial_input_coverage({start, {{0.0, 1.0}, false, false}}) ||
+	boolean_partial_input_coverage({full, {{0.0, 0.25}, true, false}}) ||
+	boolean_partial_input_coverage({full, {{BOOLEAN_SPAN_ROUNDOFF, 1.0}, true, false}})) {
+	bu_log("Unexpected source-edge interval ownership\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_subresolution_line_intervals()
 {
     // A failed short-line extraction must not leave two graph nodes
@@ -3534,6 +3558,7 @@ main(int, char *argv[])
     failures += check_synchronized_lines();
     failures += check_extended_support();
     failures += check_section_speed();
+    failures += check_input_coverage();
     failures += check_subresolution_line_intervals();
     failures += check_short_section_intervals();
     failures += check_section_overlap_end();

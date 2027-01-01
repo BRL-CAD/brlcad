@@ -110,6 +110,9 @@ BREP_EXPORT void brep_boolean_flip_loop(ON_Brep &, ON_BrepLoop &);
 // Normalize collapsed faces and point contacts together, in output units.
 BREP_EXPORT void brep_boolean_normalize_union(ON_Brep &);
 
+// Consolidate isolated inherited partitions only after the last cut.
+BREP_EXPORT void brep_boolean_join_planar_partitions(ON_Brep &);
+
 // Split a single straight trim at an existing vertex. Pairing the
 // resulting intervals with their source uses belongs to the caller.
 BREP_EXPORT bool brep_boolean_split_linear_trim(ON_Brep &, int, int);

@@ -7581,8 +7581,12 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	}
 	if (status == BREP_BOOLEAN_SUCCESS)
 	    status = converted_brep_status(*b, "Combination");
-	if (status == BREP_BOOLEAN_SUCCESS && state.evaluated_boolean)
+	if (status == BREP_BOOLEAN_SUCCESS && state.evaluated_boolean) {
 	    remove_redundant_cuts(**b, effective_tol->dist);
+	    // Changing the chart earlier can move a subsequent section
+	    // even when the consolidated boundary agrees to roundoff.
+	    brep_boolean_join_planar_partitions(**b);
+	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    record_tree_failure(state, RT_BREP_FAILURE_STAGE_OUTPUT_VALIDATION,
 		brep_failure_reason(*b,

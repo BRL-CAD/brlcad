@@ -1523,6 +1523,65 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 }
 
 
+struct BooleanInputSpan {
+    ON_Interval interval;
+    bool cut_start;
+    bool cut_end;
+};
+
+
+// Split the directed uses of one input edge at every change of
+// ownership. A singly covered interval next to a double-covered
+// interval only identifies a missed cut when a new section ends
+// there. Independently parameterized input trims can disagree at
+// an inherited corner even when there was no cut on that edge.
+inline bool
+boolean_partial_input_coverage(const std::vector<BooleanInputSpan> &uses)
+{
+    if (uses.size() < 2)
+	return false;
+    struct Change {
+	int delta[2] = {};
+	bool cut = false;
+    };
+    std::map<double, Change> changes;
+    for (const auto &use : uses) {
+	const auto &span = use.interval;
+	if (!span.IsValid() || span.Max() - span.Min() <= BOOLEAN_SPAN_ROUNDOFF)
+	    return false;
+	const int side = span.IsDecreasing();
+	++changes[span.Min()].delta[side];
+	--changes[span.Max()].delta[side];
+	if (use.cut_start)
+	    changes[span[0]].cut = true;
+	if (use.cut_end)
+	    changes[span[1]].cut = true;
+    }
+
+    int active[2] = {};
+    bool transition = false;
+    int previous = 0;
+    for (auto it = changes.begin(); it != changes.end();) {
+	const double start = it->first;
+	bool cut = false;
+	do {
+	    for (int side : {0, 1})
+		active[side] += it->second.delta[side];
+	    cut = cut || it->second.cut;
+	    ++it;
+	} while (it != changes.end() && it->first - start <= BOOLEAN_SPAN_ROUNDOFF);
+	// A third use or two sheets going the same way is ambiguous.
+	if (active[0] > 1 || active[1] > 1)
+	    return false;
+	const int count = active[0] + active[1];
+	if (cut && previous && count && previous != count)
+	    transition = true;
+	previous = count;
+    }
+    return transition;
+}
+
+
 struct BooleanSourceEdgeUse {
     int m_edge_index = -1;
     int m_trim_index = -1;

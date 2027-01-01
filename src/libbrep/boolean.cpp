@@ -49433,6 +49433,7 @@ struct BooleanEvaluationEvidence {
     bool clipped_rim = false;
     bool folded_partition = false;
     bool folded_cap = false;
+    bool partial_input = false;
     BooleanWallPartition exposed_wall;
 };
 
@@ -54556,6 +54557,49 @@ boolean_wall_overlap(const ON_Brep &brep, const ON_BrepFace &first,
 }
 
 
+// Both faces have been expressed in one chart. Only the joins
+// across the deleted partition may need matching in that chart.
+static bool
+join_boolean_outer_loops(ON_Brep &trial, const ON_Brep &brep,
+    const ON_BrepFace &first, const ON_BrepFace &second,
+    const std::vector<int> &interior, const std::vector<int> &exterior, double tolerance)
+{
+    // Deleting an edge with attached trims also deletes its faces.
+    for (int ti : interior)
+	trial.DeleteTrim(trial.m_T[ti], false);
+    for (int ti : interior) {
+	auto &edge = trial.m_E[brep.m_T[ti].m_ei];
+	if (edge.m_edge_index >= 0)
+	    trial.DeleteEdge(edge, true);
+    }
+    auto &loop = trial.m_L[first.OuterLoop()->m_loop_index];
+    trial.m_L[second.OuterLoop()->m_loop_index].m_ti.SetCount(0);
+    loop.m_ti.SetCount(0);
+    for (int ti : exterior) {
+	trial.m_T[ti].m_li = loop.m_loop_index;
+	loop.m_ti.Append(ti);
+    }
+    trial.DeleteFace(trial.m_F[second.m_face_index], false);
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	auto &before = *loop.Trim(i);
+	auto &after = *loop.Trim((i + 1) % loop.TrimCount());
+	if (brep.m_T[before.m_trim_index].m_li == brep.m_T[after.m_trim_index].m_li)
+	    continue;
+	if (before.PointAtEnd().DistanceTo(after.PointAtStart()) > tolerance)
+	    return false;
+	// MatchTrimEnds also returns false when no edit was needed.
+	trial.MatchTrimEnds(before, after);
+	if (before.PointAtEnd().DistanceTo(after.PointAtStart()) > ON_ZERO_TOLERANCE)
+	    return false;
+	for (auto *edge : {before.Edge(), after.Edge()}) {
+	    if (edge->m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
+		edge->m_edge_user.i = 0;
+	}
+    }
+    return validate_boolean_solid_partition(trial) && !boolean_disconnected_fans(trial);
+}
+
+
 // The discarded trims must bound either the double coverage of two
 // overlapping walls or the two uses of a single internal partition.
 // In both cases keep the paired trims forming one exterior.
@@ -54589,41 +54633,146 @@ joined_revolution_walls(const ON_Brep &brep, const ON_BrepFace &first,
 	return nullptr;
 
     std::unique_ptr<ON_Brep> result(new ON_Brep(brep));
-    auto &trial = *result;
-    // Deleting an edge with attached trims also deletes its faces.
-    for (int ti : interior)
-	trial.DeleteTrim(trial.m_T[ti], false);
-    for (int ti : interior) {
-	auto &edge = trial.m_E[brep.m_T[ti].m_ei];
-	if (edge.m_edge_index >= 0)
-	    trial.DeleteEdge(edge, true);
-    }
-    auto &loop = trial.m_L[first.OuterLoop()->m_loop_index];
-    trial.m_L[second.OuterLoop()->m_loop_index].m_ti.SetCount(0);
-    loop.m_ti.SetCount(0);
-    for (int ti : exterior) {
-	trial.m_T[ti].m_li = loop.m_loop_index;
-	loop.m_ti.Append(ti);
-    }
-    trial.DeleteFace(trial.m_F[second.m_face_index], false);
-    for (int i = 0; i < loop.TrimCount(); ++i) {
-	auto &before = *loop.Trim(i);
-	auto &after = *loop.Trim((i + 1) % loop.TrimCount());
-	if (brep.m_T[before.m_trim_index].m_li == brep.m_T[after.m_trim_index].m_li)
-	    continue;
-	// MatchTrimEnds also returns false when no edit was needed.
-	trial.MatchTrimEnds(before, after);
-	if (before.PointAtEnd().DistanceTo(after.PointAtStart()) > ON_ZERO_TOLERANCE)
-	    return nullptr;
-	for (auto *edge : {before.Edge(), after.Edge()}) {
-	    if (edge->m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
-		edge->m_edge_user.i = 0;
-	}
-    }
-    if (!validate_boolean_solid_partition(trial) || boolean_disconnected_fans(trial) ||
-	boolean_maximum_trim_gap(trial) > INTERSECTION_TOL)
+    if (!join_boolean_outer_loops(*result, brep, first, second, interior, exterior, INTERSECTION_TOL) ||
+	boolean_maximum_trim_gap(*result) > INTERSECTION_TOL)
 	return nullptr;
     return result;
+}
+
+
+// Put the two affine supports in model-length coordinates. A
+// nonrational bilinear surface differs from its affine chart by a
+// bilinear residual, bounded on the trim box by its four corners.
+static bool
+map_boolean_planar_loop(ON_Brep &trial, const ON_BrepFace &face, const AffinePlanarSurface &map,
+    const ON_Plane &plane, double tolerance, ON_BoundingBox &bounds)
+{
+    ON_Xform transform(1.0);
+    const auto du = map.m_u_direction / map.m_u_domain.Length();
+    const auto dv = map.m_v_direction / map.m_v_domain.Length();
+    for (int k : {0, 1}) {
+	const auto &axis = k ? plane.yaxis : plane.xaxis;
+	transform[k][0] = du * axis;
+	transform[k][1] = dv * axis;
+	transform[k][3] = (map.m_southwest - plane.origin) * axis -
+	    transform[k][0] * map.m_u_domain.Min() - transform[k][1] * map.m_v_domain.Min();
+    }
+    ON_BoundingBox box;
+    const auto &loop = *face.OuterLoop();
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const auto &trim = *loop.Trim(i);
+	std::unique_ptr<ON_Curve> curve(trim.DuplicateCurve());
+	if (!curve || !box.Union(curve->BoundingBox()) || !curve->Transform(transform) ||
+	    !bounds.Union(curve->BoundingBox()) ||
+	    !trial.m_T[trim.m_trim_index].ChangeTrimCurve(trial.AddTrimCurve(curve.release())))
+	    return false;
+    }
+    for (double u : {box.m_min.x, box.m_max.x}) {
+	for (double v : {box.m_min.y, box.m_max.y}) {
+	    const auto uv = transform * ON_3dPoint(u, v, 0.0);
+	    const auto original = face.PointAt(u, v);
+	    if (!uv.IsValid() || !original.IsValid() ||
+		original.DistanceTo(plane.PointAt(uv.x, uv.y)) > tolerance)
+		return false;
+	}
+    }
+    return true;
+}
+
+
+// Two different section histories can survive on one internal edge
+// after the adjacent regions have been united. Keep new cuts and
+// shared sections intact. Joining a chain pairwise would make the
+// choice of neighboring support depend on edge enumeration order.
+static bool
+join_boolean_planar_partition(ON_Brep &brep, const ON_BrepEdge &edge, double tolerance)
+{
+    const auto &a = *edge.Trim(0), &b = *edge.Trim(1);
+    const auto x = brep_boolean_trim_origin(a), y = brep_boolean_trim_origin(b);
+    if (!x.source || !y.source || x.source == y.source ||
+	!same_boolean_input_interval(x, y, a.m_bRev3d != b.m_bRev3d))
+	return false;
+
+    const auto &first = *a.Face(), &second = *b.Face();
+    AffinePlanarSurface left, right;
+    if (&first == &second || first.LoopCount() != 1 || second.LoopCount() != 1 ||
+	!affine_planar_surface_mapping(first.SurfaceOf(), left, tolerance) ||
+	!affine_planar_surface_mapping(second.SurfaceOf(), right, tolerance))
+	return false;
+    const auto plane = left.SupportingPlane();
+    const auto coplanar = [&](const ON_BrepFace &face, const ON_Plane &support) {
+	return std::fabs(plane.DistanceTo(support.origin)) <= tolerance &&
+	    plane.zaxis.IsParallelTo(support.zaxis, ON_ZERO_TOLERANCE) == (face.m_bRev == first.m_bRev ? 1 : -1);
+    };
+    if (!coplanar(second, right.SupportingPlane()))
+	return false;
+
+    std::vector<int> exterior;
+    for (const auto *face : {&first, &second}) {
+	const auto *loop = face->OuterLoop();
+	if (!loop || boolean_loop_direction(*loop) != LOOP_DIRECTION_CCW)
+	    return false;
+	for (int i = 0; i < loop->TrimCount(); ++i) {
+	    const auto *trim = loop->Trim(i);
+	    const auto *adjacent = trim->Edge();
+	    if (!adjacent || adjacent->TrimCount() != 2)
+		return false;
+	    if (adjacent == &edge)
+		continue;
+	    const auto *neighbor = adjacent->Trim(adjacent->Trim(0) == trim)->Face();
+	    ON_Plane support;
+	    if (neighbor == face || (neighbor->IsPlanar(&support, tolerance) && coplanar(*neighbor, support)))
+		return false;
+	    exterior.push_back(trim->m_trim_index);
+	}
+    }
+
+    ON_Brep trial(brep);
+    ON_BoundingBox bounds;
+    if (!map_boolean_planar_loop(trial, first, left, plane, tolerance, bounds) ||
+	!map_boolean_planar_loop(trial, second, right, plane, tolerance, bounds))
+	return false;
+    std::unique_ptr<ON_PlaneSurface> chart(new ON_PlaneSurface(plane));
+    for (int k : {0, 1})
+	if (!chart->SetExtents(k, ON_Interval(bounds.m_min[k] - tolerance, bounds.m_max[k] + tolerance), true))
+	    return false;
+    const int surface = trial.AddSurface(chart.release());
+    if (surface < 0)
+	return false;
+    for (int index : {first.m_face_index, second.m_face_index}) {
+	auto &face = trial.m_F[index];
+	face.m_si = surface;
+	face.SetProxySurface(trial.m_S[surface]);
+	if (face.m_bRev != first.m_bRev) {
+	    trial.FlipLoop(*face.OuterLoop());
+	    face.m_bRev = first.m_bRev;
+	}
+    }
+    bool reverse = false;
+    if (!brep_curves_coincident(trial.m_T[a.m_trim_index], trial.m_T[b.m_trim_index], tolerance, &reverse) ||
+	!reverse || !boolean_order_outer_cycle(trial, exterior) ||
+	!join_boolean_outer_loops(trial, brep, first, second, {a.m_trim_index, b.m_trim_index}, exterior, tolerance) ||
+	boolean_maximum_trim_gap(trial) > boolean_maximum_trim_gap(brep) + tolerance)
+	return false;
+    brep = trial;
+    return true;
+}
+
+
+void
+brep_boolean_join_planar_partitions(ON_Brep &brep)
+{
+    // As for the revolution-wall join, require closure at section
+    // precision. A larger inherited gap may be admissible for the
+    // conversion but cannot certify removal of another boundary.
+    if (boolean_maximum_trim_gap(brep) > INTERSECTION_TOL)
+	return;
+    const double tolerance = boolean_coordinate_roundoff_tolerance(brep.BoundingBox());
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	const auto &edge = brep.m_E[i];
+	if (edge.TrimCount() == 2 && join_boolean_planar_partition(brep, edge, tolerance))
+	    i = -1; // Compact renumbers the remaining edges.
+    }
 }
 
 
@@ -56061,6 +56210,44 @@ orient_cut_cavities(ON_Brep &result, const ON_Brep &first, const ON_Brep &second
 }
 
 
+// Inspect the current operand's intervals, even when the two trims
+// have unrelated older section histories. The sign follows the
+// oriented face boundary, including opposite banks of a closed seam.
+// Coverage is evidence for reclipping, never permission to sew a gap.
+static bool
+boolean_exposed_input_partition(const ON_Brep &shell)
+{
+    const auto open_cut = [&](int ti) {
+	if (ti < 0 || !is_active_boolean_naked_edge(&shell, shell.m_T[ti].m_ei))
+	    return false;
+	const auto source = brep_boolean_trim_origin(shell.m_T[ti]);
+	// A clipped trace still identifies the incident cut. Only the
+	// adjacent input trim supplies parameters for subdivision.
+	return source.section && !source.input_edge;
+    };
+    std::map<int, std::vector<BooleanInputSpan>> groups;
+    for (int i = 0; i < shell.m_E.Count(); ++i) {
+	if (!is_active_boolean_naked_edge(&shell, i))
+	    continue;
+	const auto &trim = *shell.m_E[i].Trim(0);
+	const auto use = brep_boolean_trim_origin(trim);
+	if (use.input_edge <= 0 || use.trace_only)
+	    continue;
+	BooleanInputSpan span{use.input_span, open_cut(shell.PrevTrim(trim.m_trim_index)),
+	    open_cut(shell.NextTrim(trim.m_trim_index))};
+	if (trim.Face()->m_bRev) {
+	    span.interval.Swap();
+	    std::swap(span.cut_start, span.cut_end);
+	}
+	groups[use.input_edge].push_back(span);
+    }
+    for (const auto &group : groups)
+	if (boolean_partial_input_coverage(group.second))
+	    return true;
+    return false;
+}
+
+
 int
 BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     BooleanSharedTopology &shared_topology, BooleanEvaluationEvidence *evidence,
@@ -56539,8 +56726,10 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 
     // Keep the input face indices through validation so every open
     // edge can identify its source. Only publish a clean B-Rep.
-    if (evidence && operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
+    if (evidence && operation == BOOLEAN_UNION && !evaluated_brep->IsSolid()) {
 	evidence->exposed_wall = exposed_revolution_partition(*evaluated_brep, brep1, brep2);
+	evidence->partial_input = boolean_exposed_input_partition(*evaluated_brep);
+    }
     plot_boolean_edges("result", *evaluated_brep);
     const int result = finalize_boolean_output(evaluated_brep, evidence, recovery);
     if (evidence && result == BREP_BOOLEAN_INDETERMINATE && boolean_failure_info &&
@@ -57637,6 +57826,27 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
 		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE);
 	};
+	// A section ending on just one bank leaves part of the input
+	// edge exposed. Recompute both traces and partition the rims
+	// at the finer side resolution before changing operands.
+	if (unresolved_union() && evidence.partial_input && evidence.naked_cycle) {
+	    brep_boolean_failure_info diagnostic;
+	    ON_Brep trial;
+	    try {
+		BooleanEvaluationScope scope(&diagnostic, BOOLEAN_REFINED_SSI_TOL, BOOLEAN_REFINED_TRIM_TOL);
+		const int refined = evaluate_boolean(&trial, brep1, brep2, operation,
+		    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr, nullptr,
+		    BOOLEAN_REFINED_TRIM_TOL, nullptr, BOOLEAN_REFINED_TRIM_TOL);
+		if (refined == BREP_BOOLEAN_SUCCESS && boolean_solid_topology(trial) &&
+		    !boolean_disconnected_fans(trial) && boolean_maximum_trim_gap(trial) <= BN_TOL_DIST) {
+		    *failure = diagnostic;
+		    *evaluated_brep = trial;
+		    return finish(refined);
+		}
+	    } catch (const GeometryGenerationError &) {
+		// Retain the original diagnostic for the other recovery paths.
+	    }
+	}
 	// Scaling restarts clipping at the original precision and
 	// can lose the resolved section again. If the remaining cut
 	// lacks its other use on a shared support, try changing the
