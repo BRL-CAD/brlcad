@@ -40,7 +40,6 @@
 #include <vector>
 
 #include "bu/color.h"
-#include "bu/opt.h"
 #include "bu/path.h"
 #include "gcv.h"
 #include "nmg.h"
@@ -282,109 +281,6 @@ find_or_create_material(gltf_write_state *state, const unsigned char rgb[COLOR_C
     state->materials.push_back(make_material(name, key));
     state->material_indices.emplace(key, index);
     return index;
-}
-
-static void
-rgb_from_mater(unsigned char rgb[COLOR_CHANNELS], const struct mater_info *mater)
-{
-    for (size_t i = 0; i < COLOR_CHANNELS; ++i) {
-	long channel = std::lrint(mater->ma_color[i] * COLOR_CHANNEL_SCALE);
-	if (channel < 0)
-	    channel = 0;
-	if (channel > MAX_COLOR_CHANNEL)
-	    channel = MAX_COLOR_CHANNEL;
-	rgb[i] = static_cast<unsigned char>(channel);
-    }
-}
-
-static int
-get_path_color(struct db_i *dbip, const struct db_full_path *pathp, unsigned char rgb[COLOR_CHANNELS])
-{
-    int found = 0;
-
-    if (!dbip || !pathp)
-	return 0;
-
-    for (size_t i = 0; i < pathp->fp_len; ++i) {
-	struct bu_attribute_value_set avs = BU_AVS_INIT_ZERO;
-	const char *color_val;
-	int inherit;
-
-	if (db5_get_attributes(dbip, &avs, pathp->fp_names[i]) != 0)
-	    continue;
-
-	inherit = BU_STR_EQUAL(bu_avs_get(&avs, "inherit"), "1");
-
-	if (db_mater_head(dbip)) {
-	    int region_id = -1;
-	    const char *region_id_val = bu_avs_get(&avs, "region_id");
-	    const struct mater *mp;
-
-	    if (region_id_val) {
-		bu_opt_int(NULL, 1, &region_id_val, (void *)&region_id);
-	    } else if (pathp->fp_names[i]->d_flags & RT_DIR_REGION) {
-		region_id = 0;
-	    }
-
-	    if (region_id >= 0) {
-		for (mp = db_mater_head(dbip); mp != MATER_NULL; mp = mp->mt_forw) {
-		    if (region_id > mp->mt_high || region_id < mp->mt_low)
-			continue;
-		    rgb[0] = mp->mt_r;
-		    rgb[1] = mp->mt_g;
-		    rgb[2] = mp->mt_b;
-		    found = 1;
-		    break;
-		}
-		if (found && inherit) {
-		    bu_avs_free(&avs);
-		    return 1;
-		}
-		if (found) {
-		    bu_avs_free(&avs);
-		    continue;
-		}
-	    }
-	}
-
-	color_val = bu_avs_get(&avs, "color");
-	if (!color_val)
-	    color_val = bu_avs_get(&avs, "rgb");
-	if (color_val && bu_str_to_rgb(color_val, rgb))
-	    found = 1;
-
-	bu_avs_free(&avs);
-
-	if (found && inherit)
-	    return 1;
-    }
-
-    return found;
-}
-
-static int
-get_export_color(struct db_i *dbip, int region_id, const struct mater_info *mater, unsigned char rgb[COLOR_CHANNELS])
-{
-    struct region reg;
-
-    if (mater->ma_color_valid) {
-	rgb_from_mater(rgb, mater);
-	return 1;
-    }
-
-    if (!dbip)
-	return 0;
-
-    memset(&reg, 0, sizeof(reg));
-    reg.reg_regionid = region_id;
-    reg.reg_mater = *mater;
-    db_mater_color_region(dbip, &reg);
-
-    if (!reg.reg_mater.ma_color_valid)
-	return 0;
-
-    rgb_from_mater(rgb, &reg.reg_mater);
-    return 1;
 }
 
 static double
@@ -759,11 +655,12 @@ nmg_to_gltf(struct nmgregion *r, const struct db_full_path *pathp, struct db_tre
 
     unsigned char rgb[COLOR_CHANNELS] = {MAX_COLOR_CHANNEL, MAX_COLOR_CHANNEL, MAX_COLOR_CHANNEL};
     struct db_i *dbip = tsp->ts_dbip ? tsp->ts_dbip : state->dbip;
-    if (!get_path_color(dbip, pathp, rgb) &&
-	!get_export_color(dbip, tsp->ts_regionid, &tsp->ts_mater, rgb)) {
-	rgb[0] = MAX_COLOR_CHANNEL;
-	rgb[1] = MAX_COLOR_CHANNEL;
-	rgb[2] = MAX_COLOR_CHANNEL;
+    if (pathp && dbip) {
+	struct bu_color path_color;
+
+	/* db_full_path_color only reads the path, but takes a non-const pointer. */
+	db_full_path_color(&path_color, const_cast<struct db_full_path *>(pathp), dbip);
+	bu_color_to_rgb_chars(&path_color, rgb);
     }
 
     const double alpha = 1.0 - shader_transparency(tsp->ts_mater.ma_shader);
