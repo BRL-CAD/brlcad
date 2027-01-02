@@ -1794,6 +1794,14 @@ split_axes(const Tile &t, double limit)
     return both_axes;
 }
 
+/*
+ * For adaptive Bezier fitting see H. Lin, Chen and Bao (2007,
+ * doi:10.1016/j.cad.2007.10.002, sections 4-5) and its B-spline
+ * extension (S. Zhang et al., 2011, doi:10.1109/CAD/Graphics.2011.65).
+ * Here a tile can split along just one axis. At a T-junction the
+ * fine tiles must sample the same coarse edge curve, so we call
+ * restrict_edges before refitting. Tangent fitting is separate.
+ */
 bool
 adaptive(const Atlas &atlas,const Inverse &inv,double limit,size_t max_controls,
 	size_t max_faces,double tol,ON_Brep &out,brep_spherical_result &report)

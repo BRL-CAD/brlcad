@@ -61,9 +61,12 @@ struct brep_refine_options {
 };
 
 /** Refine a newly assembled shell in brep_assemble_patches order.
- * Sharp flags are indexed by segment ID. Each patch bound already
- * consumed part of the common model-space budget. Sewing tolerance
- * is independent of this budget. Rejected fits keep the baseline.
+ * Sharp flags are indexed by segment ID. Both limits are distances
+ * in model units. The @p budget limits error relative to the mesh,
+ * including the error already recorded in each patch's bound.
+ * The sewing limit (@p tolerance) bounds the gap to a face's
+ * shared 3D edge. A change made to match that edge still counts
+ * against the budget. Rejected fits keep the baseline.
  */
 BREP_EXPORT void
 brep_refine_shell(ON_Brep &out, const std::vector<brep_patch> &patches,

@@ -1119,6 +1119,11 @@ the collarbone remained. At 45 degrees, allowing 1.5 mm instead
 of 1 mm reduced the count to 1,155 and increased the control count
 from 92,910 to 103,397.
 
+The extra 0.5 mm lets the fitted surface move farther from the mesh.
+Faces that meet along a shared edge must still follow the same 3D
+curve within the original numerical sewing tolerance. Moving a face
+to meet that curve uses part of the fitting allowance.
+
 Compare the last two views in the bottom row. Raising the crease
 threshold from 60 to 80 degrees saves only four faces, yet changes
 the layout across the forehead and shoulder. The longer strips in

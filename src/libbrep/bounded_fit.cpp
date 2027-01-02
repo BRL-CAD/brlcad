@@ -3037,9 +3037,16 @@ struct Quadrature {
     }
 };
 
-/* Solve for displacements from the seed to keep large translations
- * out of the right hand side. The pinned boundary of the displacement
- * surface is zero. Its interior has one free vector per control. */
+/*
+ * For a precedent on fitting the boundary first and holding its
+ * controls fixed during the interior fit, see Pottmann and
+ * Leopoldseder (2003), Example 2, Method A,
+ * doi:10.1016/S0167-8396(03)00078-5.
+ *
+ * Solve for displacements from the seed to keep large translations
+ * out of the right hand side. The displacement vanishes along the
+ * boundary, leaving one free vector per interior control.
+ */
 bool
 fit_interior(const ON_NurbsSurface &source, const BicubicRegion &data,
 	const std::vector<double> &weights, ON_NurbsSurface &s)
@@ -4514,6 +4521,13 @@ struct RowSystem {
 } // namespace
 
 
+/*
+ * Milroy et al. (1995, doi:10.1016/0010-4485(95)00020-R) describe
+ * approximate G1 optimization of fitted B-spline patches. Here we
+ * keep the shared curve fixed and move the first interior rows
+ * toward sampled tangent planes. Agreement at the samples does
+ * not establish G1 continuity along the entire join.
+ */
 bool
 tangent_rows(const ON_NurbsSurface &s, const TangentArcs &arcs, int minimum_sites,
 	TangentMoves &moves)

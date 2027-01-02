@@ -448,6 +448,11 @@ Choose *-r* for a relative allowance on each component, or
 *--adaptive* for a limit in millimeters with fixed vertices. Increasing
 *-a* protects fewer creases. It does not increase either allowance.
 +
+The fitting allowance limits how far the surface can depart from the
+mesh. The command computes a separate numerical sewing tolerance for
+agreement between each face and its shared 3D edges. Increasing *-r*
+or *--adaptive* does not relax the sewing requirement.
++
 The command separates disconnected vertex fans, resolves unambiguous
 collinear splits, and removes degenerate or duplicate triangles where
 possible. Solid shells must close. The command checks the cleaned
@@ -491,7 +496,7 @@ millimeters bounds displacement from the cleaned mesh at corresponding
 points on every triangle. The allowance vanishes at vertices and grows
 between them according to the departure of nearby edges from the
 estimated tangent planes. The surface can move to either side of the
-mesh. Sewing tolerance is independent of this limit.
+mesh.
 +
 In this mode *-a* sets the crease angle from 0 to 90 degrees (default 45).
 Free edges and creases remain straight. Adjacent triangles may share a

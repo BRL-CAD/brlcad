@@ -15,6 +15,13 @@
  * supply connectivity. The Metriko extensions in bext construct rectangular
  * charts, and libbrep verifies each pair of directed boundary segments.
  * See the bot manual for the boundary construction and related work.
+ *
+ * For precedents on triangle meshes, see L. Y. Zhang et al. (2002,
+ * doi:10.1016/S0007-8506(07)61483-8) on four-sided regions and
+ * K.-Y. Lin et al. (2012, doi:10.1016/j.cie.2011.09.010) on fitting
+ * from a network of boundary curves. Here one chart side can span
+ * several shared arcs. Keeping their identities through assembly
+ * lets adjacent charts use different surface knot vectors.
  */
 #include "common.h"
 

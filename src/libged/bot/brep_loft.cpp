@@ -3236,9 +3236,14 @@ panels(ON_Brep &b, const Topology &top, const std::vector<Region> &groups,
     return finish_brep(b,tol);
 }
 
-// A branch supplies a local cutting direction even when the whole
-// shell's principal axes describe quite different parts. Keep only
-// triangles whose vertices belong to a single unbranched chain.
+/*
+ * Amroune, Cuilliere and Francois (2022,
+ * doi:10.1016/j.cad.2021.103183) use a curve skeleton to place loft
+ * sections along branches and at junctions. Here PCA on each
+ * unbranched chain gives a local cutting direction even when the
+ * shell's principal axes describe other parts. Leave triangles
+ * spanning chains for residual fitting.
+ */
 static void
 section_cuts(std::vector<Region> &groups, const Topology &top, const bot_skeleton &graph)
 {

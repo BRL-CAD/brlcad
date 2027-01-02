@@ -900,7 +900,9 @@ convert(const rt_bot_internal &bot, bool solid, const bot_fit_options &opt, bu_v
 	const double extra = std::min(opt.developable*diagonal, mesh.clearance-fit_budget);
 	if (mesh.clearance < remaining + opt.adaptive + opt.developable*diagonal)
 	    bu_vls_printf(log, "Shell %zu: clearance limits fitting to %.9g mm\n", i+1, mesh.clearance);
-	// Keep joining tolerance independent of the approximation budget.
+	// Sewing must account for roundoff at the input coordinates
+	// and across the component. A looser fit to the mesh gives
+	// no reason to accept a larger gap along a shared edge.
 	const double ulp_guard = 64;
 	const double tol = std::max(ON_ZERO_TOLERANCE, ulp_guard*std::max(roundoff,
 		    diagonal * std::numeric_limits<double>::epsilon()));
