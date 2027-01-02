@@ -126,11 +126,11 @@ RT_EXPORT extern enum rt_field_status rt_field_channel_get(const struct rt_field
 						    struct rt_field_channel *channel);
 
 /**
- * Copy the axis-aligned model-space bounds of the field's candidate stored or
- * procedurally varying support.  A backend with a nonzero implicit background
- * may return that background when sampled outside these bounds.  Backends are
- * responsible for converting any native index or world coordinates to
- * BRL-CAD model coordinates.
+ * Copy the axis-aligned model-space bounds of the space that the field covers,
+ * which is the same for all of its channels.  Sampling outside of it returns
+ * whatever the backend has there, such as a background value or values that
+ * the object leaves out.  Backends are responsible for converting any native
+ * index or world coordinates to BRL-CAD model coordinates.
  */
 RT_EXPORT extern enum rt_field_status rt_field_bounds(const struct rt_field *field,
 						      point_t bounds_min,
@@ -155,8 +155,9 @@ RT_EXPORT extern enum rt_field_status rt_field_cursor_open(const struct rt_field
 
 /**
  * Select a scalar channel and initialize sparse traversal over ray->r_min
- * through ray->r_max.  The backend copies any ray state it needs; ray remains
- * owned by the caller.  Span parameters subsequently satisfy
+ * through ray->r_max.  Intervals are the same for every channel, except for
+ * their step and majorant.  The backend copies any ray state it needs; ray
+ * remains owned by the caller.  Span parameters subsequently satisfy
  * point = ray->r_pt + t * ray->r_dir.  The API does not require r_dir to be a
  * unit vector.
  */
