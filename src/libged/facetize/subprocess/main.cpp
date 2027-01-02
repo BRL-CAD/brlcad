@@ -1386,6 +1386,10 @@ facetize_server(const char *work_file, const char *result_file)
     struct ged *gedp = ged_open("db", work_file, 1);
     if (!gedp)
 	return BRLCAD_ERROR;
+    /* Staged workers share this file, and the parent restores the working
+     * database from it after a failed write. */
+    if (result_file)
+	gedp->dbip->dbi_read_only = 1;
 
     struct db_i *result_dbip = result_file ?
 	db_create(result_file, BRLCAD_DB_FORMAT_LATEST) : NULL;

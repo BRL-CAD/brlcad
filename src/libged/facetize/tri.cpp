@@ -908,7 +908,9 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
     worker_cmd.push_back("facetize_process");
     worker_cmd.push_back("--threads");
     worker_cmd.push_back(worker_threads);
-    worker_cmd.push_back(work_file);
+    /* The writer may be updating the working database when a worker opens it,
+     * so staged workers read the unchanging backup instead. */
+    worker_cmd.push_back(staged_writes ? backup_file : std::string(work_file));
 
     std::vector<std::string> writer_cmd;
     if (staged_writes) {
