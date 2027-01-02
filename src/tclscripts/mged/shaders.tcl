@@ -3006,6 +3006,98 @@ proc set_air_defaults { id } {
     set shader_params($id,def_delta) 0.0
 }
 
+# Parameters of the medium shader and their defaults
+variable medium_defaults { dpm 0.1 glow {} kelvin 1 bright 1 }
+
+proc do_medium { shade_var id } {
+    variable shader_params
+    upvar #0 $shade_var shader_str
+
+    catch { destroy $shader_params($id,window).fr }
+    frame $shader_params($id,window).fr
+
+    set row 0
+    foreach { param label help } {
+	dpm "Density per meter" {
+	    {summary "The 'medium' shader draws the smoke, fire or haze inside of an\n\
+			object, such as a vdb. This is its optical density per meter\n\
+			where the values of the object are 1."}
+	    {range "non-negative (default is 0.1)"}
+	}
+	glow "Glowing grid" {
+	    {summary "Name of the grid with temperatures. Hot places glow, like flames.\n\
+			Leave this empty if nothing glows."}
+	}
+	kelvin "Kelvin" {
+	    {summary "Temperature in kelvin where the values of the glowing grid are 1.\n\
+			Set this if the grid holds something else than kelvin."}
+	    {range "positive (default is 1)"}
+	}
+	bright "Brightness" {
+	    {summary "How brightly hot places glow."}
+	    {range "non-negative (default is 1)"}
+	}
+    } {
+	set name $shader_params($id,window).fr.$param
+	label $name -text $label
+	entry ${name}_e -width 12 -textvariable ::brlcad::mged::shader::shader_params($id,medium_$param)
+	bind ${name}_e <KeyRelease> [list ::brlcad::mged::shader::do_shader_apply $shade_var $id]
+	hoc_register_data $name $label $help
+	hoc_register_data ${name}_e $label $help
+	grid $name -row $row -column 0 -sticky e
+	grid ${name}_e -row $row -column 1 -sticky w
+	incr row
+    }
+
+    set_medium_values $shader_str $id
+
+    grid $shader_params($id,window).fr -sticky ew -ipadx 3 -ipady 3
+
+    return $shader_params($id,window).fr
+}
+
+proc set_medium_values { shader_str id } {
+    variable shader_params
+    variable medium_defaults
+
+    # The string may be incomplete, as this is called while it is typed
+    set params {}
+    catch {
+	if { [lindex $shader_str 0] == "medium" } {
+	    set params [lrange [lindex $shader_str 1] 0 end]
+	}
+    }
+
+    foreach { param default } $medium_defaults {
+	set shader_params($id,medium_$param) $default
+    }
+    foreach { param value } $params {
+	if { $value != "" && [dict exists $medium_defaults $param] } {
+	    set shader_params($id,medium_$param) $value
+	}
+    }
+}
+
+proc do_medium_apply { shade_var id } {
+    variable shader_params
+    variable medium_defaults
+    upvar #0 $shade_var shade_str
+
+    set params {}
+    foreach { param default } $medium_defaults {
+	set value $shader_params($id,medium_$param)
+	if { $value != "" && $value != $default } {
+	    lappend params $param $value
+	}
+    }
+
+    set shade_str [list medium $params]
+}
+
+proc set_medium_defaults { id } {
+    set_medium_values medium $id
+}
+
 # This proc is called whenever the user types in the main 'shader' entry widget
 proc set_shader_params { shade_var id } {
     upvar #0 $shade_var shade_str
