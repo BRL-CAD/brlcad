@@ -1276,8 +1276,12 @@ light_vis(struct light_obs_stuff *los, char *flags)
 	     * inaccuracies would cause the ray to miss.
 	     */
 
-	    VisRayvsSurfN
-		= VDOT(los->swp->sw_hit.hit_normal, dir);
+	    if (VNEAR_ZERO(los->swp->sw_hit.hit_normal, SMALL_FASTF)) {
+		/* a point inside of smoke is lit from all sides */
+		VisRayvsSurfN = 1.0;
+	    } else {
+		VisRayvsSurfN = VDOT(los->swp->sw_hit.hit_normal, dir);
+	    }
 
 	    if (VNEAR_ZERO(lpt->lp_norm, SMALL_FASTF)) {
 		VisRayvsLightN = 1.0;

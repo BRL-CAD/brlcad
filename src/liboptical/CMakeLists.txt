@@ -17,6 +17,7 @@ set(
   sh_grass.c
   sh_leaf.c
   sh_light.c
+  sh_medium.c
   sh_noise.c
   sh_null.c
   sh_plastic.c
