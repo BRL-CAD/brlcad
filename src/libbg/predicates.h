@@ -421,7 +421,7 @@ namespace detail {
 			static inline Expansion<T, 4> TwoTwoDiffZeroCheck(const T ax, const T by, const T ay, const T bx) {
 				Expansion<T, 4> e;
 				if(T(0) == ax && T(0) == ay) return e;
-				else if(T(0) == ax) e = Mult(ay, bx);
+				else if(T(0) == ax) e = Mult(-ay, bx);
 				else if(T(0) == ay) e = Mult(ax, by);
 				else e = TwoTwoDiff(ax, by, ay, bx);
 				return e;
@@ -433,9 +433,9 @@ namespace detail {
 
 	template <typename T> const T ExpansionBase<T>::Splitter = static_cast<T>(
 #ifdef PREDICATES_CXX11_IS_SUPPORTED
-		std::exp2((std::numeric_limits<T>::digits + std::numeric_limits<T>::digits%2)/2 + 1)
+		std::exp2((std::numeric_limits<T>::digits + std::numeric_limits<T>::digits%2)/2) + 1
 #else
-		std::ldexp(T(1), (std::numeric_limits<T>::digits + std::numeric_limits<T>::digits%2)/2 + 1)
+		std::ldexp(T(1), (std::numeric_limits<T>::digits + std::numeric_limits<T>::digits%2)/2) + 1
 #endif
 	);
 }

@@ -136,6 +136,7 @@ diff3_summarize(struct bu_vls *diff_log, const struct bu_ptbl *results, struct d
 	if (state->use_params && dr->param_state == DIFF_ADDED) {added = 1;}
 	if (state->use_params && dr->param_state == DIFF_REMOVED) {removed = 1;}
 	if (state->use_params && dr->param_state & DIFF_CONFLICT) {conflict = 1;}
+	if (state->use_attrs && dr->attr_state & DIFF_CONFLICT) {conflict = 1;}
 	if (!conflict && !added && !removed) {
 	    if (state->use_params && dr->param_state != DIFF_UNCHANGED && dr->param_state != DIFF_EMPTY) changed = 1;
 	    if (state->use_attrs && dr->attr_state != DIFF_UNCHANGED && dr->attr_state != DIFF_EMPTY) changed = 1;

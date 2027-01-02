@@ -73,6 +73,7 @@ brlcad_add_test(NAME bview_vlist_cmd_cnt_15 COMMAND bview_test vlist 15)
 brlcad_add_test(NAME bview_vlist_cmd_cnt_45 COMMAND bview_test vlist 45)
 brlcad_add_test(NAME bview_vlist_cmd_cnt_500 COMMAND bview_test vlist 500)
 brlcad_add_test(NAME bview_vlist_dispmode COMMAND bview_test vlist dispmode)
+brlcad_add_test(NAME bview_vlist_replace COMMAND bview_test vlist replace)
 
 #
 #  *** bv_view_get/set_* camera accessor tests ***

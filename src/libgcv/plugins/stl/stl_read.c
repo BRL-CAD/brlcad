@@ -165,6 +165,8 @@ Convert_part_ascii(struct conversion_state *pstate, char line[MAX_LINE_SIZE])
     vect_t normal={0, 0, 0};
     int solid_in_region=0;
 
+    pstate->bot_fcurr = 0;
+
     BU_LIST_INIT(&head.l);
 
 
@@ -259,17 +261,25 @@ Convert_part_ascii(struct conversion_state *pstate, char line[MAX_LINE_SIZE])
 
 			bu_log("Non-triangular loop:\n");
 			for (n=0; n<3; n++)
-			    bu_log("\t(%g %g %g)\n", V3ARGS(&pstate->tree->the_array[tmp_face[n]]));
+			    bu_log("\t(%g %g %g)\n", V3ARGS(&pstate->tree->the_array[3*tmp_face[n]]));
 
 			bu_log("\t(%g %g %g)\n", x, y, z);
 		    }
-		    x *= pstate->gcv_options->scale_factor;
-		    y *= pstate->gcv_options->scale_factor;
-		    z *= pstate->gcv_options->scale_factor;
-		    tmp_face[vert_no++] = bg_vert_tree_add( pstate->tree,x, y, z, pstate->gcv_options->calculational_tolerance.dist_sq);
+		    if (vert_no < 3) {
+			x *= pstate->gcv_options->scale_factor;
+			y *= pstate->gcv_options->scale_factor;
+			z *= pstate->gcv_options->scale_factor;
+			tmp_face[vert_no++] = bg_vert_tree_add(pstate->tree, x, y, z, pstate->gcv_options->calculational_tolerance.dist_sq);
+		    }
 		} else {
 		    bu_log("Unrecognized line: %s\n", line1);
 		}
+	    }
+
+	    /* missing corners would otherwise refer to the first vertex */
+	    if (vert_no < 3) {
+		bu_log("Skipping loop with fewer than 3 vertices (%d)\n", vert_no);
+		continue;
 	    }
 
 	    /* check for degenerate faces */

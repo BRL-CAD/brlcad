@@ -17,6 +17,9 @@ endif()
 brlcad_addexec(rt_v4_region_test v4_region.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_v4_region COMMAND rt_v4_region_test)
 
+brlcad_addexec(rt_v4_poly_test v4_poly.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_v4_poly COMMAND rt_v4_poly_test)
+
 if(TARGET librt-static)
   brlcad_addexec(rt_static_init static_init.cpp "librt-static;${M_LIBRARY}" TEST)
   brlcad_add_test(NAME rt_static_init COMMAND rt_static_init)
@@ -73,7 +76,12 @@ else(USING_MATERIALX)
 endif(USING_MATERIALX)
 
 # diff testing
+brlcad_addexec(rt_diff_numeric diff_numeric.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_diff_numeric COMMAND rt_diff_numeric)
+brlcad_addexec(rt_diff_binary diff_binary.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_diff_binary COMMAND rt_diff_binary)
 brlcad_addexec(rt_diff diff.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_diff_values COMMAND rt_diff --values)
 
 brlcad_addexec(rt_default_object default_object.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_default_object COMMAND rt_default_object)
@@ -194,6 +202,15 @@ brlcad_addexec(rt_bv_poly_sketch bv_poly_sketch.c "librt;libbv;${M_LIBRARY}" TES
 brlcad_addexec(rt_arb8 arb8_tests.c "librt;libwdb;libbg;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_arb8_tests COMMAND rt_arb8)
 
+brlcad_addexec(rt_ebm_adjust ebm_adjust.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_ebm_adjust COMMAND rt_ebm_adjust)
+
+brlcad_addexec(rt_db_submodel_refs db_submodel_refs.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_submodel_refs COMMAND rt_db_submodel_refs)
+
+brlcad_addexec(rt_db_visibility db_visibility.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_visibility COMMAND rt_db_visibility)
+
 # search stress and correctness testing
 brlcad_addexec(rt_search_stress search_stress.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_search_stress COMMAND rt_search_stress)
@@ -202,6 +219,9 @@ brlcad_add_test(NAME rt_search_stress COMMAND rt_search_stress)
 brlcad_addexec(rt_tess_timing tess_timing.c "librt;libnmg;libwdb;libbu;${M_LIBRARY}" NO_INSTALL)
 
 brlcad_addexec(bot_match bot_match.cpp "librt;libbg;${M_LIBRARY}" TEST)
+
+brlcad_addexec(rt_bot_adjust bot_adjust.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_bot_adjust COMMAND rt_bot_adjust)
 
 brlcad_addexec(rt_bot_split
   "bot_split.cpp;../primitives/bot/decimate_validate.cpp"
@@ -218,6 +238,9 @@ brlcad_add_test(NAME rt_ars_inside COMMAND rt_ars_inside)
 
 brlcad_addexec(rt_pnts_bounds pnts_bounds.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_pnts_bounds COMMAND rt_pnts_bounds)
+
+brlcad_addexec(rt_pnts_field pnts_field.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_pnts_field COMMAND rt_pnts_field)
 
 brlcad_addexec(rt_sample_pnts sample_pnts.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_sample_pnts COMMAND rt_sample_pnts)
@@ -283,6 +306,12 @@ brlcad_add_test(NAME rt_obj_dispatch COMMAND rt_obj_dispatch)
 brlcad_addexec(rt_eto_wireframe eto_wireframe.c "librt;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_eto_wireframe COMMAND rt_eto_wireframe)
 
+# VDB objects as solids and as fields
+brlcad_addexec(rt_vdb_shot vdb_shot.cpp "librt;libwdb;libbn;libbu;OpenVDB::openvdb;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_vdb_shot COMMAND rt_vdb_shot "${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.g")
+set_property(SOURCE vdb_shot.cpp APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG})
+distclean(${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.g ${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.vdb)
+
 set(
   distcheck_files
   CMakeLists.txt
@@ -290,6 +319,7 @@ set(
   ars_inside.c
   binary_attribute.c
   binunif.c
+  bot_adjust.c
   bound_internal.c
   brep_boolean_tests.g
   brep_import.c
@@ -302,6 +332,7 @@ set(
   db_name.c
   db_paths.c
   db_timestamp.c
+  db_visibility.c
   db_version.c
   default_object.c
   dsp_raytrace_check.c
@@ -315,6 +346,7 @@ set(
   metaball_adjust.c
   nurbs_surfaces.g
   pnts_bounds.c
+  pnts_field.c
   poly_roots.c
   prim_tess.c
   primitive_brep.cpp
@@ -333,6 +365,7 @@ set(
   tess_timing.c
   timer.c
   tree_prune.c
+  vdb_shot.cpp
   vds_tree.c
 )
 

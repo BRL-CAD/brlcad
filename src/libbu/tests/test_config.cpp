@@ -63,8 +63,16 @@ main(int UNUSED(argc), char *argv[])
     config_names names;
     pid_t process_id = static_cast<pid_t>(0);
     socklen_t socket_length = static_cast<socklen_t>(0);
+#ifdef HAVE_GID_T
     gid_t group_id = static_cast<gid_t>(0);
+    if (group_id)
+	return 1;
+#endif
+#ifdef HAVE_UID_T
     uid_t user_id = static_cast<uid_t>(0);
+    if (user_id)
+	return 1;
+#endif
     mode_t mode = static_cast<mode_t>(S_IRUSR | S_IWUSR | S_IXUSR);
     double value = std::asinh(1.0) + std::fmax(1.0, 2.0);
     double adjacent = std::nextafter(value, 0.0);
@@ -73,7 +81,7 @@ main(int UNUSED(argc), char *argv[])
 
     bu_setprogname(argv[0]);
 
-    if (process_id || socket_length || group_id || user_id || !mode)
+    if (process_id || socket_length || !mode)
 	return 1;
     if (names.open() + names.close() + names.read() != 6)
 	return 1;

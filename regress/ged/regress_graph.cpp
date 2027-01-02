@@ -32,6 +32,9 @@
 #include "wdb.h"
 #include "../../src/libbu/json.hpp"
 
+/* Preserve printable ASCII boundaries while filtering controls and UTF-8. */
+static const char non_printable_node_name[] = "A ~\x1f\x7f\xc3\xa9.s";
+
 static int
 create_database(const char *filename)
 {
@@ -42,7 +45,8 @@ create_database(const char *filename)
     point_t right = VINIT_ZERO;
     right[X] = 20.0;
     if (mk_sph(wdbp, "left.s", left, 10.0) != 0 ||
-	    mk_sph(wdbp, "right.s", right, 10.0) != 0) {
+	    mk_sph(wdbp, "right.s", right, 10.0) != 0 ||
+	    mk_sph(wdbp, non_printable_node_name, left, 10.0) != 0) {
 	db_close(wdbp->dbip);
 	return BRLCAD_ERROR;
     }
@@ -51,6 +55,7 @@ create_database(const char *filename)
     BU_LIST_INIT(&members);
     mk_addmember("left.s", &members, NULL, WMOP_UNION);
     mk_addmember("right.s", &members, NULL, WMOP_SUBTRACT);
+    mk_addmember(non_printable_node_name, &members, NULL, WMOP_UNION);
     int result = mk_comb(wdbp, "result.r", &members, 1, NULL, NULL, NULL,
 	    0, 0, 0, 0, 0, 0, 0);
     db_close(wdbp->dbip);
@@ -110,6 +115,7 @@ main(int argc, char **argv)
     if (ascii_output.find("result.r") == std::string::npos ||
 	    ascii_output.find("left.s") == std::string::npos ||
 	    ascii_output.find("right.s") == std::string::npos ||
+	    ascii_output.find("A ~????.s") == std::string::npos ||
 	    ascii_output.find('+') == std::string::npos) {
 	bu_log("regress_graph: ASCII layout is incomplete\n");
 	return 1;
@@ -118,8 +124,8 @@ main(int argc, char **argv)
     try {
 	nlohmann::json layout = nlohmann::json::parse(output);
 	if (layout.at("schema") != "brlcad.graph.layout" ||
-		layout.at("version") != 1 || layout.at("nodes").size() != 3 ||
-		layout.at("edges").size() != 2) {
+		layout.at("version") != 1 || layout.at("nodes").size() != 4 ||
+		layout.at("edges").size() != 3) {
 	    bu_log("regress_graph: unexpected layout schema or record counts\n");
 	    return 1;
 	}
@@ -130,7 +136,8 @@ main(int argc, char **argv)
 	    names.insert(node.at("name").get<std::string>());
 	    nodes.push_back(node);
 	}
-	if (names != std::set<std::string>({"left.s", "result.r", "right.s"})) {
+	if (names != std::set<std::string>({"left.s", "result.r", "right.s",
+		    non_printable_node_name})) {
 	    bu_log("regress_graph: unexpected graph node names\n");
 	    return 1;
 	}

@@ -36,6 +36,7 @@
 #include "bu/cv.h"
 #include "bu/malloc.h"
 #include "bu/opt.h"
+#include "bu/path.h"
 #include "bu/str.h"
 #include "bn/mat.h"
 #include "raytrace.h"
@@ -46,23 +47,27 @@
  * DB5 body version 1, in byte order:
  *
  *   u32 magic ("VDB1"), wire version, header bytes, schema version,
- *       mode, interpolation, flags, source bytes, grid bytes, reserved;
- *   f64 iso value, grid-to-model[16];
+ *       flags, source bytes, grid bytes;
+ *   f64 lo, hi, grid-to-model[16];
  *   u8  SHA-256[32];
  *   u8  source[source bytes], grid[grid bytes].
  *
- * Integers and IEEE doubles are big-endian.  Strings are not terminated.
- * The fixed header is 208 bytes; exact body sizing rejects silent trailers.
+ * Integers and IEEE doubles are big-endian; a missing limit is an infinity.
+ * Strings are not terminated.  The fixed header is 204 bytes; exact body
+ * sizing rejects silent trailers.
  */
 #define VDB_WIRE_MAGIC 0x56444231u /* VDB1 */
 #define VDB_WIRE_VERSION 1u
 #define VDB_WIRE_FLAG_SHA256 0x00000001u
-#define VDB_WIRE_U32_COUNT 10u
-#define VDB_WIRE_DOUBLE_COUNT (1u + ELEMENTS_PER_MAT)
+#define VDB_WIRE_U32_COUNT 7u
+#define VDB_WIRE_DOUBLE_COUNT (2u + ELEMENTS_PER_MAT)
 #define VDB_WIRE_HEADER_SIZE \
     (VDB_WIRE_U32_COUNT * SIZEOF_NETWORK_LONG + \
      VDB_WIRE_DOUBLE_COUNT * SIZEOF_NETWORK_DOUBLE + RT_VDB_SHA256_LEN)
 #define VDB_WIRE_MAX_STRING_BYTES (1024u * 1024u)
+
+/* How users write a limit or digest that is not set */
+#define VDB_NONE "none"
 
 
 static void
@@ -76,62 +81,30 @@ vdb_validation_message(struct bu_vls *messages, const char *message)
 }
 
 
-static const char *
-vdb_mode_name(rt_vdb_mode mode)
+static void
+vdb_limit_to_vls(struct bu_vls *str, fastf_t limit)
 {
-    switch (mode) {
-	case RT_VDB_MODE_MEDIUM:
-	    return "medium";
-	case RT_VDB_MODE_LEVEL_SET:
-	    return "level_set";
-	case RT_VDB_MODE_ISOVALUE:
-	    return "isovalue";
-    }
-    return "invalid";
-}
-
-
-static int
-vdb_mode_parse(const char *value, rt_vdb_mode *mode)
-{
-    if (BU_STR_EQUAL(value, "medium"))
-	*mode = RT_VDB_MODE_MEDIUM;
-    else if (BU_STR_EQUAL(value, "level_set"))
-	*mode = RT_VDB_MODE_LEVEL_SET;
-    else if (BU_STR_EQUAL(value, "isovalue"))
-	*mode = RT_VDB_MODE_ISOVALUE;
+    /* Grids hold floats, so these digits are plenty and read as typed */
+    if (isfinite(limit))
+	bu_vls_printf(str, "%.15g", limit);
     else
-	return 0;
-    return 1;
+	bu_vls_strcat(str, VDB_NONE);
 }
 
 
-static const char *
-vdb_interpolation_name(rt_vdb_interpolation interpolation)
-{
-    switch (interpolation) {
-	case RT_VDB_INTERP_NEAREST:
-	    return "nearest";
-	case RT_VDB_INTERP_LINEAR:
-	    return "linear";
-	case RT_VDB_INTERP_QUADRATIC:
-	    return "quadratic";
-    }
-    return "invalid";
-}
-
-
+/** Read a limit, where unlimited is the infinity that stands for none. */
 static int
-vdb_interpolation_parse(const char *value, rt_vdb_interpolation *interpolation)
+vdb_limit_parse(const char *value, fastf_t unlimited, fastf_t *limit)
 {
-    if (BU_STR_EQUAL(value, "nearest"))
-	*interpolation = RT_VDB_INTERP_NEAREST;
-    else if (BU_STR_EQUAL(value, "linear"))
-	*interpolation = RT_VDB_INTERP_LINEAR;
-    else if (BU_STR_EQUAL(value, "quadratic"))
-	*interpolation = RT_VDB_INTERP_QUADRATIC;
-    else
+    double number;
+
+    if (BU_STR_EQUAL(value, VDB_NONE)) {
+	*limit = unlimited;
+	return 1;
+    }
+    if (!bu_opt_scan_double(value, &number, NULL))
 	return 0;
+    *limit = (fastf_t)number;
     return 1;
 }
 
@@ -143,9 +116,10 @@ vdb_internal_init(struct rt_vdb_internal *vdb)
     vdb->magic = RT_VDB_INTERNAL_MAGIC;
     vdb->schema_version = RT_VDB_SCHEMA_VERSION;
     bu_vls_init(&vdb->source);
+    bu_vls_init(&vdb->source_dir);
     bu_vls_init(&vdb->grid);
-    vdb->mode = RT_VDB_MODE_MEDIUM;
-    vdb->interpolation = RT_VDB_INTERP_LINEAR;
+    vdb->lo = -INFINITY;
+    vdb->hi = INFINITY;
     MAT_IDN(vdb->grid2model);
 }
 
@@ -154,6 +128,7 @@ static void
 vdb_internal_clear(struct rt_vdb_internal *vdb)
 {
     bu_vls_free(&vdb->source);
+    bu_vls_free(&vdb->source_dir);
     bu_vls_free(&vdb->grid);
     memset(vdb, 0, sizeof(*vdb));
 }
@@ -165,10 +140,10 @@ vdb_internal_copy(struct rt_vdb_internal *dest,
 {
     dest->schema_version = src->schema_version;
     bu_vls_strcpy(&dest->source, bu_vls_addr(&src->source));
+    bu_vls_strcpy(&dest->source_dir, bu_vls_addr(&src->source_dir));
     bu_vls_strcpy(&dest->grid, bu_vls_addr(&src->grid));
-    dest->mode = src->mode;
-    dest->interpolation = src->interpolation;
-    dest->iso_value = src->iso_value;
+    dest->lo = src->lo;
+    dest->hi = src->hi;
     MAT_COPY(dest->grid2model, src->grid2model);
     dest->digest_present = src->digest_present;
     memcpy(dest->digest, src->digest, RT_VDB_SHA256_LEN);
@@ -223,18 +198,9 @@ rt_vdb_validate(const struct rt_vdb_internal *vdb, struct bu_vls *messages)
 	vdb_validation_message(messages, "grid name is too long");
 	errors++;
     }
-    if (vdb->mode < RT_VDB_MODE_MEDIUM ||
-	    vdb->mode > RT_VDB_MODE_ISOVALUE) {
-	vdb_validation_message(messages, "unknown VDB mode");
-	errors++;
-    }
-    if (vdb->interpolation < RT_VDB_INTERP_NEAREST ||
-	    vdb->interpolation > RT_VDB_INTERP_QUADRATIC) {
-	vdb_validation_message(messages, "unknown interpolation mode");
-	errors++;
-    }
-    if (!isfinite(vdb->iso_value)) {
-	vdb_validation_message(messages, "iso value is not finite");
+    if (isnan(vdb->lo) || isnan(vdb->hi) || vdb->lo > vdb->hi ||
+	    vdb->lo >= INFINITY || vdb->hi <= -INFINITY) {
+	vdb_validation_message(messages, "lo and hi leave no values between them");
 	errors++;
     }
     if (!vdb_matrix_valid(vdb->grid2model)) {
@@ -270,91 +236,12 @@ rt_vdb_functab_validate(struct bu_vls *messages,
 }
 
 
-int
-rt_vdb_prep(struct soltab *stp, struct rt_db_internal *ip,
-	struct rt_i *rtip)
-{
-    const struct rt_vdb_internal *vdb;
-
-    RT_CK_SOLTAB(stp);
-    RT_CK_DB_INTERNAL(ip);
-    if (rtip)
-	RT_CK_RTI(rtip);
-    vdb = (const struct rt_vdb_internal *)ip->idb_ptr;
-    RT_VDB_CK_MAGIC(vdb);
-    stp->st_specific = NULL;
-
-    if (!bu_vls_strlen(&vdb->source))
-	bu_log("VDB '%s' has no source file\n", stp->st_name);
-    else if (vdb->mode == RT_VDB_MODE_MEDIUM)
-	bu_log("VDB '%s' is participating media and has no LIBRT surface shot implementation\n",
-		stp->st_name);
-    else
-	bu_log("VDB '%s' surface evaluation requires the OpenVDB backend\n",
-		stp->st_name);
-    return -1;
-}
-
-
-int
-rt_vdb_shot(struct soltab *stp, struct xray *ray,
-	struct application *ap, struct seg *seghead)
-{
-    if (stp)
-	RT_CK_SOLTAB(stp);
-    if (ray)
-	RT_CK_RAY(ray);
-    if (ap)
-	RT_CK_APPLICATION(ap);
-    (void)seghead;
-
-    /* No backend means no surface segments.  Medium mode is not a surface. */
-    return 0;
-}
-
-
 void
-rt_vdb_norm(struct hit *hitp, struct soltab *stp, struct xray *ray)
+rt_vdb_norm(struct hit *hitp, struct soltab *UNUSED(stp), struct xray *ray)
 {
-    if (!hitp)
-	return;
-    RT_CK_HIT(hitp);
-    if (stp)
-	RT_CK_SOLTAB(stp);
-    if (ray) {
-	RT_CK_RAY(ray);
-	VJOIN1(hitp->hit_point, ray->r_pt, hitp->hit_dist, ray->r_dir);
-    }
-    VSETALL(hitp->hit_normal, 0.0);
-}
-
-
-int
-rt_vdb_bbox(struct rt_db_internal *ip, point_t *min, point_t *max,
-	const struct bn_tol *UNUSED(tol))
-{
-    const struct rt_vdb_internal *vdb;
-
-    RT_CK_DB_INTERNAL(ip);
-    vdb = (const struct rt_vdb_internal *)ip->idb_ptr;
-    RT_VDB_CK_MAGIC(vdb);
-    if (min)
-	VSETALL(*min, 0.0);
-    if (max)
-	VSETALL(*max, 0.0);
-
-    /* Grid bounds require reading metadata through the future backend. */
-    return -1;
-}
-
-
-void
-rt_vdb_free(struct soltab *stp)
-{
-    if (!stp)
-	return;
-    RT_CK_SOLTAB(stp);
-    stp->st_specific = NULL;
+    VJOIN1(hitp->hit_point, ray->r_pt, hitp->hit_dist, ray->r_dir);
+    /* The shot has already worked it out from the values around the hit */
+    VMOVE(hitp->hit_normal, hitp->hit_vpriv);
 }
 
 
@@ -451,13 +338,11 @@ rt_vdb_export5(struct bu_external *ep, const struct rt_db_internal *ip,
     vdb_put_u32(&cursor, VDB_WIRE_VERSION);
     vdb_put_u32(&cursor, (uint32_t)VDB_WIRE_HEADER_SIZE);
     vdb_put_u32(&cursor, vdb->schema_version);
-    vdb_put_u32(&cursor, (uint32_t)vdb->mode);
-    vdb_put_u32(&cursor, (uint32_t)vdb->interpolation);
     vdb_put_u32(&cursor, vdb->digest_present ? VDB_WIRE_FLAG_SHA256 : 0u);
     vdb_put_u32(&cursor, (uint32_t)source_len);
     vdb_put_u32(&cursor, (uint32_t)grid_len);
-    vdb_put_u32(&cursor, 0u);
-    vdb_put_double(&cursor, (double)vdb->iso_value);
+    vdb_put_double(&cursor, (double)vdb->lo);
+    vdb_put_double(&cursor, (double)vdb->hi);
 
     for (i = 0; i < ELEMENTS_PER_MAT; i++)
 	wire_mat[i] = (double)vdb->grid2model[i];
@@ -490,9 +375,6 @@ rt_vdb_import5(struct rt_db_internal *ip, const struct bu_external *ep,
     uint32_t flags;
     uint32_t source_len;
     uint32_t grid_len;
-    uint32_t reserved;
-    uint32_t mode;
-    uint32_t interpolation;
     size_t expected;
     size_t i;
     mat_t transformed;
@@ -515,22 +397,16 @@ rt_vdb_import5(struct rt_db_internal *ip, const struct bu_external *ep,
     BU_ALLOC(vdb, struct rt_vdb_internal);
     vdb_internal_init(vdb);
     vdb->schema_version = vdb_get_u32(&cursor);
-    mode = vdb_get_u32(&cursor);
-    interpolation = vdb_get_u32(&cursor);
     flags = vdb_get_u32(&cursor);
     source_len = vdb_get_u32(&cursor);
     grid_len = vdb_get_u32(&cursor);
-    reserved = vdb_get_u32(&cursor);
-    if (mode > (uint32_t)RT_VDB_MODE_ISOVALUE ||
-	interpolation > (uint32_t)RT_VDB_INTERP_QUADRATIC ||
-	(flags & ~VDB_WIRE_FLAG_SHA256) || reserved ||
+    if ((flags & ~VDB_WIRE_FLAG_SHA256) ||
 	source_len > VDB_WIRE_MAX_STRING_BYTES ||
 	grid_len > VDB_WIRE_MAX_STRING_BYTES)
 	goto import_error;
-    vdb->mode = (rt_vdb_mode)mode;
-    vdb->interpolation = (rt_vdb_interpolation)interpolation;
 
-    vdb->iso_value = (fastf_t)vdb_get_double(&cursor);
+    vdb->lo = (fastf_t)vdb_get_double(&cursor);
+    vdb->hi = (fastf_t)vdb_get_double(&cursor);
     for (i = 0; i < ELEMENTS_PER_MAT; i++)
 	vdb->grid2model[i] = (fastf_t)vdb_get_double(&cursor);
     vdb->digest_present = (flags & VDB_WIRE_FLAG_SHA256) ? 1 : 0;
@@ -546,6 +422,11 @@ rt_vdb_import5(struct rt_db_internal *ip, const struct bu_external *ep,
     if (!vdb_vls_from_bytes(&vdb->source, strings, source_len) ||
 	!vdb_vls_from_bytes(&vdb->grid, strings + source_len, grid_len))
 	goto import_error;
+    if (dbip && dbip->dbi_filename) {
+	char *folder = bu_path_dirname(dbip->dbi_filename);
+	bu_vls_strcpy(&vdb->source_dir, folder);
+	bu_free(folder, "VDB source folder");
+    }
 
     if (mat) {
 	bn_mat_mul(transformed, mat, vdb->grid2model);
@@ -592,7 +473,7 @@ vdb_digest_string(char digest_string[RT_VDB_SHA256_LEN * 2 + 1],
     size_t i;
 
     if (!vdb->digest_present) {
-	bu_strlcpy(digest_string, "none", RT_VDB_SHA256_LEN * 2 + 1);
+	bu_strlcpy(digest_string, VDB_NONE, RT_VDB_SHA256_LEN * 2 + 1);
 	return;
     }
     for (i = 0; i < RT_VDB_SHA256_LEN; i++) {
@@ -632,17 +513,27 @@ rt_vdb_describe(struct bu_vls *str, const struct rt_db_internal *ip,
 	return 0;
 
     vdb_digest_string(digest_string, vdb);
-    bu_vls_printf(str, "\tsource: %s\n\tgrid: %s\n\tmode: %s%s\n",
-	bu_vls_addr(&vdb->source), bu_vls_addr(&vdb->grid),
-	vdb_mode_name(vdb->mode),
-	vdb->mode == RT_VDB_MODE_MEDIUM ? " (participating medium, not a surface)" : "");
-    bu_vls_printf(str, "\tinterpolation: %s\n\tiso value: %.17g\n",
-	vdb_interpolation_name(vdb->interpolation), vdb->iso_value);
-    bu_vls_printf(str, "\tschema: %u\n\tSHA-256: %s\n\tgrid-to-model: ",
+    bu_vls_printf(str, "\tsource: %s\n\tgrid: %s\n\tlo: ",
+	bu_vls_addr(&vdb->source), bu_vls_addr(&vdb->grid));
+    vdb_limit_to_vls(str, vdb->lo);
+    bu_vls_strcat(str, "\n\thi: ");
+    vdb_limit_to_vls(str, vdb->hi);
+    bu_vls_printf(str, "\n\tschema: %u\n\tSHA-256: %s\n\tgrid-to-model: ",
 	vdb->schema_version, digest_string);
     vdb_matrix_to_vls(str, vdb->grid2model);
     bu_vls_putc(str, '\n');
     return 0;
+}
+
+
+/* Keep a string one item of a list, even if it is empty */
+static void
+vdb_list_item_to_vls(struct bu_vls *output, const struct bu_vls *item)
+{
+    if (bu_vls_strlen(item))
+	bu_vls_encode(output, bu_vls_cstr(item));
+    else
+	bu_vls_strcat(output, "{}");
 }
 
 
@@ -651,8 +542,6 @@ rt_vdb_get(struct bu_vls *logstr, const struct rt_db_internal *intern,
 	const char *attr)
 {
     const struct rt_vdb_internal *vdb;
-    struct bu_vls encoded_source = BU_VLS_INIT_ZERO;
-    struct bu_vls encoded_grid = BU_VLS_INIT_ZERO;
     char digest_string[RT_VDB_SHA256_LEN * 2 + 1];
 
     BU_CK_VLS(logstr);
@@ -662,12 +551,15 @@ rt_vdb_get(struct bu_vls *logstr, const struct rt_db_internal *intern,
     vdb_digest_string(digest_string, vdb);
 
     if (!attr) {
-	bu_vls_printf(logstr, "vdb schema %u source %s grid %s mode %s interpolation %s iso %.17g mat {",
-	    vdb->schema_version,
-	    bu_vls_encode(&encoded_source, bu_vls_addr(&vdb->source)),
-	    bu_vls_encode(&encoded_grid, bu_vls_addr(&vdb->grid)),
-	    vdb_mode_name(vdb->mode),
-	    vdb_interpolation_name(vdb->interpolation), vdb->iso_value);
+	bu_vls_printf(logstr, "vdb schema %u source ", vdb->schema_version);
+	vdb_list_item_to_vls(logstr, &vdb->source);
+	bu_vls_strcat(logstr, " grid ");
+	vdb_list_item_to_vls(logstr, &vdb->grid);
+	bu_vls_strcat(logstr, " lo ");
+	vdb_limit_to_vls(logstr, vdb->lo);
+	bu_vls_strcat(logstr, " hi ");
+	vdb_limit_to_vls(logstr, vdb->hi);
+	bu_vls_strcat(logstr, " mat {");
 	vdb_matrix_to_vls(logstr, vdb->grid2model);
 	bu_vls_printf(logstr, "} digest %s", digest_string);
     } else if (BU_STR_EQUAL(attr, "schema")) {
@@ -677,25 +569,18 @@ rt_vdb_get(struct bu_vls *logstr, const struct rt_db_internal *intern,
 	bu_vls_strcpy(logstr, bu_vls_addr(&vdb->source));
     } else if (BU_STR_EQUAL(attr, "grid") || BU_STR_EQUAL(attr, "G")) {
 	bu_vls_strcpy(logstr, bu_vls_addr(&vdb->grid));
-    } else if (BU_STR_EQUAL(attr, "mode")) {
-	bu_vls_strcpy(logstr, vdb_mode_name(vdb->mode));
-    } else if (BU_STR_EQUAL(attr, "interpolation") ||
-	BU_STR_EQUAL(attr, "interp")) {
-	bu_vls_strcpy(logstr, vdb_interpolation_name(vdb->interpolation));
-    } else if (BU_STR_EQUAL(attr, "iso") || BU_STR_EQUAL(attr, "isovalue")) {
-	bu_vls_printf(logstr, "%.17g", vdb->iso_value);
+    } else if (BU_STR_EQUAL(attr, "lo")) {
+	vdb_limit_to_vls(logstr, vdb->lo);
+    } else if (BU_STR_EQUAL(attr, "hi")) {
+	vdb_limit_to_vls(logstr, vdb->hi);
     } else if (BU_STR_EQUAL(attr, "mat") || BU_STR_EQUAL(attr, "M")) {
 	vdb_matrix_to_vls(logstr, vdb->grid2model);
     } else if (BU_STR_EQUAL(attr, "digest") || BU_STR_EQUAL(attr, "sha256")) {
 	bu_vls_strcpy(logstr, digest_string);
     } else {
 	bu_vls_printf(logstr, "ERROR: unknown VDB attribute '%s'", attr);
-	bu_vls_free(&encoded_source);
-	bu_vls_free(&encoded_grid);
 	return BRLCAD_ERROR;
     }
-    bu_vls_free(&encoded_source);
-    bu_vls_free(&encoded_grid);
     return BRLCAD_OK;
 }
 
@@ -717,7 +602,7 @@ vdb_digest_parse(struct rt_vdb_internal *vdb, const char *value)
 {
     size_t i;
 
-    if (!value[0] || BU_STR_EQUAL(value, "none")) {
+    if (!value[0] || BU_STR_EQUAL(value, VDB_NONE)) {
 	vdb->digest_present = 0;
 	memset(vdb->digest, 0, RT_VDB_SHA256_LEN);
 	return 1;
@@ -800,24 +685,16 @@ rt_vdb_adjust(struct bu_vls *logstr, struct rt_db_internal *intern,
 	    bu_vls_strcpy(&candidate.source, value);
 	} else if (BU_STR_EQUAL(attr, "grid") || BU_STR_EQUAL(attr, "G")) {
 	    bu_vls_strcpy(&candidate.grid, value);
-	} else if (BU_STR_EQUAL(attr, "mode")) {
-	    if (!vdb_mode_parse(value, &candidate.mode)) {
-		bu_vls_printf(logstr, "ERROR: mode must be medium, level_set, or isovalue");
+	} else if (BU_STR_EQUAL(attr, "lo")) {
+	    if (!vdb_limit_parse(value, -INFINITY, &candidate.lo)) {
+		bu_vls_printf(logstr, "ERROR: lo must be a number or '" VDB_NONE "', not '%s'", value);
 		goto adjust_error;
 	    }
-	} else if (BU_STR_EQUAL(attr, "interpolation") ||
-		BU_STR_EQUAL(attr, "interp")) {
-	    if (!vdb_interpolation_parse(value, &candidate.interpolation)) {
-		bu_vls_printf(logstr, "ERROR: interpolation must be nearest, linear, or quadratic");
+	} else if (BU_STR_EQUAL(attr, "hi")) {
+	    if (!vdb_limit_parse(value, INFINITY, &candidate.hi)) {
+		bu_vls_printf(logstr, "ERROR: hi must be a number or '" VDB_NONE "', not '%s'", value);
 		goto adjust_error;
 	    }
-	} else if (BU_STR_EQUAL(attr, "iso") || BU_STR_EQUAL(attr, "isovalue")) {
-	    double iso_value;
-	    if (!bu_opt_scan_double(value, &iso_value, NULL)) {
-		bu_vls_printf(logstr, "ERROR: invalid iso value '%s'", value);
-		goto adjust_error;
-	    }
-	    candidate.iso_value = (fastf_t)iso_value;
 	} else if (BU_STR_EQUAL(attr, "mat") || BU_STR_EQUAL(attr, "M")) {
 	    fastf_t matrix[ELEMENTS_PER_MAT];
 	    if (!vdb_matrix_parse(matrix, value)) {
@@ -827,7 +704,7 @@ rt_vdb_adjust(struct bu_vls *logstr, struct rt_db_internal *intern,
 	    MAT_COPY(candidate.grid2model, matrix);
 	} else if (BU_STR_EQUAL(attr, "digest") || BU_STR_EQUAL(attr, "sha256")) {
 	    if (!vdb_digest_parse(&candidate, value)) {
-		bu_vls_strcat(logstr, "ERROR: digest must be 'none' or 64 hexadecimal digits");
+		bu_vls_strcat(logstr, "ERROR: digest must be '" VDB_NONE "' or 64 hexadecimal digits");
 		goto adjust_error;
 	    }
 	} else {
@@ -860,7 +737,7 @@ rt_vdb_form(struct bu_vls *logstr, const struct rt_functab *ftp)
     BU_CK_VLS(logstr);
     RT_CK_FUNCTAB(ftp);
     bu_vls_strcat(logstr,
-	"schema %d source %s grid %s mode %s interpolation %s iso %f "
+	"schema %d source %s grid %s lo %s hi %s "
 	"mat { %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f } "
 	"digest %s");
     return BRLCAD_OK;

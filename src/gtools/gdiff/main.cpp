@@ -26,6 +26,17 @@ extern "C" {
 #include "./gdiff.h"
 }
 
+static void
+free_diff_results(struct bu_ptbl *results)
+{
+    for (size_t i = 0; i < BU_PTBL_LEN(results); ++i) {
+	auto *dr = (struct diff_result *)BU_PTBL_GET(results, i);
+	diff_free_result(dr);
+	BU_PUT(dr, struct diff_result);
+    }
+    bu_ptbl_free(results);
+}
+
 /*******************************************************************/
 /* Primary function for basic diff operation on two .g files */
 /*******************************************************************/
@@ -137,17 +148,14 @@ do_diff(struct db_i *left_dbip, struct db_i *right_dbip, struct diff_state *stat
 	    bu_ptbl_free(&diff3_results_filtered);
 	}
 
-	(void)diff3_merge(left_dbip, inmem_dbip, right_dbip, state, &diff3_results);
+	if (diff3_merge(left_dbip, inmem_dbip, right_dbip, state, &diff3_results) < 0)
+	    diff_state = -1;
+	free_diff_results(&diff3_results);
 
 	db_close(inmem_dbip);
     }
 
-    for (i = 0; i < (int)BU_PTBL_LEN(&results); i++) {
-	struct diff_result *dr = (struct diff_result *)BU_PTBL_GET(&results, i);
-	diff_free_result(dr);
-	BU_PUT(dr, struct diff_result);
-    }
-    bu_ptbl_free(&results);
+    free_diff_results(&results);
 
     return diff_state;
 }
@@ -211,11 +219,10 @@ do_diff3(struct db_i *left_dbip, struct db_i *ancestor_dbip, struct db_i *right_
 	}
     }
 
-    if (state->merge) {
-	(void)diff3_merge(left_dbip, ancestor_dbip, right_dbip, state, &results);
-    }
+    if (state->merge && diff3_merge(left_dbip, ancestor_dbip, right_dbip, state, &results) < 0)
+	diff3_state = -1;
 
-    bu_ptbl_free(&results);
+    free_diff_results(&results);
 
     return diff3_state;
 }

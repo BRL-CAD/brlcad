@@ -41,10 +41,12 @@
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_ToroidalSurface.hxx>
+#include <NCollection_Array1.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 
 #include "bu/app.h"
@@ -245,7 +247,7 @@ static TopoDS_Face
 make_bezier_patch()
 {
     // Keep the whole trim strictly inside the normalized Bezier domain.
-    TColgp_Array1OfPnt poles(1, 3);
+    NCollection_Array1<gp_Pnt> poles(1, 3);
     poles(1) = gp_Pnt(0, 0, 0);
     poles(2) = gp_Pnt(5, 8, 0);
     poles(3) = gp_Pnt(10, 0, 0);

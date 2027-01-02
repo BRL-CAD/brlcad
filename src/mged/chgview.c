@@ -1555,7 +1555,7 @@ f_knob(ClientData clientData, Tcl_Interp *interp, int argc, const char *argv[])
 			    &edit_tvec, &edit_do_tran,
 			    &edit_do_sca,
 			    v, token, fval,
-			    origin, incr_flag, NULL) != BRLCAD_OK) {
+			    origin, incr_flag, s->mged_curr_dm) != BRLCAD_OK) {
 		    v->gv_coord = save_coord;
 		    goto usage;
 		}

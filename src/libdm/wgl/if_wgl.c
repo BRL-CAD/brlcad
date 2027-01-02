@@ -684,7 +684,7 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
     wndclass.cbWndExtra    = 0;
     wndclass.hInstance     = Tk_GetHINSTANCE();
     wndclass.hIcon         = LoadIconA(Tk_GetHINSTANCE(), window_class);
-    wndclass.hCursor       = LoadCursorW(NULL, IDC_ARROW);
+    wndclass.hCursor       = LoadCursor(NULL, IDC_ARROW);
     wndclass.hbrBackground = (HBRUSH)(COLOR_WINDOW+1);
     wndclass.lpszMenuName  = window_class;
     wndclass.lpszClassName = window_class;

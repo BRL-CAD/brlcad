@@ -90,8 +90,21 @@ bg_trimesh_isect(
     int *faces_2, int num_faces_2, point_t *vertices_2, int num_vertices_2)
 {
     int ret = 0;
-    if (!faces_1 || !num_faces_1 || !vertices_1 || !num_vertices_1) return 0;
-    if (!faces_2 || !num_faces_2 || !vertices_2 || !num_vertices_2) return 0;
+    if (num_faces_inside_1) (*num_faces_inside_1) = 0;
+    if (num_faces_inside_2) (*num_faces_inside_2) = 0;
+    if (num_faces_isect_1) (*num_faces_isect_1) = 0;
+    if (num_faces_isect_2) (*num_faces_isect_2) = 0;
+    if (faces_inside_1) (*faces_inside_1) = NULL;
+    if (faces_inside_2) (*faces_inside_2) = NULL;
+    if (faces_isect_1) (*faces_isect_1) = NULL;
+    if (faces_isect_2) (*faces_isect_2) = NULL;
+
+    if (num_faces_1 < 1 || !vertices_1 || num_vertices_1 < 1 ||
+	bg_trimesh_invalid_indices(num_vertices_1, num_faces_1, faces_1, bg_trimesh_face_exit, NULL))
+	return 0;
+    if (num_faces_2 < 1 || !vertices_2 || num_vertices_2 < 1 ||
+	bg_trimesh_invalid_indices(num_vertices_2, num_faces_2, faces_2, bg_trimesh_face_exit, NULL))
+	return 0;
 
     /* TODO - check solidity.  If these aren't both valid/solid, this test
      * won't (currently) handle it */
@@ -122,17 +135,8 @@ bg_trimesh_isect(
 	(bb1min[2] <= bb2max[2] && bb1max[2] >= bb2min[2])
 	) ? 1 : 0;
 
-    if (!isect) {
-	if (num_faces_inside_1) (*num_faces_inside_1) = 0;
-	if (num_faces_inside_2) (*num_faces_inside_2) = 0;
-	if (num_faces_isect_1) (*num_faces_isect_1) = 0;
-	if (num_faces_isect_2) (*num_faces_isect_2) = 0;
-	if (faces_inside_1) (*faces_inside_1) = NULL;
-	if (faces_inside_2) (*faces_inside_2) = NULL;
-	if (faces_isect_1) (*faces_isect_1) = NULL;
-	if (faces_isect_2) (*faces_isect_2) = NULL;
+    if (!isect)
 	return 0;
-    }
 
     /*if (!isect) {
       bu_log("in bbox1.s rpp %f %f %f %f %f %f\n", bb1min[0], bb1max[0], bb1min[1], bb1max[1], bb1min[2], bb1max[2]);

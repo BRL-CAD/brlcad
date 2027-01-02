@@ -73,6 +73,17 @@ main(int UNUSED(argc), const char *argv[])
     const int crossing[] = {0, 1, 2, 0, 3, 4};
     failures += check_case("shared vertex with crossing", base, 5, crossing, 2, 1, 1);
 
+    // Translating a short intersection to a large coordinate must not
+    // turn it into legal vertex-only contact.
+    const double offset = 1.0e7;
+    const double step = 1.0e-7;
+    const point_t short_crossing[] = {
+	{offset, 0, 0}, {offset + 1, 0, 0}, {offset, 1, 0},
+	{offset + step, step, -1}, {offset + step, step, 1}
+    };
+    failures += check_case("translated short crossing", short_crossing, 5,
+	crossing, 2, 1, 1);
+
     const point_t large_extent_touch[] = {
 	{1.0e-11, 0, 0}, {1.0e7 + 1.0e-11, 0, 0},
 	{1.0e-11, 1.0e7, 0}, {-1.0e7 + 1.0e-11, 0, 1.0e7},
@@ -153,6 +164,28 @@ main(int UNUSED(argc), const char *argv[])
     };
     failures += check_case("coplanar shared vertex overlap", planar_overlap, 5,
 	vertex_faces, 2, 1, 1);
+
+    // Coplanar faces touching only at vertex 0.  Vertices 0, 1 and 4 have the
+    // same x coordinate, so the exact determinant has products with a zero
+    // factor.
+    const point_t planar_zero_offset[] = {
+	{38.98606797749965, 0.47213595499957933, -4.283185307179402},
+	{38.98606797749965, -1.5278640450004175, -4.283185307179402},
+	{38.9860679774998, -1.5278640450004197, -6.283185307179635},
+	{38.9860679774998, 2.472135954999557, -6.283185307179635},
+	{38.98606797749965, 2.472135954999531, -4.283185307179402}
+    };
+    failures += check_case("coplanar shared vertex with zero offset",
+	planar_zero_offset, 5, vertex_faces, 2, 0, 0);
+
+    // Coplanar faces in the plane x = z, touching only at vertex 0.  Without
+    // FMA, this needs exact products split into two halves.
+    const point_t planar_split_product[] = {
+	{2.6, 4.3, 2.6}, {5.4, 5.8, 5.4}, {5.4, 6.6, 5.4},
+	{1.5, 2.8, 1.5}, {1.5, 2, 1.5}
+    };
+    failures += check_case("coplanar shared vertex with split product",
+	planar_split_product, 5, vertex_faces, 2, 0, 0);
 
     const point_t coincident[] = {
 	{0, 0, 0}, {1, 0, 0}, {0, 1, 0},

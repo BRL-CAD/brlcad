@@ -44,6 +44,7 @@
 #include "bu/app.h"
 #include "bu/log.h"
 #include "raytrace.h"
+#include "rt/geom.h"
 #include "wdb.h"
 
 #include "../validation.h"
@@ -68,10 +69,39 @@ expect(bool condition, const char *message)
     failures++;
 }
 
+static void
+test_bot_volume()
+{
+    struct rt_bot_internal bot = {};
+    double volume = -1.0;
+    expect(facetize_bot_volume(&bot, &volume) && ZERO(volume),
+	    "empty Boolean result has zero volume");
+
+    fastf_t vertices[] = {0,0,0, 1,0,0, 0,1,0, 0,0,1};
+    int faces[] = {0,2,1, 0,1,3, 1,2,3, 2,0,3};
+    bot.vertices = vertices;
+    bot.num_vertices = 4;
+    bot.faces = faces;
+    bot.num_faces = 4;
+    expect(facetize_bot_volume(&bot, &volume) && EQUAL(volume, 1.0 / 6.0),
+	    "unit tetrahedron has positive volume");
+    faces[0] = 4;
+    expect(!facetize_bot_volume(&bot, &volume),
+	    "invalid index must not turn a measurement error into unit volume");
+    faces[0] = 0;
+    vertices[11] = 0;
+    expect(facetize_bot_volume(&bot, &volume) && ZERO(volume),
+	    "flat mesh still reaches the near-empty check");
+    vertices[11] = INFINITY;
+    expect(!facetize_bot_volume(&bot, &volume),
+	    "non-finite volume cannot be used for the near-empty check");
+}
+
 int
 main(int UNUSED(argc), const char **argv)
 {
     bu_setprogname(argv[0]);
+    test_bot_volume();
 
     struct db_i *dbip = db_create_inmem();
     expect(dbip != NULL, "create in-memory database");

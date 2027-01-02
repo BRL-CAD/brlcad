@@ -39,6 +39,34 @@ check_plot(struct rt_db_internal *intern, const struct bg_tess_tol *ttol,
     return failed;
 }
 
+static int
+check_default(const struct bn_tol *tol)
+{
+    struct rt_db_internal ip;
+    const struct rt_functab *ft = &OBJ[ID_ETO];
+    struct bu_vls msg = BU_VLS_INIT_ZERO;
+    point_t origin = VINIT_ZERO;
+    const double scale = 100.0;
+    int failed;
+
+    RT_DB_INTERNAL_INIT(&ip);
+    if (ft->ft_make(ft, &ip, "eto", origin, scale) != BRLCAD_OK)
+	return 1;
+    failed = ft->ft_validate(&msg, &ip, tol) != 0;
+    if (failed)
+	bu_log("Default ETO validation failed: %s\n", bu_vls_cstr(&msg));
+
+    /* Moving the tube inside its own minor radius must fail. */
+    struct rt_eto_internal *eto = (struct rt_eto_internal *)ip.idb_ptr;
+    eto->eto_r = eto->eto_rd / 2.0;
+    bu_vls_trunc(&msg, 0);
+    if (!ft->ft_validate(&msg, &ip, tol))
+	failed = 1;
+    bu_vls_free(&msg);
+    rt_db_free_internal(&ip);
+    return failed;
+}
+
 int
 main(int UNUSED(argc), const char **argv)
 {
@@ -68,7 +96,7 @@ main(int UNUSED(argc), const char **argv)
     view.gv_width = 512;
     view.gv_height = 512;
     fastf_t size = 2.0 * (eto.eto_r + MAGNITUDE(eto.eto_C));
-    int failed = check_plot(&intern, &ttol, &tol, NULL, size) |
+    int failed = check_default(&tol) | check_plot(&intern, &ttol, &tol, NULL, size) |
 	check_plot(&intern, &ttol, &tol, &view, size);
     bv_free(&view);
     bu_avs_free(&intern.idb_avs);

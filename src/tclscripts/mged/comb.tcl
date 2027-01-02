@@ -589,6 +589,10 @@ the form of the selected shader type." } }
 	-command "comb_shader_gui $id air"
     hoc_register_menu_data "Shader" "air" "Shader - air" \
 	{ { summary "Apply the air shader to this object." } }
+    $top.shaderMB.m add command -label "medium (smoke, fire, haze)" \
+	-command "comb_shader_gui $id medium"
+    hoc_register_menu_data "Shader" "medium (smoke, fire, haze)" "Shader - medium" \
+	{ { summary "Draw the smoke, fire or haze inside of this object, such as from a vdb." } }
     $top.shaderMB.m add command -label "extern" \
 	-command "comb_shader_gui $id extern"
     hoc_register_menu_data "Shader" "extern" "Shader - extern" \

@@ -268,8 +268,11 @@ draw_edges(struct ged *gedp, struct rt_bot_internal *bot, int num_edges, int edg
     for (int curr_edge = 0; curr_edge < num_edges; curr_edge++) {
 	int p1 = edges[curr_edge*2];
 	int p2 = edges[curr_edge*2+1];
-	VSET(a, bot->vertices[p1*3], bot->vertices[p1*3+1], bot->vertices[p1*3+2]);
-	VSET(b, bot->vertices[p2*3], bot->vertices[p2*3+1], bot->vertices[p2*3+2]);
+	/* The diagnostic overlay also draws edges from the original mesh. */
+	if (p1 < 0 || p2 < 0 || (size_t)p1 >= bot->num_vertices || (size_t)p2 >= bot->num_vertices)
+	    continue;
+	VMOVE(a, &bot->vertices[(size_t)p1*3]);
+	VMOVE(b, &bot->vertices[(size_t)p2*3]);
 	vhead = bv_vlblock_find(vbp, draw_color[0], draw_color[1], draw_color[2]);
 	BV_ADD_VLIST(vbp->free_vlist_hd, vhead, a, BV_VLIST_LINE_MOVE);
 	BV_ADD_VLIST(vbp->free_vlist_hd, vhead, b, BV_VLIST_LINE_DRAW);

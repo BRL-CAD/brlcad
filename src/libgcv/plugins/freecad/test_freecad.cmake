@@ -130,7 +130,9 @@ function(check_rejected name xml error_message)
   check_failed("${input}" "${output}" "${error_message}")
 endfunction()
 
-check_rejected(truncated "<Document><ObjectData>" "malformed FCStd XML")
+check_rejected(truncated "<Document><ObjectData>" "malformed FCStd XML at line 1:")
+check_rejected(mismatched "<Document>\n<ObjectData>\n</ObjectData>\n</Wrong>"
+  "malformed FCStd XML at line 4:")
 check_rejected(doctype "<!DOCTYPE Document><Document/>" "unexpected document type in FCStd XML")
 check_rejected(duplicate [=[<Document><Objects><Object name="Part" type="Part::Feature"/>
   <Object name="Part" type="Part::Feature"/></Objects></Document>]=] "duplicate object in FCStd document")

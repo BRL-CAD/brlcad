@@ -67,6 +67,47 @@ print_diff_summary(struct bu_ptbl *results)
     }
 }
 
+static int
+changed(const char *UNUSED(name), const char *UNUSED(left),
+	const char *UNUSED(right), void *UNUSED(data))
+{
+    return DIFF_CHANGED;
+}
+
+static int
+test_values(void)
+{
+    const struct bn_tol tol = BN_TOL_INIT_TOL;
+    const struct {
+	const char *left;
+	const char *right;
+	int expected;
+    } cases[] = {
+	{"1 1 1 1", "1 1 1 2", DIFF_CHANGED},
+	{"1 2 3", "1 2 3 4", DIFF_CHANGED},
+	{"1 2 3x", "1 2 3y", DIFF_CHANGED},
+	{"1 2 3", "1 2 3.0001 ", DIFF_EMPTY},
+	{"1 2 3", "1 2 3.1", DIFF_CHANGED},
+	{"1", "1.0001", DIFF_EMPTY},
+	{"100000000 2 3", "100000001 2 3", DIFF_CHANGED}
+    };
+    int failures = 0;
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
+	struct bu_attribute_value_set left = BU_AVS_INIT_ZERO;
+	struct bu_attribute_value_set right = BU_AVS_INIT_ZERO;
+	bu_avs_add(&left, "T", cases[i].left);
+	bu_avs_add(&right, "T", cases[i].right);
+	int state = db_avs_diff(&left, &right, &tol, NULL, NULL, changed, NULL, NULL);
+	if (state != cases[i].expected) {
+	    bu_log("Unexpected diff for '%s' and '%s'\n", cases[i].left, cases[i].right);
+	    failures++;
+	}
+	bu_avs_free(&left);
+	bu_avs_free(&right);
+    }
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -79,6 +120,8 @@ main(int argc, char **argv)
     struct bn_tol *diff_tol;
 
     bu_setprogname(argv[0]);
+    if (argc == 2 && BU_STR_EQUAL(argv[1], "--values"))
+	return test_values();
 
     BU_GET(diff_tol, struct bn_tol);
     diff_tol->dist = BN_TOL_DIST;

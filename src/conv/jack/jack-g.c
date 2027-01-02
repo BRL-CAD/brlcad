@@ -218,13 +218,21 @@ read_psurf_vertices(FILE *fp, struct vlist *vert)
  *	Read in the vertexes describing a face of a psurf.
  */
 int
-read_psurf_face(FILE *fp, int *lst)
+read_psurf_face(FILE *fp, int *lst, int nv)
+/* Psurf file pointer. */
+/* Array of read in vertex numbers, MAX_NUM_PTS long. */
+/* Number of vertices in the psurf. */
 {
     int	i, n;
     size_t ret;
 
-    for (i = 0; fscanf(fp, "%d", &n) == 1; i++)
+    for (i = 0; fscanf(fp, "%d", &n) == 1; i++) {
+	if (i >= MAX_NUM_PTS)
+	    bu_exit(1, "ERROR: Face contains more than %d vertices\n", MAX_NUM_PTS);
+	if (n < 1 || n > nv)
+	    bu_exit(1, "ERROR: Invalid vertex number in face: %d (expected 1 to %d)\n", n, nv);
 	lst[i] = n;
+    }
     ret = fscanf(fp, "%*[^\n]");
     if (ret > 0)
 	bu_log("unknown parsing error\n");
@@ -259,7 +267,13 @@ psurf_to_nmg(struct model *m, FILE *fp, char *jfile, struct bu_list *vlfree)
     while ((nv = read_psurf_vertices(fp, &vert)) != 0) {
 	size_t ret;
 
-	while ((nf = read_psurf_face(fp, lst)) != 0) {
+	while ((nf = read_psurf_face(fp, lst, nv)) != 0) {
+	    if (nf < 3) {
+		bu_log("Skipping face with fewer than 3 vertices (%d)\n", nf);
+		continue;
+	    }
+	    if (face >= MAX_NUM_PTS)
+		bu_exit(1, "ERROR: Dataset contains more than %d faces\n", MAX_NUM_PTS);
 
 	    /* Make face out of vertices in lst (ccw ordered). */
 	    for (i = 0; i < nf; i++)

@@ -60,6 +60,9 @@ bg_trimesh_remesh(
     *opnts = NULL;
     *n_opnts = 0;
 
+    if (bg_trimesh_invalid_indices(n_ipnts, n_ifaces, ifaces, bg_trimesh_face_exit, NULL))
+	return -1;
+
     /* Use caller-supplied opts or fall back to defaults */
     struct bg_trimesh_remesh_opts default_opts = BG_TRIMESH_REMESH_OPTS_DEFAULT;
     if (!opts)

@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -1123,6 +1124,66 @@ test_pinched_vertex_before_flat_removal(void)
     return 0;
 }
 
+/* The missing face is (0,1,2).  Vertex 4 lies in a subdivided side of
+ * the open pyramid.  Moving it onto the cap plane folds a neighbor over
+ * the shared edge.  Moving it above the plane makes two faces cross the
+ * cap beyond a shared vertex.  The input itself stays intersection-free. */
+static int
+test_hole_adjacent_contact(void)
+{
+    point_t points[] = {
+	{0, 0, 0}, {6, 0, 0}, {0, 6, 0}, {2, 2, -3}, {2, 1, 0}
+    };
+    const int faces[] = {1, 0, 4, 0, 3, 4, 3, 1, 4, 1, 3, 2, 2, 3, 0};
+    const int nfaces = sizeof(faces) / (3 * sizeof(faces[0]));
+    const int npoints = sizeof(points) / sizeof(points[0]);
+    struct bg_trimesh_repair_settings settings =
+	BG_TRIMESH_REPAIR_SETTINGS_INIT;
+    settings.fill_holes = 1;
+    for (int height : {-1, 0, 1}) {
+	points[4][Z] = height;
+	if (bg_trimesh_self_isect(faces, nfaces, points, npoints) != 0) {
+	    bu_log("FAIL test_hole_adjacent_contact: invalid input at %d\n", height);
+	    return -1;
+	}
+	for (int allow : {0, 1}) {
+	    settings.allow_self_intersections = allow;
+	    int *ofaces = NULL;
+	    point_t *opnts = NULL;
+	    int nf = 0, nv = 0;
+	    struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	    const int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv,
+		    faces, nfaces, points, npoints, &settings, &report);
+	    // A displaced fan can clear the coplanar fold. The protruding
+	    // side obstructs even that fallback. The opt-in policy permits
+	    // the original, intersecting triangle in either case.
+	    const bool crosses = height >= 0;
+	    bool valid;
+	    if (height > 0 && !allow) {
+		valid = ret == -1 && !report.solid && report.rejected_hole_faces > 0 &&
+		    !ofaces && !opnts && !nf && !nv;
+	    } else {
+		valid = ret == 0 && report.solid && ofaces && opnts &&
+		    bg_trimesh_self_isect(ofaces, nf, opnts, nv) == (crosses && allow ? 1 : 0);
+		if (crosses && !allow)
+		    valid = valid && report.rejected_hole_faces > 0 && nv > npoints;
+	    }
+	    if (ofaces)
+		bu_free(ofaces, "adjacent cap faces");
+	    if (opnts)
+		bu_free(opnts, "adjacent cap points");
+	    if (!valid) {
+		bu_log("FAIL test_hole_adjacent_contact: height=%d allow=%d "
+		    "ret=%d solid=%d rejected=%d\n", height, allow, ret,
+		    report.solid, report.rejected_hole_faces);
+		return -1;
+	    }
+	}
+    }
+    bu_log("PASS test_hole_adjacent_contact\n");
+    return 0;
+}
+
 /* A topologically valid cap is not acceptable when it cuts through another
  * closed component.  Both available triangulations cover the same square, so
  * repair must leave the hole open and fail instead of returning an
@@ -1548,7 +1609,7 @@ test_validated_ear_alternative(void)
  * diagonals cannot form a usable cap.  Its fan must retain the boundary
  * winding and produce a closed oriented mesh. */
 static int
-test_steiner_hole_fan(void)
+test_steiner_hole_fan(bool clip_ear)
 {
     point_t *input_points = NULL;
     int input_point_count = 0;
@@ -1571,9 +1632,17 @@ test_steiner_hole_fan(void)
 	TriangulationMethod::PlanarProjection;
     parameters.autoFallback = false;
     parameters.maxValidatedEdges = 8;
-    parameters.steinerAboveEdges = 3;
+    if (clip_ear)
+	parameters.method = gte::MeshHoleFilling<double>::
+	    TriangulationMethod::SteinerFan;
+    else
+	parameters.steinerAboveEdges = 3;
     parameters.triangleValidator = [&](const std::array<int32_t, 3> &,
-	    const std::vector<std::array<int32_t, 3>> &) {
+	    const std::vector<std::array<int32_t, 3>> &accepted) {
+	// Block a full fan but allow an ear followed by a fan. The
+	// rejected attempt must not leave its center in the vertex list.
+	if (clip_ear)
+	    return points.size() == 8 ? accepted.empty() : !accepted.empty();
 	return points.size() > 8 && std::fabs(points[8][2] - 1.0) > 1.0e-12;
     };
     gte::MeshHoleFilling<double>::FillHoles(points, faces, parameters);
@@ -1586,7 +1655,8 @@ test_steiner_hole_fan(void)
 	VSET(flat_points[point], points[point][0], points[point][1],
 	    points[point][2]);
     const bool valid = points.size() == 9 && faces.size() == 14 &&
-	std::fabs(points[8][2] - 1.0) > 1.0e-12 &&
+	(clip_ear || std::fabs(points[8][2] - 1.0) > 1.0e-12) &&
+	!bg_trimesh_self_isect(flat_faces.data(), faces.size(), flat_points.get(), points.size()) &&
 	!bg_trimesh_solid2((int)points.size(), (int)faces.size(),
 	    flat_points[0], flat_faces.data(), NULL);
     if (!valid) {
@@ -1595,6 +1665,249 @@ test_steiner_hole_fan(void)
 	return -1;
     }
     bu_log("PASS test_steiner_hole_fan\n");
+    return 0;
+}
+
+/* An inward pyramid in the bottom of an open box blocks both diagonals
+ * of the saddle-shaped rim. Only a raised interior point clears its tip.
+ * A shallow rim cannot justify the same displacement, and a narrow slit
+ * folds back on itself when projected along the average normal. */
+static int
+test_compact_hole_search(void)
+{
+    const int faces[] = {
+	1, 0, 8, 2, 1, 8, 3, 2, 8, 0, 3, 8,
+	0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
+	2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7
+    };
+    const int nfaces = sizeof(faces) / (3 * sizeof(faces[0]));
+    const double tip = 1.2;
+    const struct {
+	double width;
+	double rise;
+	double area_limit;
+	bool fill;
+    } cases[] = {
+	{1, 0.125, 0, true},
+	{1, 0.01, 0, false},
+	{0.002, 0.125, 0, false},
+	{1, 0.125, 1, false}
+    };
+    for (const auto &c : cases) {
+	const double w = c.width;
+	const double h = c.rise;
+	const point_t pts[] = {
+	    {0, 0, 0}, {w, 0, 0}, {w, 1, 0}, {0, 1, 0},
+	    {0, 0, 1+h}, {w, 0, 1-h}, {w, 1, 1+h}, {0, 1, 1-h},
+	    {w/2, 0.5, tip}
+	};
+	const int npts = sizeof(pts) / sizeof(pts[0]);
+	struct bg_trimesh_repair_settings settings = BG_TRIMESH_REPAIR_SETTINGS_INIT;
+	settings.fill_holes = 1;
+	settings.max_hole_area = c.area_limit;
+	struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	int *ofaces = NULL;
+	point_t *opnts = NULL;
+	int nf = 0, nv = 0;
+	int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv, faces,
+		nfaces, pts, npts, &settings, &report);
+	bool valid = ret == -1 && !report.solid && !opnts && !ofaces && !nf && !nv;
+	if (c.fill) {
+	    valid = ret == 0 && report.solid && opnts && ofaces &&
+		nv == npts + 1 && nf == nfaces + 4 && report.added_faces == 4 &&
+		!bg_trimesh_self_isect(ofaces, nf, opnts, nv);
+	    if (valid) {
+		double height = 0;
+		for (int i = 0; i < nv; ++i)
+		    height = std::max(height, opnts[i][Z]);
+		valid = height > tip && height <= 1 + 3*h;
+	    }
+	}
+	if (ofaces)
+	    bu_free(ofaces, "compact cap faces");
+	if (opnts)
+	    bu_free(opnts, "compact cap points");
+	if (!valid) {
+	    bu_log("FAIL test_compact_hole_search: width=%g rise=%g limit=%g "
+		    "ret=%d added=%d\n", w, h, c.area_limit, ret, report.added_faces);
+	    return -1;
+	}
+    }
+    bu_log("PASS test_compact_hole_search\n");
+    return 0;
+}
+
+/* The two ends of an asymmetric sleeve are mirror images. A planar or
+ * ear-clipped cap can close the top but cannot restore the missing apex.
+ * Moving a middle vertex off the mirror plane changes only the collar. */
+static int
+test_symmetric_hole(void)
+{
+    const point_t rim[] = {
+	{-2, -1, 1}, {1, -2, 1.2}, {2, 0, 1}, {0.5, 1.5, 1.4}, {-1, 1, 1.1}
+    };
+    constexpr int sides = sizeof(rim) / sizeof(rim[0]);
+    constexpr int upper = sides;
+    constexpr int lower = 2 * sides;
+    constexpr int tip = 3 * sides;
+    constexpr int npts = tip + 1;
+    constexpr int nfaces = 5 * sides;
+    point_t pts[npts];
+    int faces[nfaces * 3];
+    for (int i = 0; i < sides; ++i) {
+	VSET(pts[i], rim[i][X], rim[i][Y], 0);
+	VMOVE(pts[upper+i], rim[i]);
+	VSET(pts[lower+i], rim[i][X], rim[i][Y], -rim[i][Z]);
+	const int j = (i + 1) % sides;
+	int *f = &faces[15*i];
+	VSET(f, i, j, upper+j);
+	VSET(&f[3], i, upper+j, upper+i);
+	VSET(&f[6], i, lower+j, j);
+	VSET(&f[9], i, lower+i, lower+j);
+	VSET(&f[12], lower+j, lower+i, tip);
+    }
+    VSET(pts[tip], 0, 0, -3);
+    const struct {
+	int mode;
+	double shift;
+	bool restore;
+    } cases[] = {
+	{1, 0, false},
+	{BG_TRIMESH_FILL_SYMMETRY, 0, true},
+	{BG_TRIMESH_FILL_SYMMETRY, 0.2, false}
+    };
+    for (const auto &c : cases) {
+	pts[0][Z] = c.shift;
+	struct bg_trimesh_repair_settings settings = BG_TRIMESH_REPAIR_SETTINGS_INIT;
+	settings.fill_holes = c.mode;
+	struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	int *ofaces = NULL;
+	point_t *opnts = NULL;
+	int nf = 0, nv = 0;
+	int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv, faces,
+		nfaces, pts, npts, &settings, &report);
+	const int added = c.restore ? sides : sides - 2;
+	bool valid = ret == 0 && report.solid && ofaces && opnts &&
+	    nf == nfaces + added && report.added_faces == added &&
+	    nv == npts + (c.restore ? 1 : 0) &&
+	    !bg_trimesh_self_isect(ofaces, nf, opnts, nv);
+	if (valid && c.restore) {
+	    const point_t apex = {0, 0, -pts[tip][Z]};
+	    bool found = false;
+	    for (int i = 0; i < nv; ++i)
+		if (VNEAR_EQUAL(opnts[i], apex, VUNITIZE_TOL))
+		    found = true;
+	    valid = found;
+	}
+	if (ofaces)
+	    bu_free(ofaces, "symmetric fill faces");
+	if (opnts)
+	    bu_free(opnts, "symmetric fill points");
+	if (!valid) {
+	    bu_log("FAIL test_symmetric_hole: mode=%d shift=%g ret=%d added=%d nv=%d\n",
+		    c.mode, c.shift, ret, report.added_faces, nv);
+	    return -1;
+	}
+    }
+    /* Two translated sleeves supply two equally good donors. Do not
+     * choose one by enumeration order. A rejected trial must leave no
+     * extra points, even if area screening ran after copying the patch. */
+    using Filler = gte::MeshHoleFilling<double>;
+    Filler::Parameters fp;
+    fp.method = Filler::TriangulationMethod::Symmetry;
+    pts[0][Z] = 0;
+    std::vector<gte::Vector3<double>> vertices;
+    std::vector<std::array<int32_t, 3>> triangles;
+    for (int copy = 0; copy < 2; ++copy) {
+	for (const auto &pt : pts)
+	    vertices.push_back({pt[X] + 10 * copy, pt[Y], pt[Z]});
+	const int base = npts * copy;
+	for (int i = 0; i < nfaces; ++i)
+	    triangles.push_back({base + faces[3*i], base + faces[3*i+1], base + faces[3*i+2]});
+	fp.maxArea = copy ? 0 : 1;
+	Filler::FillHoles(vertices, triangles, fp);
+	if (vertices.size() != (size_t)(copy + 1) * npts ||
+		triangles.size() != (size_t)(copy + 1) * nfaces) {
+	    bu_log("FAIL test_symmetric_hole: %s\n", copy ? "ambiguous donor" : "area limit");
+	    return -1;
+	}
+    }
+    bu_log("PASS test_symmetric_hole\n");
+    return 0;
+}
+
+/* A pyramid beneath an octagonal rim protrudes above every centered
+ * cap. The shallow skirt supports a smooth lateral repair. A steep
+ * skirt would instead make the same repair meet the rim at a crease. */
+static int
+test_off_center_hole_search(void)
+{
+    constexpr int sides = 8;
+    constexpr int tip = 2 * sides;
+    constexpr int npts = tip + 1;
+    constexpr int nfaces = 3 * sides;
+    constexpr double rise = 0.1;
+    point_t pts[npts];
+    int faces[nfaces * 3];
+    for (int i = 0; i < sides; ++i) {
+	double angle = 2 * std::acos(-1.0) * i / sides;
+	double x = std::cos(angle), y = std::sin(angle);
+	VSET(pts[i], x, y, rise * (x*x - y*y));
+	VSET(pts[sides+i], 2*x, 2*y, 0);
+	int j = (i + 1) % sides;
+	int *f = &faces[9*i];
+	VSET(f, i, sides+i, sides+j);
+	VSET(&f[3], i, sides+j, j);
+	VSET(&f[6], sides+j, sides+i, tip);
+    }
+    VSET(pts[tip], 0.3, 0, 0.25);
+
+    struct bg_trimesh_repair_settings settings = BG_TRIMESH_REPAIR_SETTINGS_INIT;
+    settings.fill_holes = 1;
+    const struct {
+	double drop;
+	bool fill;
+    } cases[] = {{0.6, true}, {2.0, false}};
+    for (const auto &c : cases) {
+	for (int i = 0; i < sides; ++i)
+	    pts[sides+i][Z] = -c.drop;
+	if (bg_trimesh_self_isect(faces, nfaces, pts, npts)) {
+	    bu_log("FAIL test_off_center_hole_search: invalid input\n");
+	    return -1;
+	}
+	struct bg_trimesh_repair_report report = BG_TRIMESH_REPAIR_REPORT_INIT;
+	int *ofaces = NULL;
+	point_t *opnts = NULL;
+	int nf = 0, nv = 0;
+	int ret = bg_trimesh_repair_ex(&ofaces, &nf, &opnts, &nv, faces,
+		nfaces, pts, npts, &settings, &report);
+	bool valid = ret == -1 && !report.solid && !ofaces && !opnts && !nf && !nv;
+	if (c.fill) {
+	    valid = ret == 0 && report.solid && ofaces && opnts &&
+		nv == npts + 1 && nf == nfaces + sides && report.added_faces == sides &&
+		!bg_trimesh_self_isect(ofaces, nf, opnts, nv);
+	    if (valid) {
+		// Only the added point can be higher than the obstruction.
+		int highest = 0;
+		for (int i = 1; i < nv; ++i)
+		    if (opnts[i][Z] > opnts[highest][Z])
+			highest = i;
+		valid = opnts[highest][Z] > pts[tip][Z] &&
+		    opnts[highest][X] > 0 &&
+		    MAGNITUDE(opnts[highest]) <= 0.5 * std::hypot(1.0, rise);
+	    }
+	}
+	if (ofaces)
+	    bu_free(ofaces, "off-center cap faces");
+	if (opnts)
+	    bu_free(opnts, "off-center cap points");
+	if (!valid) {
+	    bu_log("FAIL test_off_center_hole_search: drop=%g ret=%d added=%d\n",
+		    c.drop, ret, report.added_faces);
+	    return -1;
+	}
+    }
+    bu_log("PASS test_off_center_hole_search\n");
     return 0;
 }
 
@@ -2195,6 +2508,7 @@ main(int UNUSED(argc), const char *argv[])
 	(test_manifold_splits_pinched_vertex() != 0) ? 1 : 0;
     failures +=
 	(test_pinched_vertex_before_flat_removal() != 0) ? 1 : 0;
+    failures += (test_hole_adjacent_contact() != 0) ? 1 : 0;
     failures += (test_intersecting_hole_patch_rejected() != 0) ? 1 : 0;
     failures +=
 	(test_intersecting_hole_patch_manifold_accepted() != 0) ? 1 : 0;
@@ -2203,7 +2517,11 @@ main(int UNUSED(argc), const char *argv[])
     failures += (test_collinear_hole_boundary()    != 0) ? 1 : 0;
     failures += (test_concave_planar_hole()         != 0) ? 1 : 0;
     failures += (test_validated_ear_alternative()    != 0) ? 1 : 0;
-    failures += (test_steiner_hole_fan()             != 0) ? 1 : 0;
+    failures += (test_steiner_hole_fan(false)        != 0) ? 1 : 0;
+    failures += (test_steiner_hole_fan(true)         != 0) ? 1 : 0;
+    failures += (test_compact_hole_search()            != 0) ? 1 : 0;
+    failures += (test_symmetric_hole()              != 0) ? 1 : 0;
+    failures += (test_off_center_hole_search()         != 0) ? 1 : 0;
     failures += (test_component_orientation()         != 0) ? 1 : 0;
     failures += (test_overlapping_component_union() != 0) ? 1 : 0;
     failures += (test_touching_component_separation() != 0) ? 1 : 0;

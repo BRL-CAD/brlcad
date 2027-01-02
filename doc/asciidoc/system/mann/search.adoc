@@ -209,6 +209,8 @@ The following table outlines what parameters are visible to the *-param* option.
 |V, H, A, B, C, D
 |tor
 |V, H, r_a, r_h
+|vdb
+|source, grid, lo, hi, mat, digest
 |vol
 |file, w, n, d, lo, hi, size, mat
 |===
@@ -309,8 +311,8 @@ Returns TRUE if the type of the object matches _pattern._ Pattern evaluation is 
 |superell
 |tgc
 |tor
+|vdb
 |vol
-|
 |
 |
 |===

@@ -87,6 +87,15 @@ brlcad_add_test(
   COMMAND test_brep_fast "${CMAKE_CURRENT_SOURCE_DIR}/cyl_hole.g" PEG_ROT_LONG.s
 )
 
+# After chart cleanup, distinct UV vertices may map back to the same
+# trim sample. Check the realized triangles and their display normals.
+foreach(obj IN ITEMS cyl_09 cyl_10 sphere_012)
+  brlcad_add_test(
+    NAME brep_fast_${obj}
+    COMMAND test_brep_fast "${CMAKE_CURRENT_SOURCE_DIR}/nurbs_csg.g" "${obj}.s"
+  )
+endforeach()
+
 # Display curve trees stop once a trim feature is below model-space display
 # tolerance, before their independent working-memory guard is needed.
 brlcad_addexec(test_brep_curvetree_display brep_curvetree_display.cpp "libbrep" TEST)

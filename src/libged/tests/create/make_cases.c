@@ -84,7 +84,7 @@ const struct cp_case pass_cases[] = {
     { "nmg", NULL, "nmg V { { 0 0 0 } }" },
     { "extrude", NULL, "extrude V {0 0 0} H {0 0 1} A {1 0 0} B {0 1 0} S skt_0" },
     { "joint", NULL, "joint V {0 0 0}  RP1 {}  RP2 {}  V1 {0 1 0}  V2 {0 1 0}  A 0" },
-    { "vdb", NULL, "vdb schema 1 source  grid  mode medium interpolation linear iso 0 mat {1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1} digest none" },
+    { "vdb", NULL, "vdb schema 1 source {} grid {} lo none hi none mat {1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1} digest none" },
     { NULL, NULL, NULL }
 };
 

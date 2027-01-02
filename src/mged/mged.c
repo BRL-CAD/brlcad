@@ -1436,6 +1436,18 @@ mged_process_char(struct mged_state *s, char ch)
 }
 
 /**
+ * Make the display manager an edit rate was set from current, so the rate is
+ * applied using that display's view.  It may have been closed since then, in
+ * which case the current display manager is kept.
+ */
+static void
+set_edit_rate_dm(struct mged_state *s, void *rate_dm)
+{
+    if (bu_ptbl_locate(&active_dm_set, (const long *)rate_dm) >= 0)
+	set_curr_dm(s, (struct mged_dm *)rate_dm);
+}
+
+/**
  * Check for events, and dispatch them.  Eventually, this will be done
  * entirely by generating commands
  *
@@ -1489,7 +1501,7 @@ event_check(struct mged_state *s, int non_blocking)
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
 	char save_coords;
 
-	set_curr_dm(s, s->s_edit->edit_rate_mr_dm);
+	set_edit_rate_dm(s, MEDIT(s)->k.rot_m_udata);
 	save_coords = mged_variables->mv_coords;
 	mged_variables->mv_coords = 'm';
 
@@ -1525,7 +1537,7 @@ event_check(struct mged_state *s, int non_blocking)
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
 	char save_coords;
 
-	set_curr_dm(s, s->s_edit->edit_rate_or_dm);
+	set_edit_rate_dm(s, MEDIT(s)->k.rot_o_udata);
 	save_coords = mged_variables->mv_coords;
 	mged_variables->mv_coords = 'o';
 
@@ -1561,7 +1573,7 @@ event_check(struct mged_state *s, int non_blocking)
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
 	char save_coords;
 
-	set_curr_dm(s, s->s_edit->edit_rate_vr_dm);
+	set_edit_rate_dm(s, MEDIT(s)->k.rot_v_udata);
 	save_coords = mged_variables->mv_coords;
 	mged_variables->mv_coords = 'v';
 
@@ -1597,7 +1609,7 @@ event_check(struct mged_state *s, int non_blocking)
 	char save_coords;
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
 
-	set_curr_dm(s, s->s_edit->edit_rate_mt_dm);
+	set_edit_rate_dm(s, MEDIT(s)->k.tra_m_udata);
 	save_coords = mged_variables->mv_coords;
 	mged_variables->mv_coords = 'm';
 
@@ -1632,7 +1644,7 @@ event_check(struct mged_state *s, int non_blocking)
 	char save_coords;
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
 
-	set_curr_dm(s, s->s_edit->edit_rate_vt_dm);
+	set_edit_rate_dm(s, MEDIT(s)->k.tra_v_udata);
 	save_coords = mged_variables->mv_coords;
 	mged_variables->mv_coords = 'v';
 
@@ -3368,16 +3380,14 @@ main(int argc, char *argv[])
 #endif
     } else {
 	struct bu_vls vls = BU_VLS_INIT_ZERO;
-	int sout = fileno(stdout);
-	int serr = fileno(stderr);
 
 #ifdef HAVE_PIPE
 	/* stash stdout and stderr so we can restore them at exit */
-	stdfd[0] = dup(sout);
+	stdfd[0] = dup(fileno(stdout));
 	if (stdfd[0] == -1)
 	    perror("dup");
 
-	stdfd[1] = dup(serr);
+	stdfd[1] = dup(fileno(stderr));
 	if (stdfd[1] == -1)
 	    perror("dup");
 #endif

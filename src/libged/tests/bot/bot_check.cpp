@@ -84,6 +84,12 @@ write_fixture(const char *path)
 		vertices.data(), faces.data(), NULL, NULL) != 0)
 	    written = false;
     }
+    /* A missing vertex must not prevent drawing the remaining edges. */
+    int mixed[] = {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 1, 5};
+    if (mk_bot(writer, "mixed.bot", RT_BOT_SURFACE, RT_BOT_UNORIENTED, 0,
+	    vertices.size() / ELEMENTS_PER_POINT, sizeof(mixed) / sizeof(mixed[0]) / VERTICES_PER_FACE,
+	    vertices.data(), mixed, NULL, NULL) != 0)
+	written = false;
     db_close(writer->dbip);
     return written;
 }
@@ -164,6 +170,11 @@ main(int argc, char **argv)
 	failures += check_mesh(gedp, "degen_faces", mesh.name, mesh.degen_faces);
     }
 
+    failures += check_result(gedp, {"bot", "-V", "check", "solid", "mixed.bot"}, 0);
+    if (drawn_defects(gedp, "mixed.bot_non_solid_ue") != 3) {
+	bu_log("FAIL: expected three drawable boundary edges on mixed.bot\n");
+	++failures;
+    }
     ged_close(gedp);
     bu_file_delete(argv[1]);
     return failures ? 1 : 0;

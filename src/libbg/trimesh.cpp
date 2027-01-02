@@ -287,6 +287,34 @@ bg_trimesh_edge_gather(struct bg_trimesh_halfedge *edge, void *data)
     return 1;
 }
 
+static bool
+face_in_range(const int *face, size_t vertex_count)
+{
+    for (int i = 0; i < 3; ++i) {
+	if (face[i] < 0 || (size_t)face[i] >= vertex_count)
+	    return false;
+    }
+    return true;
+}
+
+int
+bg_trimesh_invalid_indices(int vcnt, int fcnt, const int *faces,
+	bg_face_error_func_t report, void *data)
+{
+    if (vcnt < 0 || fcnt < 0 || fcnt > INT_MAX / 3 || (fcnt && !faces))
+	return -1;
+
+    int count = 0;
+    for (int i = 0; i < fcnt; ++i) {
+	if (!face_in_range(faces + 3*i, (size_t)vcnt)) {
+	    ++count;
+	    if (report && !report(i, data))
+		break;
+	}
+    }
+    return count;
+}
+
 int
 bg_trimesh_degenerate_faces(int num_faces, int *fpoints, bg_face_error_func_t degenerate_func, void *data)
 {
@@ -296,7 +324,7 @@ bg_trimesh_degenerate_faces(int num_faces, int *fpoints, bg_face_error_func_t de
     if (num_faces < 1 || !fpoints) return ecount;
 
     for (face_index = 0; face_index < num_faces; ++face_index) {
-	const int * const face = &fpoints[face_index * 3];
+	const int * const face = &fpoints[(size_t)face_index * 3];
 
 	/* degenerate face */
 	if (face[0] == face[1] || face[1] == face[2] || face[2] == face[0]) {
@@ -403,8 +431,26 @@ bg_trimesh_excess_edges(int num_edges, struct bg_trimesh_halfedge *edge_list, bg
     return trimesh_count_error_edges(num_edges, edge_list, edge_overmatched, error_edge_func, data);
 }
 
-int
-bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, struct bg_trimesh_solid_errors *errors)
+/* Only malformed input needs a scratch copy.  Keep the caller's vertex
+ * numbering so edge diagnostics can be used directly for visualization. */
+static int *
+indexed_faces(int vcnt, int fcnt, const int *faces, int *kept, int *rows)
+{
+    int *copy = (int *)bu_calloc((size_t)fcnt, 3 * sizeof(int), "indexed faces");
+    *kept = 0;
+    for (int i = 0; i < fcnt; ++i) {
+	if (!face_in_range(faces + 3*i, (size_t)vcnt))
+	    continue;
+	VMOVE(copy + 3*(*kept), faces + 3*i);
+	if (rows)
+	    rows[*kept] = i;
+	++(*kept);
+    }
+    return copy;
+}
+
+static int
+solid_faces(int fcnt, int *f, struct bg_trimesh_solid_errors *errors)
 {
     int num_edges;
     struct bg_trimesh_halfedge *edge_list;
@@ -414,8 +460,6 @@ bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, struct bg_trimesh_soli
     int excess_edges = 0;
     int misoriented_edges = 0;
 
-    if (vcnt < 4 || fcnt < 4 || fcnt > INT_MAX / 3 || !v || !f)
-	return 1;
     num_edges = 3 * fcnt;
 
     if (!errors && num_edges % 2) return 1;
@@ -476,6 +520,33 @@ bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, struct bg_trimesh_soli
 
     bu_free(edge_list, "edge_list");
     return not_solid;
+}
+
+int
+bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, struct bg_trimesh_solid_errors *errors)
+{
+    if (vcnt < 4 || fcnt < 4 || !v)
+	return 1;
+
+    int invalid = bg_trimesh_invalid_indices(vcnt, fcnt, f, bg_trimesh_face_exit, NULL);
+    if (!invalid)
+	return solid_faces(fcnt, f, errors);
+    if (invalid < 0 || !errors)
+	return 1;
+
+    /* Missing vertices preclude solidity.  Still diagnose the remaining
+     * faces and translate any face numbers back to the original input. */
+    int kept;
+    int *rows = (int *)bu_calloc(fcnt, sizeof(int), "original face numbers");
+    int *copy = indexed_faces(vcnt, fcnt, f, &kept, rows);
+    if (kept) {
+	solid_faces(kept, copy, errors);
+	for (int i = 0; i < errors->degenerate.count; ++i)
+	    errors->degenerate.faces[i] = rows[errors->degenerate.faces[i]];
+    }
+    bu_free(copy, "indexed faces");
+    bu_free(rows, "original face numbers");
+    return 1;
 }
 
 void
@@ -545,7 +616,8 @@ bg_trimesh_manifold_closed(int vcnt, int fcnt, fastf_t *v, int *f)
     struct bg_trimesh_halfedge *edge_list;
     int i;
 
-    if (vcnt < 4 || fcnt < 4 || fcnt > INT_MAX / 3 || !v || !f)
+    if (vcnt < 4 || fcnt < 4 || !v ||
+	bg_trimesh_invalid_indices(vcnt, fcnt, f, bg_trimesh_face_exit, NULL))
 	return 0;
     num_edges = 3 * fcnt;
 
@@ -570,7 +642,8 @@ bg_trimesh_oriented(int vcnt, int fcnt, fastf_t *v, int *f)
     struct bg_trimesh_halfedge *edge_list;
     int i, copies;
 
-    if (vcnt < 4 || fcnt < 4 || fcnt > INT_MAX / 3 || !v || !f)
+    if (vcnt < 4 || fcnt < 4 || !v ||
+	bg_trimesh_invalid_indices(vcnt, fcnt, f, bg_trimesh_face_exit, NULL))
 	return 0;
     num_edges = 3 * fcnt;
 
@@ -660,21 +733,23 @@ hanging_chain_size(const std::map<int, std::vector<int>> &neighbors,
 int
 bg_trimesh_hanging_nodes(int num_vertices, int num_faces, fastf_t *vertices, int *faces, struct bg_trimesh_solid_errors *errors)
 {
-    if (num_vertices < 1 || !vertices || num_faces < 1 || num_faces > INT_MAX / 3)
+    if (num_vertices < 1 || !vertices || num_faces < 1)
+	return 0;
+    int invalid = bg_trimesh_invalid_indices(num_vertices, num_faces, faces, bg_trimesh_face_exit, NULL);
+    if (invalid < 0)
 	return 0;
 
-    struct bg_trimesh_edges *unmatched = get_unmatched_edges(num_faces, faces);
+    int kept = num_faces;
+    int *copy = invalid ? indexed_faces(num_vertices, num_faces, faces, &kept, NULL) : NULL;
+    struct bg_trimesh_edges *unmatched = get_unmatched_edges(kept, copy ? copy : faces);
+    if (copy)
+	bu_free(copy, "indexed faces");
     if (!unmatched)
 	return 0;
 
     std::map<int, std::vector<int>> neighbors;
     for (int i = 0; i < unmatched->count; ++i) {
 	const int *edge = &unmatched->edges[(size_t)i * 2];
-	if (edge[0] < 0 || edge[1] >= num_vertices) {
-	    bg_free_trimesh_edges(unmatched);
-	    BU_PUT(unmatched, struct bg_trimesh_edges);
-	    return 0;
-	}
 	neighbors[edge[0]].push_back(edge[1]);
 	neighbors[edge[1]].push_back(edge[0]);
     }
@@ -714,14 +789,16 @@ bg_trimesh_hanging_nodes(int num_vertices, int num_faces, fastf_t *vertices, int
 fastf_t
 bg_trimesh_area(const int *faces, size_t num_faces, const point_t *p, size_t num_pnts)
 {
-    if (!faces || !p)
+    if (!faces || !p || num_faces > SIZE_MAX / 3 || (num_faces && !num_pnts))
 	return -1;
-    if (!num_faces || !num_pnts)
+    if (!num_faces)
 	return 0.0;
 
     fastf_t area = 0.0;
     for (size_t i = 0; i < num_faces; i++) {
-        point_t pt[3];
+	if (!face_in_range(faces + 3*i, num_pnts))
+	    return -1;
+	point_t pt[3];
 	for (size_t j = 0; j < 3; j++)
 	    VMOVE(pt[j], p[faces[i*3+j]]);
 
@@ -735,9 +812,9 @@ bg_trimesh_area(const int *faces, size_t num_faces, const point_t *p, size_t num
 fastf_t
 bg_trimesh_volume(const int *faces, size_t num_faces, const point_t *p, size_t num_pnts)
 {
-    if (!faces || !p)
+    if (!faces || !p || num_faces > SIZE_MAX / 3 || (num_faces && !num_pnts))
 	return -1;
-    if (!num_faces || !num_pnts)
+    if (!num_faces)
 	return 0.0;
 
     /* Divergence-theorem / signed-tetrahedra formula:
@@ -751,6 +828,8 @@ bg_trimesh_volume(const int *faces, size_t num_faces, const point_t *p, size_t n
      */
     double signed_vol = 0.0;
     for (size_t i = 0; i < num_faces; i++) {
+	if (!face_in_range(faces + 3*i, num_pnts))
+	    return -1;
 	const point_t *v0 = &p[faces[i*3+0]];
 	const point_t *v1 = &p[faces[i*3+1]];
 	const point_t *v2 = &p[faces[i*3+2]];
@@ -780,16 +859,25 @@ bg_trimesh_aabb(point_t *min, point_t *max, const int *faces, size_t num_faces, 
     VSETALL((*max), -INFINITY);
 
     /* If inputs are insufficient, we can't produce a bbox */
-    if (!faces || num_faces == 0 || !p || num_pnts == 0)
+    if (!faces || num_faces == 0 || num_faces > SIZE_MAX / 3 || !p || num_pnts == 0)
 	return -1;
 
     /* First Pass: coherently iterate through all faces of the BoT and
      * mark vertices in a bit-vector that are referenced by a face. */
     struct bu_bitv *visit_vert = bu_bitv_new(num_pnts);
+    bool have_face = false;
     for (size_t tri_index = 0; tri_index < num_faces; tri_index++) {
+	if (!face_in_range(faces + 3*tri_index, num_pnts))
+	    continue;
+	have_face = true;
 	BU_BITSET(visit_vert, faces[tri_index*3 + X]);
 	BU_BITSET(visit_vert, faces[tri_index*3 + Y]);
 	BU_BITSET(visit_vert, faces[tri_index*3 + Z]);
+    }
+
+    if (!have_face) {
+	bu_bitv_free(visit_vert);
+	return -1;
     }
 
     /* Second Pass: check max and min of vertices marked */

@@ -29,11 +29,28 @@
 
 #include "read_dra.h"
 
+#include <climits>
 #include <iostream>
 
 #include "glob.h"
 #include "regtab.h"
 #include "write_brl.h"
+
+
+const size_t MAX_RING_NPTS = MAX_NPTS / 2; // the writer adds an inner vertex for each point
+
+
+static size_t checkedCount
+(
+    long long   count,
+    size_t      max,
+    const char* shape
+) {
+    if ((count < 0) || (static_cast<unsigned long long>(count) > max))
+	bu_exit(1, "%s: invalid count %lld (expected 0 to %zu)\n", shape, count, max);
+
+    return static_cast<size_t>(count);
+}
 
 
 size_t addBotPoint
@@ -56,6 +73,9 @@ size_t addBotPoint
     }
 
     if (ret == form.data.bot.num_vertices) {
+	if (form.data.bot.num_vertices >= MAX_NPTS)
+	    bu_exit(1, "Shape of component %d has more than %zu different points\n", form.compnr, MAX_NPTS);
+
 	// add a new vertex
 	form.data.bot.vertices[form.data.bot.num_vertices * 3]     = x;
 	form.data.bot.vertices[form.data.bot.num_vertices * 3 + 1] = y;
@@ -100,10 +120,10 @@ void readCadTypeBot
     form.data.bot.num_faces    = 0; // unknown yet how many different faces are used, there may be some degenerated ones
     form.data.bot.num_vertices = 0; // unknown yet how many different points are used
 
-    for (size_t i = 0; i < form.npts; ++i) {
-	size_t x;
-	size_t y;
-	size_t z;
+    for (size_t i = 0; is && (i < form.npts); ++i) {
+	size_t x = 0;
+	size_t y = 0;
+	size_t z = 0;
 
 	is >> x >> y >> z;
 	size_t a = addBotPoint(form, x, y, z);
@@ -125,9 +145,9 @@ void readLongFormBot
     form.data.bot.num_faces    = 0; // unknown yet how many different faces are used
     form.data.bot.num_vertices = 0; // unknown yet how many different points are used
 
-    size_t x;
-    size_t y;
-    size_t z;
+    size_t x = 0;
+    size_t y = 0;
+    size_t z = 0;
 
     is >> x >> y >> z;
     size_t a = addBotPoint(form, x, y, z);
@@ -138,7 +158,7 @@ void readLongFormBot
 
     addBotTriangle(form, a, b, c);
 
-    for (size_t i = 3; i < form.npts; ++i) {
+    for (size_t i = 3; is && (i < form.npts); ++i) {
 	a = b;
 	b = c;
 
@@ -158,7 +178,7 @@ void readCadTypeBox
     is >> form.compnr;
     is >> form.s_compnr;
 
-    form.npts = -form.id - 20000;
+    form.npts = static_cast<size_t>(-20000LL - form.id);
 
     readCadTypeBot(is, form);
 
@@ -181,7 +201,7 @@ void readRingModeBox
     is >> form.thickness;
     is >> form.width;
 
-    form.npts = -form.id - 10000;
+    form.npts = checkedCount(-10000LL - form.id, MAX_RING_NPTS, "RingModeBox");
 
     for (size_t i = 0; i < form.npts; ++i)
 	is >> form.data.pt[i][0] >> form.data.pt[i][1] >> form.data.pt[i][2];
@@ -204,7 +224,7 @@ void readPlateModeBox
     is >> form.s_compnr;
     is >> form.thickness;
 
-    form.npts = -form.id;
+    form.npts = static_cast<size_t>(-static_cast<long long>(form.id));
 
     readLongFormBot(is, form);
 
@@ -228,11 +248,10 @@ void readPipe
     if (form.id == 1)
 	form.npts = 2;
     else {
-	is >> form.npts;
-	if (form.npts > MAX_NPTS) {
-	   bu_log("Bad form.npts count in readPipe!\n");
-	   return;
-	}
+	long long count = 0;
+
+	is >> count;
+	form.npts = checkedCount(count, MAX_NPTS, "Pipe");
     }
 
     for (size_t i = 0; i<form.npts; ++i)
@@ -349,7 +368,7 @@ void readLongForm
     is >> form.compnr;
     is >> form.s_compnr;
 
-    form.npts = form.id;
+    form.npts = checkedCount(form.id, INT_MAX, "LongForm");
 
     readLongFormBot(is, form);
 

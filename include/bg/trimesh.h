@@ -130,6 +130,13 @@ BG_EXPORT extern int bg_trimesh_edge_exit(struct bg_trimesh_halfedge *edge, void
 BG_EXPORT extern int bg_trimesh_edge_continue(struct bg_trimesh_halfedge *edge, void *data);
 BG_EXPORT extern int bg_trimesh_edge_gather(struct bg_trimesh_halfedge *edge, void *data);
 
+/** Count faces with indices outside [0, vcnt).  Report each such face
+ * once, in input order, stopping if the optional callback returns false.
+ * Return -1 for invalid counts, an unrepresentable corner count, or
+ * missing face storage.  No vertex coordinates are read. */
+BG_EXPORT extern int bg_trimesh_invalid_indices(int vcnt, int fcnt, const int *faces,
+	bg_face_error_func_t report, void *data);
+
 /* These functions return 0 if no instances of the error are found.
  * Otherwise, they return the number of instances of the error found
  * before the error function argument returned false (at least 1).
@@ -138,6 +145,9 @@ BG_EXPORT extern int bg_trimesh_degenerate_faces(int num_faces, int *fpoints, bg
 BG_EXPORT extern int bg_trimesh_unmatched_edges(int num_edges, struct bg_trimesh_halfedge *edge_list, bg_edge_error_funct_t error_edge_func, void *data);
 BG_EXPORT extern int bg_trimesh_misoriented_edges(int num_edges, struct bg_trimesh_halfedge *edge_list, bg_edge_error_funct_t error_edge_func, void *data);
 BG_EXPORT extern int bg_trimesh_excess_edges(int num_edges, struct bg_trimesh_halfedge *edge_list, bg_edge_error_funct_t error_edge_func, void *data);
+/** Invalid vertex references fail the solid check. Diagnostics describe
+ * the remaining faces using original face and vertex numbers. Use
+ * bg_trimesh_invalid_indices() to identify the offending faces. */
 BG_EXPORT extern int bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, struct bg_trimesh_solid_errors *errors);
 
 /**
@@ -156,6 +166,7 @@ BG_EXPORT extern int bg_trimesh_solid2(int vcnt, int fcnt, fastf_t *v, int *f, s
  */
 BG_EXPORT extern int bg_trimesh_self_isect(const int *faces, size_t num_faces,
     const point_t *points, size_t num_points);
+/** Count hanging nodes among faces with valid vertex indices. */
 BG_EXPORT extern int bg_trimesh_hanging_nodes(int num_vertices, int num_faces, fastf_t *vertices, int *faces, struct bg_trimesh_solid_errors *errors);
 
 BG_EXPORT extern struct bg_trimesh_halfedge * bg_trimesh_generate_edge_list(int fcnt, int *f);
@@ -165,7 +176,8 @@ BG_EXPORT extern struct bg_trimesh_halfedge * bg_trimesh_generate_edge_list(int 
  * Calculate an axis aligned bounding box (RPP) for a triangle mesh.
  *
  * NOTE:  This routine bounds only those points that are active in the triangle
- * mesh, not all points present in the supplied points array.
+ * mesh. Faces with invalid indices are skipped. Returns -1 if no
+ * usable face remains.
  *
  * @param[out] min XYZ coordinate defining the minimum bbox point
  * @param[out] max XYZ coordinate defining the maximum bbox point
@@ -644,6 +656,9 @@ bg_trimesh_repair(
 	struct bg_trimesh_repair_opts *opts);
 
 
+/** Opt in to copying a unique congruent patch before local hole filling. */
+#define BG_TRIMESH_FILL_SYMMETRY 2
+
 /**
  * Conservative controls for triangle mesh repair.
  *
@@ -653,6 +668,10 @@ bg_trimesh_repair(
  * Absolute area limits take precedence over percentage limits.  A zero area
  * limit with fill_holes enabled permits holes of any area, subject to
  * max_hole_edges.  A zero max_hole_edges permits any boundary length.
+ * Set fill_holes to 1 for local filling or BG_TRIMESH_FILL_SYMMETRY to
+ * first try a rigidly matched patch from the input mesh. Use the latter
+ * only when repeated features are expected. Even identical boundaries
+ * can enclose different geometry.
  * union_components requests a regularized Manifold union of closed output
  * components, resolving compatible bounded overlaps; it is disabled by
  * default because it may change connectivity and triangulation.
@@ -720,8 +739,8 @@ struct bg_trimesh_repair_report {
  *
  * Unless separate_touching_vertices is enabled, current operations preserve
  * input vertex positions: welding selects an existing representative,
- * topology splitting duplicates an existing point, and hole filling
- * triangulates existing boundary vertices.  The report records the maximum
+ * topology splitting duplicates an existing point, and hole filling may
+ * add an interior vertex without moving the rim.  The report records the maximum
  * displacement when point-contact separation is requested.
  *
  * @return 1 if the input was already solid, 0 if repair produced an accepted

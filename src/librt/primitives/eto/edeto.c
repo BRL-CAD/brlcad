@@ -464,7 +464,7 @@ int
 rt_edit_eto_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const struct bn_tol *tol, int argc, const char **argv)
 {
     struct rt_eto_internal *eto;
-    int repaired = 0;
+
     int options_json = 0;
     int print_help = 0;
 
@@ -501,38 +501,39 @@ rt_edit_eto_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const stru
         tol = &default_tol;
     }
 
-    if (!NEAR_EQUAL(MAGSQ(eto->eto_N), 1.0, tol->dist)) {
-        fastf_t mag_n = MAGNITUDE(eto->eto_N);
-        if (mag_n > SQRT_SMALL_FASTF) {
-            VSCALE(eto->eto_N, eto->eto_N, 1.0 / mag_n);
-            repaired++;
-        }
+    /* N describes a direction.  Changing the inclination of C changes
+     * the swept ellipse, so only normalize N and validate a trial copy. */
+    struct rt_eto_internal trial = *eto;
+    struct rt_db_internal candidate = *ip;
+    struct bu_vls issues = BU_VLS_INIT_ZERO;
+    fastf_t mag_n = MAGNITUDE(trial.eto_N);
+    if (!isfinite(mag_n) || mag_n <= SQRT_SMALL_FASTF ||
+	VINVALID(trial.eto_C) || VINVALID(trial.eto_V) ||
+	!isfinite(trial.eto_r) || !isfinite(trial.eto_rd)) {
+	if (log_str)
+	    bu_vls_printf(log_str, "{\"status\":\"error\",\"message\":\"Invalid ETO geometry or normal\"}");
+	return -1;
     }
 
-    /* Check if C and N are perpendicular */
-    fastf_t mag_c = MAGNITUDE(eto->eto_C);
-    if (mag_c > SQRT_SMALL_FASTF) {
-        fastf_t f = VDOT(eto->eto_N, eto->eto_C) / mag_c;
-        if (!NEAR_ZERO(f, tol->perp)) {
-            vect_t proj;
-            /* Project C onto the plane defined by normal N */
-            fastf_t dot = VDOT(eto->eto_C, eto->eto_N);
-            VSCALE(proj, eto->eto_N, dot);
-            VSUB2(eto->eto_C, eto->eto_C, proj);
-            /* Restore original magnitude of C */
-            fastf_t new_mag = MAGNITUDE(eto->eto_C);
-            if (new_mag > SQRT_SMALL_FASTF) {
-                VSCALE(eto->eto_C, eto->eto_C, mag_c / new_mag);
-                repaired++;
-            }
-        }
+    int normalize = !NEAR_EQUAL(MAGSQ(trial.eto_N), 1.0, tol->dist);
+    if (normalize)
+	VSCALE(trial.eto_N, trial.eto_N, 1.0 / mag_n);
+    candidate.idb_ptr = &trial;
+    int invalid = OBJ[ID_ETO].ft_validate(&issues, &candidate, tol);
+    if (invalid && log_str)
+	bu_vls_printf(log_str, "{\"status\":\"error\",\"issues\":%s}", bu_vls_cstr(&issues));
+    bu_vls_free(&issues);
+    if (invalid)
+	return -1;
+    if (!normalize) {
+	if (log_str)
+	    bu_vls_printf(log_str, "{\"status\":\"success\",\"message\":\"No ETO repair needed\"}");
+	return 1;
     }
-
-    if (repaired > 0 && log_str) {
-        bu_vls_printf(log_str, "{\"status\":\"success\",\"message\":\"Successfully repaired ETO\"}");
-    }
-
-    return repaired > 0 ? 0 : -1;
+    VMOVE(eto->eto_N, trial.eto_N);
+    if (log_str)
+	bu_vls_printf(log_str, "{\"status\":\"success\",\"message\":\"Normalized ETO normal\"}");
+    return 0;
 }
 
 /*

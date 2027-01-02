@@ -65,6 +65,7 @@ invalid legacy ARBs; it should not be used for normal object creation.
 * superell -- Superquadratic Ellipsoid
 * tgc -- Truncated General Cone
 * tor -- Torus
+* vdb -- OpenVDB grid
 * vol -- 3d volume
 
 

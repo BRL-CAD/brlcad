@@ -82,8 +82,16 @@ main(int UNUSED(argc), char *argv[])
 {
     pid_t process_id = (pid_t)0;
     socklen_t socket_length = (socklen_t)0;
+#ifdef HAVE_GID_T
     gid_t group_id = (gid_t)0;
+    if (group_id)
+	return 1;
+#endif
+#ifdef HAVE_UID_T
     uid_t user_id = (uid_t)0;
+    if (user_id)
+	return 1;
+#endif
     mode_t mode = (mode_t)(S_IRUSR | S_IWUSR | S_IXUSR);
     int open_flags = O_RDONLY | O_BINARY | O_CREAT;
     int access_flags = R_OK | W_OK | X_OK | F_OK;
@@ -91,7 +99,7 @@ main(int UNUSED(argc), char *argv[])
 
     bu_setprogname(argv[0]);
 
-    if (process_id || socket_length || group_id || user_id)
+    if (process_id || socket_length)
 	return 1;
     if (!mode || open_flags < 0 || access_flags < 0 || descriptors < 0)
 	return 1;

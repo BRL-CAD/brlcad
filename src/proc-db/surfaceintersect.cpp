@@ -121,7 +121,7 @@ Jiggle(
 void
 SplitTrim(ON_BrepTrim *trim, double t)
 {
-    ON_Curve *left, *right;
+    ON_Curve *left = NULL, *right = NULL;
     bool rv = trim->Split(t, left, right);
 
     if (rv != 0) {
@@ -323,12 +323,20 @@ CurveCurveIntersect(
     } else {
 	ON_Interval domain1 = curve1->Domain(), domain2 = curve2->Domain();
 	if (bbox1.Diagonal().Length() + bbox2.Diagonal().Length() > tol) {
-	    ON_Curve *left1, *right1, *left2, *right2;
-	    curve1->Split(domain1.Mid(), left1, right1), curve2->Split(domain2.Mid(), left2, right2);
-	    rv += CurveCurveIntersect(left1, left2, x, tol);
-	    rv += CurveCurveIntersect(left1, right2, x, tol);
-	    rv += CurveCurveIntersect(right1, left2, x, tol);
-	    rv += CurveCurveIntersect(right2, right2, x, tol);
+	    /* Split() reuses non-NULL outputs, so these must start out NULL */
+	    ON_Curve *left1 = NULL, *right1 = NULL, *left2 = NULL, *right2 = NULL;
+	    if (curve1->Split(domain1.Mid(), left1, right1) && curve2->Split(domain2.Mid(), left2, right2)) {
+		rv += CurveCurveIntersect(left1, left2, x, tol);
+		rv += CurveCurveIntersect(left1, right2, x, tol);
+		rv += CurveCurveIntersect(right1, left2, x, tol);
+		rv += CurveCurveIntersect(right1, right2, x, tol);
+	    } else {
+		bu_log("CurveCurveIntersect: unable to split curves, intersections may be missed\n");
+	    }
+	    delete left1;
+	    delete right1;
+	    delete left2;
+	    delete right2;
 	} else {
 	    /* the curves are contained within a bounding box that's smaller than the tolerance */
 	    ON_X_EVENT *newx = new ON_X_EVENT();
@@ -666,21 +674,36 @@ GetStartPointsInternal(
 	    return_value = false;
 	}
     } else {
-	ON_Surface *N1, *S1, *N2, *S2, *Parts1[4], *Parts2[4]; /* = {SW, SE, NW, NE} */
+	/* Split() reuses non-NULL outputs, so these must start out NULL */
+	ON_Surface *N1 = NULL, *S1 = NULL, *N2 = NULL, *S2 = NULL;
+	ON_Surface *Parts1[4] = {NULL, NULL, NULL, NULL}; /* = {SW, SE, NW, NE} */
+	ON_Surface *Parts2[4] = {NULL, NULL, NULL, NULL};
 
-	surf1->Split(0, surf1->Domain(0).Mid(), S1, N1);
-	surf2->Split(0, surf2->Domain(0).Mid(), S2, N2);
-	S1->Split(1, S1->Domain(1).Mid(), Parts1[0], Parts1[1]);
-	N1->Split(1, N1->Domain(1).Mid(), Parts1[2], Parts1[3]);
-	S2->Split(1, S2->Domain(1).Mid(), Parts2[0], Parts2[1]);
-	N2->Split(1, N2->Domain(1).Mid(), Parts2[2], Parts2[3]);
+	bool split = surf1->Split(0, surf1->Domain(0).Mid(), S1, N1)
+	    && surf2->Split(0, surf2->Domain(0).Mid(), S2, N2)
+	    && S1->Split(1, S1->Domain(1).Mid(), Parts1[0], Parts1[1])
+	    && N1->Split(1, N1->Domain(1).Mid(), Parts1[2], Parts1[3])
+	    && S2->Split(1, S2->Domain(1).Mid(), Parts2[0], Parts2[1])
+	    && N2->Split(1, N2->Domain(1).Mid(), Parts2[2], Parts2[3]);
+	delete N1;
+	delete S1;
+	delete N2;
+	delete S2;
 
 	int i, j;
 	return_value = false;
-	for (i = 0; i < 4; i++) {
-	    for (j = 0; j < 4; j++) {
-		return_value &= GetStartPointsInternal(Parts1[i], Parts2[j], start_points1, start_points2, tol);
+	if (split) {
+	    for (i = 0; i < 4; i++) {
+		for (j = 0; j < 4; j++) {
+		    return_value &= GetStartPointsInternal(Parts1[i], Parts2[j], start_points1, start_points2, tol);
+		}
 	    }
+	} else {
+	    bu_log("GetStartPointsInternal: unable to split surfaces, intersections may be missed\n");
+	}
+	for (i = 0; i < 4; i++) {
+	    delete Parts1[i];
+	    delete Parts2[i];
 	}
     }
     return return_value;

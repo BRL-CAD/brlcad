@@ -13,6 +13,11 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* added medium shader for smoke, fire, and haze - Sean Morrison
+* added raytracing of OpenVDB grids as solids - Sean Morrison
+* added wireframes for OpenVDB grids - Sean Morrison
+* fixed BoT validation of small faces and bad indices - Cliff Yapp
+* fixed lint and repair of tilted ETO cross sections - Cliff Yapp
 * fixed undefined default color in bot -V check - Erik Greenwald
 * fixed bot check flipped_edges and open_edges results - Erik Greenwald
 * added REVOLVE primitive tessellation support- Cliff Yapp

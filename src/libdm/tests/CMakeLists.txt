@@ -37,6 +37,37 @@ if(TARGET libdm-static)
   brlcad_add_test(NAME dm_static_window_provider COMMAND test_dm_static_window_provider)
 endif()
 
+if(BUILD_TESTING AND
+   (dm_wgl IN_LIST DM_BUILTIN_DISPLAYS OR TARGET dm-wgl))
+  set(wgl_test_provider libdm)
+  if(TARGET dm-wgl)
+    set(wgl_test_provider dm-wgl)
+  endif()
+  # Compile the actual framebuffer implementation under both Windows
+  # character sets, without creating a window or requiring an OpenGL context.
+  foreach(charset ansi unicode)
+    set(cursor_target test_dm_wgl_${charset})
+    add_library(${cursor_target} OBJECT ../wgl/if_wgl.c)
+    target_include_directories(${cursor_target} PRIVATE
+      $<TARGET_PROPERTY:${wgl_test_provider},INCLUDE_DIRECTORIES>
+      ${CMAKE_SOURCE_DIR}/src/libdm/wgl/wintk)
+    target_compile_definitions(${cursor_target} PRIVATE
+      $<TARGET_PROPERTY:${wgl_test_provider},COMPILE_DEFINITIONS>
+      BRLCADBUILD HAVE_CONFIG_H FB_USE_INTERNAL_API)
+    if(charset STREQUAL "unicode")
+      target_compile_definitions(${cursor_target} PRIVATE UNICODE _UNICODE)
+    else()
+      target_compile_options(${cursor_target} PRIVATE -UUNICODE -U_UNICODE)
+    endif()
+    set_target_properties(${cursor_target} PROPERTIES
+      FOLDER "BRL-CAD Executables/Test Programs")
+  endforeach()
+  add_test(NAME dm_wgl_character_sets COMMAND "${CMAKE_COMMAND}"
+    --build "${CMAKE_BINARY_DIR}" --config $<CONFIG>
+    --target test_dm_wgl_ansi test_dm_wgl_unicode)
+  set_tests_properties(dm_wgl_character_sets PROPERTIES RUN_SERIAL TRUE)
+endif()
+
 brlcad_addexec(dm_test dm_test.c "libdm;libbu" TEST)
 
 if(BUILD_TESTING)
@@ -200,6 +231,16 @@ brlcad_add_test(
   COMMAND test_fontstash ${CMAKE_SOURCE_DIR}/misc/osifont/osifont-lgpl3fe.ttf
 )
 
+if(BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
+  brlcad_addexec(test_glfontstash_headers glfontstash_headers.cpp
+    "libbu;${OPENGL_TARGETS};STRUETYPE::STRUETYPE;${M_LIBRARY}" TEST)
+  if(TARGET test_glfontstash_headers)
+    target_include_directories(test_glfontstash_headers PRIVATE
+      ${CMAKE_SOURCE_DIR}/src/libdm/fontstash)
+  endif()
+  brlcad_add_test(NAME dm_glfontstash_legacy_headers COMMAND test_glfontstash_headers)
+endif()
+
 brlcad_addexec(test_fb_standard_stream test_fb_standard_stream.c "libdm;libbu" TEST)
 brlcad_add_test(NAME dm_fb_standard_stream COMMAND test_fb_standard_stream)
 
@@ -219,6 +260,7 @@ cmakefiles(
   faceplate.c
   status_text.c
   fontstash_test.c
+  glfontstash_headers.cpp
   test_dlist_sensor.c
   #test_fb_standard_stream.c
   test_fb_disk_fd.c

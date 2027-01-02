@@ -371,6 +371,7 @@ Part_import(int id_start)
     int i;
     int tri[3];
     int corner_index=-1;
+    int extra_corners=0;
 
     bg_vert_tree_clean(tree);
 
@@ -412,6 +413,7 @@ Part_import(int id_start)
 	    /* read a triangle */
 	    VSETALL(tri, -1);
 	    corner_index = -1;
+	    extra_corners = 0;
 	} else if (!bu_strncmp(line, "Face", 4)) {
 	    /* start of a surface */
 	    int surf_no;
@@ -436,6 +438,12 @@ Part_import(int id_start)
 	    for (i=0; i<3 && ptr; i++) {
 		v[i] = atof(ptr);
 		ptr = strtok((char *)NULL, " \t");
+	    }
+	    if (corner_index == 2) {
+		if (!extra_corners)
+		    bu_log("Ignoring all but the first 3 vertices of a facet\n");
+		extra_corners = 1;
+		continue;
 	    }
 	    tri[++corner_index] = (int)bg_vert_tree_add(tree, V3ARGS(v), local_tol_sq);
 	    if (corner_index == 2) {

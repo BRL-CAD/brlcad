@@ -24,6 +24,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "bio.h"
 
@@ -42,6 +43,7 @@
 #define NURB 'N'
 #define NAME_LEN 255
 #define TYPE_LEN 255
+#define POLY_RECORD_NPTS 5	/* points in a polysolid 'Q' record, used or not */
 
 
 struct ascv4_rstate {
@@ -1057,63 +1059,64 @@ polyhbld(struct ascv4_rstate *s)
 {
     char *cp;
     char *name;
-    size_t nlines;
+    size_t nvalid = 0;
     struct rt_pg_internal *pg;
     struct rt_db_internal intern;
     struct bn_tol tol;
 
     (void)strtok(bu_vls_addr(s->buf), " ");	/* skip the ident character */
-    cp = strtok(NULL, " \n");
+    cp = strtok(NULL, " \r\n");
     name = bu_strdup(cp);
 
-    /* Count up the number of poly data lines which follow */
-    size_t startpos = s->fs->tellg();
-    for (nlines = 0;; nlines++) {
+    /* Collect the poly data lines which follow.  Seeking back to them instead
+     * fails on Windows, where a text mode position is wrong in a file with
+     * Unix line endings.
+     */
+    std::vector<std::string> plines;
+    while (s->fs->peek() == ID_P_DATA) {	/* 'Q' */
 	std::string sline;
-	if (!std::getline(*s->fs, sline)) break;
-	bu_vls_sprintf(s->buf, "%s", sline.c_str());
-	if (bu_vls_cstr(s->buf)[0] != ID_P_DATA) break;	/* 'Q' */
+	std::getline(*s->fs, sline);
+	plines.push_back(sline);
     }
-    BU_ASSERT(nlines > 0);
+    BU_ASSERT(plines.size() > 0);
 
     /* Allocate storage for the faces */
     BU_ALLOC(pg, struct rt_pg_internal);
     pg->magic = RT_PG_INTERNAL_MAGIC;
-    pg->npoly = nlines;
+    pg->npoly = plines.size();
     pg->poly = (struct rt_pg_face_internal *)bu_calloc(pg->npoly,
 						       sizeof(struct rt_pg_face_internal), "poly[]");
-    pg->max_npts = 0;
+    pg->max_npts = POLY_RECORD_NPTS;
 
-    /* Return to first 'Q' record */
-    s->fs->seekg(startpos);
-
-    for (nlines = 0; nlines < pg->npoly; nlines++) {
-	struct rt_pg_face_internal *fp = &pg->poly[nlines];
+    for (size_t face = 0; face < pg->npoly; face++) {
+	struct rt_pg_face_internal *fp = &pg->poly[face];
 	int i;
+	int npts;
 
-    	std::string sline;
-	if (!std::getline(*s->fs, sline)) break;
-	bu_vls_sprintf(s->buf, "%s", sline.c_str());
+	bu_vls_sprintf(s->buf, "%s", plines[face].c_str());
 
-	if (bu_vls_cstr(s->buf)[0] != ID_P_DATA) bu_exit(1, "mis-count of Q records?\n");
-
-	/* Input always has 5 points, even if all aren't significant */
-	fp->verts = (fastf_t *)bu_malloc(5*3*sizeof(fastf_t), "verts[]");
-	fp->norms = (fastf_t *)bu_malloc(5*3*sizeof(fastf_t), "norms[]");
+	fp->verts = (fastf_t *)bu_malloc(POLY_RECORD_NPTS*3*sizeof(fastf_t), "verts[]");
+	fp->norms = (fastf_t *)bu_malloc(POLY_RECORD_NPTS*3*sizeof(fastf_t), "norms[]");
 
 	cp = bu_vls_addr(s->buf);
 	cp++;				/* ident */
 	cp = nxt_spc(cp);		/* skip the space */
 
-	fp->npts = (char)atoi(cp);
-	CLAMP(pg->max_npts, fp->npts, pg->npoly * 3);
+	npts = atoi(cp);
+	if (npts < 3 || npts > POLY_RECORD_NPTS) {
+	    bu_log("Skipping polygon with invalid vertex count (%d) in [%s]\n", npts, name);
+	    npts = 0;
+	} else {
+	    nvalid++;
+	}
+	fp->npts = npts;
 
-	for (i = 0; i < 5*3; i++) {
+	for (i = 0; i < POLY_RECORD_NPTS*3; i++) {
 	    cp = nxt_spc(cp);
 	    fp->verts[i] = atof(cp);
 	}
 
-	for (i = 0; i < 5*3; i++) {
+	for (i = 0; i < POLY_RECORD_NPTS*3; i++) {
 	    cp = nxt_spc(cp);
 	    fp->norms[i] = atof(cp);
 	}
@@ -1125,6 +1128,13 @@ polyhbld(struct ascv4_rstate *s)
     intern.idb_type = ID_POLY;
     intern.idb_meth = &OBJ[ID_POLY];
     intern.idb_ptr = pg;
+
+    if (!nvalid) {
+	bu_log("Skipping polysolid [%s], it has no valid polygons\n", name);
+	rt_db_free_internal(&intern);
+	bu_free(name, "name");
+	return;
+    }
 
     /* this tolerance structure is only used for converting polysolids
      * to BOT's use zero distance to avoid losing any polysolid facets

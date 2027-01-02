@@ -80,6 +80,7 @@ optical_shader_init(struct mfuncs **headp)
     DMFUNCS(wood_mfuncs);
     DMFUNCS(scloud_mfuncs);
     DMFUNCS(air_mfuncs);
+    DMFUNCS(medium_mfuncs);
     DMFUNCS(rtrans_mfuncs);
     DMFUNCS(fire_mfuncs);
     DMFUNCS(brdf_mfuncs);

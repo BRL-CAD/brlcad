@@ -124,6 +124,7 @@ set(
   db_anim.c
   db_corrupt.c
   db_diff.c
+  db_diff_numeric.cpp
   db_flags.c
   db_flip.c
   db_fullpath.cpp
@@ -304,6 +305,7 @@ set(
   primitives/vol/vol_mirror.c
   primitives/vdb/vdb.c
   primitives/vdb/vdb_openvdb.cpp
+  primitives/vdb/vdb_solid.cpp
   primitives/xxx/xxx.c
   reduce.c
   reduce_db.cpp
@@ -331,12 +333,14 @@ set(
   librt_ignored_files
   cache.h
   cut_private.h
+  diff_numeric.h
   librt_private.h
   material/materialX.cpp
   material/materialX.h
   cut_hlbvh.h
   field_private.h
   primitives/vdb/vdb_no_openvdb.c
+  primitives/vdb/vdb_private.h
   primitives/pnts/pnts_field.h
   prcomb.c
   primitives/canonicalize_private.h
@@ -458,7 +462,10 @@ set(
 
 check_cxx_flag(fno-lto VARS LIBRT_OPENVDB_NO_LTO_FLAG)
 set_property(
-  SOURCE primitives/bot/bot_openvdb.cpp primitives/vdb/vdb_openvdb.cpp
+  SOURCE
+    primitives/bot/bot_openvdb.cpp
+    primitives/vdb/vdb_openvdb.cpp
+    primitives/vdb/vdb_solid.cpp
   APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG} ${LIBRT_OPENVDB_NO_LTO_FLAG}
 )
 
@@ -501,6 +508,7 @@ brlcad_addlib(librt "${LIBRT_SOURCES}" "${RT_INCLUDE_DIRS}" "${RT_LOCAL_INCLUDE_
     search.cpp
     search_old.cpp
     primitives/vdb/vdb_openvdb.cpp
+    primitives/vdb/vdb_solid.cpp
     primitives/annot/annot.c
     primitives/vol/vol_brep.cpp
     primitives/dsp/dsp.c

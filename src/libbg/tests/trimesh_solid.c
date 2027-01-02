@@ -16,6 +16,7 @@
 
 #include "common.h"
 
+#include <limits.h>
 #include <string.h>
 
 #include "bu/app.h"
@@ -82,6 +83,91 @@ test_solid_diagnostics(void)
 }
 
 
+/* Relabel every use of vertex 3.  Edge pairing and winding stay valid
+ * even though the resulting tetrahedron references missing storage. */
+static int
+test_invalid_indices(void)
+{
+    point_t points[] = {{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}};
+    /* C before C23 has no implicit point_t * to const point_t * conversion. */
+    const point_t *cpoints = (const point_t *)points;
+    fastf_t *v = points[0];
+    int good[] = {0,2,1, 0,1,3, 1,2,3, 2,0,3};
+    const int expected_edges[] = {0, 1, 0, 2, 1, 2};
+    const int invalid[] = {-1, 4, INT_MAX};
+    point_t lo, hi;
+
+    if (bg_trimesh_invalid_indices(4, 4, good, NULL, NULL) ||
+	bg_trimesh_invalid_indices(4, INT_MAX, good, NULL, NULL) != -1 ||
+	bg_trimesh_invalid_indices(4, 1, NULL, NULL, NULL) != -1 ||
+	!bg_trimesh_manifold_closed(4, 4, v, good) ||
+	!bg_trimesh_oriented(4, 4, v, good) ||
+	bg_trimesh_area(good, 4, cpoints, 4) <= 0 ||
+	bg_trimesh_volume(good, 4, cpoints, 4) <= 0 ||
+	bg_trimesh_aabb(&lo, &hi, good, 4, cpoints, 4) < 0)
+	return 1;
+
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
+	int bad[12], rows[4] = {0};
+	int count = -1;
+	int *edges = NULL;
+	struct bg_trimesh_faces found = BG_TRIMESH_FACES_INIT_NULL;
+	struct bg_trimesh_solid_errors errors = BG_TRIMESH_SOLID_ERRORS_INIT_NULL;
+	found.faces = rows;
+	memcpy(bad, good, sizeof(good));
+	bad[5] = bad[8] = bad[11] = invalid[i];
+
+	int failed = bg_trimesh_invalid_indices(4, 4, bad, bg_trimesh_face_gather, &found) != 3 ||
+	    found.count != 3 || rows[0] != 1 || rows[1] != 2 || rows[2] != 3 ||
+	    bg_trimesh_invalid_indices(4, 4, bad, bg_trimesh_face_exit, NULL) != 1 ||
+	    !bg_trimesh_solid2(4, 4, v, bad, &errors) ||
+	    !bg_trimesh_solid(4, 4, v, bad, NULL) ||
+	    !bg_trimesh_solid(4, 4, v, bad, &edges) || !edges ||
+	    bg_trimesh_manifold_closed(4, 4, v, bad) ||
+	    bg_trimesh_oriented(4, 4, v, bad) ||
+	    bg_trimesh_hanging_nodes(4, 2, v, bad, NULL) ||
+	    errors.degenerate.count || errors.unmatched.count != 3 ||
+	    memcmp(edges, expected_edges, sizeof(expected_edges)) != 0 ||
+	    errors.excess.count || errors.misoriented.count ||
+	    bg_trimesh_area(bad, 4, cpoints, 4) >= 0 ||
+	    bg_trimesh_volume(bad, 4, cpoints, 4) >= 0 ||
+	    bg_trimesh_aabb(&lo, &hi, bad, 4, cpoints, 4) || hi[2] >= 1 ||
+	    bg_trimesh_aabb(&lo, &hi, bad+3, 3, cpoints, 4) >= 0 ||
+	    bg_trimesh_isect(NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL,
+		bad, 4, points, 4, good, 4, points, 4) || count ||
+	    bg_trimesh_isect(NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL,
+		good, 4, points, 4, bad, 4, points, 4) || count;
+	bg_free_trimesh_solid_errors(&errors);
+	if (edges)
+	    bu_free(edges, "bad edges");
+	if (failed)
+	    return 1;
+    }
+    return 0;
+}
+
+
+static int
+test_mixed_faces(void)
+{
+    fastf_t v[12] = {0};
+    int faces[] = {-1,1,2, 0,2,1, 0,1,3, 1,2,3, 2,0,3};
+    struct bg_trimesh_solid_errors errors = BG_TRIMESH_SOLID_ERRORS_INIT_NULL;
+
+    /* A valid closed subset must never certify the entire input. */
+    int failed = !bg_trimesh_solid2(4, 5, v, faces, &errors) ||
+	errors.unmatched.count || errors.degenerate.count;
+    bg_free_trimesh_solid_errors(&errors);
+
+    /* A bad first row must not renumber subsequent diagnostics. */
+    faces[6] = faces[7];
+    failed |= !bg_trimesh_solid2(4, 5, v, faces, &errors) ||
+	errors.degenerate.count != 1 || errors.degenerate.faces[0] != 2;
+    bg_free_trimesh_solid_errors(&errors);
+    return failed;
+}
+
+
 static int
 test_free_helpers(void)
 {
@@ -109,7 +195,7 @@ test_hanging_nodes(void)
 	0.0, 10.0, 0.0,
 	0.0, -10.0, 0.0
     };
-    int faces[] = {0, 1, 3, 0, 4, 2, 2, 4, 1};
+    int faces[] = {0, 1, 3, 0, 4, 2, 2, 4, 1, 0, 1, 5};
     const int triangle_edges[] = {0, 1, 0, 3, 1, 3};
     const int split_edges[] = {0, 2, 0, 3, 0, 4, 1, 2, 1, 3, 1, 4};
     struct bg_trimesh_solid_errors errors = BG_TRIMESH_SOLID_ERRORS_INIT_NULL;
@@ -119,7 +205,7 @@ test_hanging_nodes(void)
 	memcmp(errors.unmatched.edges, triangle_edges, sizeof(triangle_edges)) != 0;
     bg_free_trimesh_solid_errors(&errors);
 
-    failed |= bg_trimesh_hanging_nodes(5, 3, vertices, faces, &errors) != 1 ||
+    failed |= bg_trimesh_hanging_nodes(5, 4, vertices, faces, &errors) != 1 ||
 	errors.unmatched.count != 6 || !errors.unmatched.edges ||
 	memcmp(errors.unmatched.edges, split_edges, sizeof(split_edges)) != 0;
     bg_free_trimesh_solid_errors(&errors);
@@ -134,5 +220,6 @@ main(int argc, char **argv)
     if (argc != 1)
 	return 1;
 
-    return test_solid_diagnostics() || test_free_helpers() || test_hanging_nodes();
+    return test_solid_diagnostics() || test_invalid_indices() ||
+	test_mixed_faces() || test_free_helpers() || test_hanging_nodes();
 }

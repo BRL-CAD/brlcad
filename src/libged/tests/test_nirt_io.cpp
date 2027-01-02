@@ -40,12 +40,12 @@
 #include "wdb.h"
 
 static const int REQUEST_TIMEOUT_MS = 5000;
+/* Loading a new server and its DLLs can dominate a request on busy hosts. */
 #if defined(_WIN32)
-static const int PRESSURE_TIMEOUT_MS = 20000;
+static const int STARTUP_TIMEOUT_MS = 20000;
 #else
-static const int PRESSURE_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
+static const int STARTUP_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 #endif
-/* failure requests include the time needed to start a new server */
 static const int FAILURE_TIMEOUT_MS = 1000;
 static const int FAILURE_LIMIT_MS = 3000;
 static const int FRAGMENT_DELAY_USEC = 1000;
@@ -96,6 +96,14 @@ read_request(unsigned long long &id, std::string &script)
 }
 
 static int
+stall_server()
+{
+    /* The client must terminate us well before this safety limit. */
+    bu_snooze(BU_SEC2USEC(30));
+    return EXIT_FAILURE;
+}
+
+static int
 fake_server()
 {
     const char *mode = getenv("NIRT_IO_TEST_MODE");
@@ -103,23 +111,21 @@ fake_server()
 	return EXIT_FAILURE;
     (void)setmode(fileno(stdin), O_BINARY);
     (void)setmode(fileno(stdout), O_BINARY);
-    if (BU_STR_EQUAL(mode, "blocked-writer")) {
-	bu_snooze(BU_SEC2USEC(30));
-	return EXIT_FAILURE;
-    }
+    const char *requested_mode = mode;
     if (BU_STR_EQUAL(mode, "stderr-pressure")) {
 	std::string diagnostic(LARGE_PAYLOAD_SIZE, 'D');
 	fwrite(diagnostic.data(), 1, diagnostic.size(), stderr);
 	fprintf(stderr, "diagnostic-tail\n");
 	fflush(stderr);
+    } else if (!BU_STR_EQUAL(mode, "fragmented") && !BU_STR_EQUAL(mode, "empty")) {
+	/* Acknowledge startup normally before injecting the fault. */
+	mode = "ready";
     }
     unsigned long long id = 0;
     std::string script;
     while (read_request(id, script)) {
-	if (BU_STR_EQUAL(mode, "stalled")) {
-	    bu_snooze(BU_SEC2USEC(30));
-	    return EXIT_FAILURE;
-	}
+	if (BU_STR_EQUAL(mode, "stalled"))
+	    return stall_server();
 	if (script.find("\nq\n") != std::string::npos || script == "q\n")
 	    return EXIT_FAILURE;
 	if (BU_STR_EQUAL(mode, "wrong-id"))
@@ -152,6 +158,10 @@ fake_server()
 	    }
 	}
 	fflush(stdout);
+	mode = requested_mode;
+	/* Leave the next request in the pipe to exercise a blocked write. */
+	if (BU_STR_EQUAL(mode, "blocked-writer"))
+	    return stall_server();
     }
     return EXIT_SUCCESS;
 }
@@ -234,6 +244,17 @@ mode(struct ged *gedp, const char *value)
     check(bu_setenv("NIRT_IO_TEST_MODE", value, 1) == 0, "could not select test mode");
 }
 
+static void
+start_server(struct ged *gedp, const char *test_mode, const char *expected = SUCCESS)
+{
+    mode(gedp, test_mode);
+    int status = query(gedp, STARTUP_TIMEOUT_MS);
+    const char *result = bu_vls_cstr(gedp->ged_result_str);
+    if (status != BRLCAD_OK || !BU_STR_EQUAL(result, expected))
+	bu_exit(EXIT_FAILURE, "nirt I/O: %s startup result (%d): [%s]\n",
+		test_mode, status, result);
+}
+
 static int
 server_pid(struct ged *gedp)
 {
@@ -244,13 +265,20 @@ server_pid(struct ged *gedp)
     return bu_process_pid(process->p);
 }
 
+enum class request_action { normal, large_write, cancel };
+
 static void
 expect_failure(struct ged *gedp, const char *test_mode, const char *message,
-	bool large = false)
+	request_action action = request_action::normal)
 {
-    mode(gedp, test_mode);
+    /* The first reply also verifies recovery from the preceding failure.
+     * Time or cancel only the second request on this persistent session. */
+    start_server(gedp, test_mode);
+    auto *events = (struct event_state *)gedp->ged_refresh_clientdata;
+    events->events = 0;
+    events->cancel = action == request_action::cancel;
     int64_t start = bu_gettime();
-    check(query(gedp, FAILURE_TIMEOUT_MS, large) == BRLCAD_ERROR,
+    check(query(gedp, FAILURE_TIMEOUT_MS, action == request_action::large_write) == BRLCAD_ERROR,
 	"invalid request unexpectedly succeeded");
     if (!strstr(bu_vls_cstr(gedp->ged_result_str), message)) {
 	bu_log("%s result (expected %s): %s\n", test_mode, message,
@@ -260,10 +288,7 @@ expect_failure(struct ged *gedp, const char *test_mode, const char *message,
     check(bu_gettime() - start < (int64_t)FAILURE_LIMIT_MS * 1000,
 	"failed request did not return promptly");
     check(BU_PTBL_LEN(&gedp->ged_subp) == 0, "failed server was not reaped");
-    auto *events = (struct event_state *)gedp->ged_refresh_clientdata;
     events->cancel = false;
-    mode(gedp, "fragmented");
-    check(query(gedp) == BRLCAD_OK, "server did not recover after failure");
 }
 
 int
@@ -303,15 +328,7 @@ main(int argc, char **argv)
     gedp->ged_delete_io_handler = tclcad_delete_io_handler;
     ged_clbk_set(gedp, "nirt", BU_CLBK_DURING, service_events, &events);
 
-    mode(gedp, "fragmented");
-    int fragmented_status = query(gedp);
-    if (fragmented_status != BRLCAD_OK ||
-	    !BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), SUCCESS))
-	bu_log("fragmented result (%d): [%s]\n", fragmented_status,
-		bu_vls_cstr(gedp->ged_result_str));
-    check(fragmented_status == BRLCAD_OK &&
-	    BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), SUCCESS),
-	"fragmented response was not assembled correctly");
+    start_server(gedp, "fragmented");
 #if !defined(_WIN32)
     check(events.callbacks > 0, "Tcl I/O callbacks were never serviced");
 #endif
@@ -324,11 +341,9 @@ main(int argc, char **argv)
     check(query(gedp, -1) == BRLCAD_ERROR &&
 	strstr(bu_vls_cstr(gedp->ged_result_str), "--timeout-ms must be positive"),
 	"negative request timeout was accepted");
-    mode(gedp, "empty");
-    check(query(gedp) == BRLCAD_OK && bu_vls_strlen(gedp->ged_result_str) == 0,
-	"zero-length response did not complete");
+    start_server(gedp, "empty", "");
     mode(gedp, "stderr-pressure");
-    int pressure_status = query(gedp, PRESSURE_TIMEOUT_MS, true);
+    int pressure_status = query(gedp, STARTUP_TIMEOUT_MS, true);
     const char *pressure_result = bu_vls_cstr(gedp->ged_result_str);
     if (pressure_status != BRLCAD_OK || !strstr(pressure_result, "diagnostic-tail") ||
 	    !strstr(pressure_result, SUCCESS)) {
@@ -344,11 +359,9 @@ main(int argc, char **argv)
     expect_failure(gedp, "oversized", "Invalid NIRT");
     expect_failure(gedp, "truncated", "completing the request");
     expect_failure(gedp, "stalled", "timed out");
-    expect_failure(gedp, "blocked-writer", "timed out", true);
-    events.cancel = true;
-    events.events = 0;
-    expect_failure(gedp, "stalled", "interrupted");
-    events.cancel = false;
+    expect_failure(gedp, "blocked-writer", "timed out", request_action::large_write);
+    expect_failure(gedp, "stalled", "interrupted", request_action::cancel);
+    start_server(gedp, "fragmented");
     check(query(gedp) == BRLCAD_OK, "cancellation did not permit a later query");
     ged_close(gedp);
     tclcad_destroy_io_data(io_data);

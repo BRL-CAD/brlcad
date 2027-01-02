@@ -599,7 +599,9 @@ run_repairs(fastf_t length, const char *unit)
     VSET(eto.eto_C, 2 * length, 0, length);
     eto.eto_r = 3 * length;
     eto.eto_rd = length;
-    fastf_t c_length = MAGNITUDE(eto.eto_C);
+    /* C may tilt relative to N, so repair must leave it alone. */
+    vect_t c_before;
+    VMOVE(c_before, eto.eto_C);
     ip.idb_type = ID_ETO;
     ip.idb_meth = &OBJ[ID_ETO];
     ip.idb_ptr = &eto;
@@ -607,8 +609,7 @@ run_repairs(fastf_t length, const char *unit)
     if (!EDOBJ[ID_ETO].ft_repair ||
 	EDOBJ[ID_ETO].ft_repair(&log, &ip, &tol, 0, NULL) != BRLCAD_OK ||
 	!NEAR_EQUAL(MAGNITUDE(eto.eto_N), 1.0, VUNITIZE_TOL) ||
-	!NEAR_ZERO(VDOT(eto.eto_N, eto.eto_C), VUNITIZE_TOL) ||
-	!NEAR_EQUAL(MAGNITUDE(eto.eto_C), c_length, VUNITIZE_TOL) ||
+	!VNEAR_EQUAL(eto.eto_C, c_before, VUNITIZE_TOL) ||
 	!NEAR_EQUAL(eto.eto_r, 3 * length, VUNITIZE_TOL) ||
 	!NEAR_EQUAL(eto.eto_rd, length, VUNITIZE_TOL)) {
 	bu_log("eto\trepair\t%s\twrong geometry\n", unit);

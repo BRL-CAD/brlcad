@@ -21,6 +21,11 @@ facetize_log_hooks_silence(struct bu_hook_list *saved_hooks);
 void
 facetize_log_hooks_restore(struct bu_hook_list *saved_hooks);
 
+struct rt_bot_internal;
+
+bool
+facetize_bot_volume(const struct rt_bot_internal *bot, double *volume);
+
 long
 facetize_csg_metrics(struct db_i *dbip, const char *object_name,
 	double *surface_area, double *volume);

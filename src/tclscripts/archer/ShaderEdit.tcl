@@ -54,6 +54,7 @@
 	    {Projection prj}
 	    {Camouflage camo}
 	    {Air air}
+	    {"Medium (smoke, fire, haze)" medium}
 	    {Extern extern}
 	    {Unlisted unlisted}
 	    {None ""}
@@ -76,6 +77,7 @@
 	    Projection
 	    Camouflage
 	    Air
+	    "Medium (smoke, fire, haze)"
 	    Extern
 	    Unlisted
 	    None
@@ -99,6 +101,7 @@
 	    prj
 	    camo
 	    air
+	    medium
 	    extern
 	    unlisted
 	    ""
@@ -175,6 +178,14 @@
 	common DEF_AIR_DELTA 0.0
 	common DEF_AIR_SCALE 0.01
 
+	# name, label and default of each parameter
+	common MEDIUM_PARAMS {
+	    dpm "Density per Meter" 0.1
+	    glow "Glowing Grid" {}
+	    kelvin "Kelvin" 1
+	    bright "Brightness" 1
+	}
+
 	common DEF_UNLISTED_NAME "unlisted"
 
 	variable phongTrans
@@ -228,6 +239,8 @@
 	variable airDelta
 	variable airScale
 
+	variable mediumValue
+
 	variable externFile
 
 	variable projectionFile
@@ -273,6 +286,7 @@
 	method buildUnlisted {parent id}
 
 	method build_air {parent id}
+	method build_medium {parent id}
 	method build_fakestar {parent id}
 	method build_prj {parent id}
 	method build_testmap {parent id}
@@ -289,6 +303,8 @@
 
 	method updateForm_air {spec id}
 	method setFormDefaults_air {id}
+
+	method updateForm_medium {spec id}
 
 	method updateForm_plastic {spec id}
 	method setFormDefaults_plastic {id}
@@ -335,6 +351,8 @@
 
 	method validateDouble_air {id d}
 	method updateAirSpec {id}
+
+	method updateMediumSpec {id}
 
 	method validateDouble_plastic {id d}
 	method updatePlasticSpec {id}
@@ -1553,6 +1571,42 @@
     setFormDefaults_air $id
 }
 
+::itcl::body ShaderEdit::build_medium {parent id} {
+    set shaderType($id) "medium"
+    set shaderTypeUnlisted($id) 0
+
+    itk_component add medium$id\F {
+	::ttk::frame $parent.medium$id\F
+    } {}
+
+    set parent $itk_component(medium$id\F)
+
+    set row 0
+    foreach {param label default} $MEDIUM_PARAMS {
+	itk_component add medium$param$id\L {
+	    ::ttk::label $parent.medium$param$id\L \
+		-text $label
+	} {}
+
+	itk_component add medium$param$id\E {
+	    ::ttk::entry $parent.medium$param$id\E \
+		-width 15 \
+		-textvariable [::itcl::scope mediumValue($id,$param)]
+	} {}
+	bind $itk_component(medium$param$id\E) <KeyRelease> \
+	    [::itcl::code $this updateMediumSpec $id]
+
+	grid $itk_component(medium$param$id\L) -row $row -column 0 -sticky e
+	grid $itk_component(medium$param$id\E) -row $row -column 1 -sticky w
+	incr row
+    }
+
+    grid $itk_component(medium$id\F) -sticky nsew
+    grid columnconfigure $itk_component(medium$id\F) 1 -weight 1
+
+    updateForm_medium medium $id
+}
+
 ::itcl::body ShaderEdit::build_fakestar {parent id} {
     set shaderType($id) "fakestar"
     set shaderTypeUnlisted($id) 0
@@ -1813,6 +1867,9 @@
 	"Air" {
 	    set stype air
 	}
+	"Medium (smoke, fire, haze)" {
+	    set stype medium
+	}
 	"Unlisted" {
 	    set stype unlisted
 	}
@@ -1960,6 +2017,18 @@
     set airScale($id) $DEF_AIR_SCALE
 
     set ignoreShaderSpec 0
+}
+
+::itcl::body ShaderEdit::updateForm_medium {spec id} {
+    foreach {param label default} $MEDIUM_PARAMS {
+	set mediumValue($id,$param) $default
+    }
+
+    foreach {param value} [lindex $spec 1] {
+	if {$value != "" && [info exists mediumValue($id,$param)]} {
+	    set mediumValue($id,$param) $value
+	}
+    }
 }
 
 ::itcl::body ShaderEdit::updateForm_plastic {spec id} {
@@ -2662,6 +2731,19 @@
     }
 
     finalSpecSetting air $newSpec
+}
+
+::itcl::body ShaderEdit::updateMediumSpec {id} {
+    set newSpec {}
+
+    foreach {param label default} $MEDIUM_PARAMS {
+	set value $mediumValue($id,$param)
+	if {$value != "" && $value != $default} {
+	    lappend newSpec $param $value
+	}
+    }
+
+    finalSpecSetting medium $newSpec
 }
 
 ::itcl::body ShaderEdit::validateDouble_light {id d} {

@@ -594,6 +594,8 @@ bv_vlblock_obj(struct bv_vlblock *vbp, struct bview *v, const char *name)
     struct bv_scene_obj *s = bv_find_obj(v, name);
     if (s) {
 	bv_obj_reset(s);
+	/* Reset clears the view inherited by the replacement children. */
+	s->s_v = v;
     } else {
 	s = bv_obj_get(v, BV_VIEW_OBJS);
     }

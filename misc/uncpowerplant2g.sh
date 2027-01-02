@@ -35,7 +35,7 @@ ppdirs="`ls -1d ppsection* 2>/dev/null | wc | awk '{print $1}'`"
 if [ $ppdirs -eq 0 ] ; then
     if ! test -f complete.tar.gz ; then
 	echo "NOTICE: Downloading the powerplant model..."
-	curl -O http://gamma.cs.unc.edu/POWERPLANT/unix/complete.tar.gz
+	curl -O https://web.archive.org/web/20151202194515/http://gamma.cs.unc.edu/POWERPLANT/unix/complete.tar.gz
     fi
     if ! test -f complete.tar.gz ; then
 	echo "ERROR: Download seemingly failed, aborting."

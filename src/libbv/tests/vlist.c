@@ -81,6 +81,42 @@ done:
     return ret;
 }
 
+static int
+vlist_replace_test(void)
+{
+    struct bview view;
+    const char *name = "replace";
+    point_t pt = VINIT_ZERO;
+    int ret = 1;
+    bv_init(&view, NULL);
+    struct bu_list *pool = &view.gv_objs.gv_vlfree;
+    struct bv_vlblock *block = bv_vlblock_init(pool, 2);
+    struct bv_scene_obj *group = bv_vlblock_obj(block, &view, name);
+    if (!group)
+	goto done;
+
+    /* A named overlay is reused on the next draw, even if the first
+     * drawing was empty.  Its new children must inherit the view. */
+    bu_vls_strcpy(&group->s_name, name);
+    BV_ADD_VLIST(pool, &block->head[0], pt, BV_VLIST_POINT_DRAW);
+    if (bv_vlblock_obj(block, &view, name) != group || group->s_v != &view ||
+	    BU_PTBL_LEN(&group->children) != 1)
+	goto done;
+    {
+	struct bv_scene_obj *child = (struct bv_scene_obj *)BU_PTBL_GET(&group->children, 0);
+	if (child && child->s_v == &view)
+	    ret = 0;
+    }
+
+done:
+    if (group)
+	bv_obj_put(group);
+    bv_vlblock_free(block);
+    bv_vlist_cleanup(pool);
+    bv_free(&view);
+    return ret;
+}
+
 int
 vlist_main(int argc, char* argv[])
 {
@@ -93,6 +129,8 @@ vlist_main(int argc, char* argv[])
     if (argc < 2) {
 	bu_exit(1, "ERROR: input format is test_args [%s]\n", argv[0]);
     }
+    if (BU_STR_EQUAL(argv[1], "replace"))
+	return vlist_replace_test();
     if (BU_STR_EQUAL(argv[1], "dispmode")) {
 	return vlist_dispmode_test();
     }
