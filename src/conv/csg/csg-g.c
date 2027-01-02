@@ -33,6 +33,7 @@
 
 #include "common.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -674,12 +675,190 @@ parse_cylinder(struct bu_vls *out_name, mat_t xform)
 
 
 /*
- * Maximum polyhedron size we handle for ARB detection.  Polyhedra
- * with more vertices or faces go straight to BOT.
+ * Polyhedra with more vertices or faces than any ARB go straight to BOT.
  */
-#define MAX_POLY_VERTS 256
-#define MAX_POLY_FACES 256
-#define MAX_FACE_VERTS 8
+#define MAX_ARB_VERTS 8
+#define MAX_ARB_FACES 6
+
+#define INITIAL_LIST_CAPACITY 16
+
+
+/*
+ * Lists of vertex indices: the faces of a polyhedron or the paths of a
+ * polygon.
+ */
+struct index_lists {
+    int **indices;
+    int *sizes;
+    int count;
+};
+
+
+/*
+ * Make room for another element in a list with count elements.
+ */
+static void *
+grow_list(void *list, int count, int *capacity, size_t element_size)
+{
+    if (count < *capacity)
+	return list;
+
+    *capacity = (*capacity) ? *capacity * 2 : INITIAL_LIST_CAPACITY;
+    return bu_realloc(list, *capacity * element_size, "csg list");
+}
+
+
+/*
+ * Parse the rest of a list of points, after its opening bracket:
+ *   [x,y,...], ...]
+ * Returns the coordinates, dim for each point, or NULL if there are none.
+ */
+static double *
+parse_points(int dim, int *count)
+{
+    double *points = NULL;
+    int capacity = 0;
+    int i;
+
+    *count = 0;
+    while (1) {
+	skip_ws();
+	if (pos < buf_len && buf[pos] == ']')
+	    break;
+	if (*count > 0 && pos < buf_len && buf[pos] == ',')
+	    pos++;
+	if (!expect_char('['))
+	    break;
+
+	points = (double *)grow_list(points, *count, &capacity, dim * sizeof(double));
+	for (i = 0; i < dim; i++) {
+	    if (i > 0)
+		expect_char(',');
+	    points[*count * dim + i] = parse_double();
+	}
+	if (!expect_char(']'))
+	    break;
+	(*count)++;
+    }
+    skip_ws();
+    if (pos < buf_len && buf[pos] == ']')
+	pos++;
+
+    return points;
+}
+
+
+/*
+ * Parse the rest of a list of vertex indices, after its opening bracket.
+ */
+static int *
+parse_indices(int *count)
+{
+    int *indices = NULL;
+    int capacity = 0;
+
+    *count = 0;
+    while (1) {
+	size_t start;
+	double val;
+
+	skip_ws();
+	if (pos < buf_len && buf[pos] == ']')
+	    break;
+	if (*count > 0 && pos < buf_len && buf[pos] == ',')
+	    pos++;
+	skip_ws();
+	start = pos;
+	val = parse_double();
+	if (pos == start)
+	    break; /* not a number */
+
+	indices = (int *)grow_list(indices, *count, &capacity, sizeof(int));
+	/* -1 marks a value that can't be a vertex index */
+	indices[*count] = (val >= 0 && val <= INT_MAX) ? (int)val : -1;
+	(*count)++;
+    }
+    skip_ws();
+    if (pos < buf_len && buf[pos] == ']')
+	pos++;
+
+    return indices;
+}
+
+
+/*
+ * Parse the rest of a list of index lists, after its opening bracket:
+ *   [i,j,k,...], ...]
+ */
+static void
+parse_index_lists(struct index_lists *lists)
+{
+    int indices_capacity = 0;
+    int sizes_capacity = 0;
+
+    while (1) {
+	skip_ws();
+	if (pos < buf_len && buf[pos] == ']')
+	    break;
+	if (lists->count > 0 && pos < buf_len && buf[pos] == ',')
+	    pos++;
+	if (!expect_char('['))
+	    break;
+
+	lists->indices = (int **)grow_list(lists->indices, lists->count, &indices_capacity, sizeof(int *));
+	lists->sizes = (int *)grow_list(lists->sizes, lists->count, &sizes_capacity, sizeof(int));
+	lists->indices[lists->count] = parse_indices(&lists->sizes[lists->count]);
+	lists->count++;
+    }
+    skip_ws();
+    if (pos < buf_len && buf[pos] == ']')
+	pos++;
+}
+
+
+/*
+ * Remove lists that have fewer than three vertices or refer to a vertex
+ * that doesn't exist.
+ */
+static void
+discard_bad_lists(struct index_lists *lists, int nv, const char *description)
+{
+    int i, j;
+    int kept = 0;
+
+    for (i = 0; i < lists->count; i++) {
+	int valid = (lists->sizes[i] >= 3);
+
+	for (j = 0; valid && j < lists->sizes[i]; j++)
+	    valid = (lists->indices[i][j] >= 0 && lists->indices[i][j] < nv);
+
+	if (!valid) {
+	    bu_log("WARNING: skipping invalid %s %d\n", description, i);
+	    if (lists->indices[i])
+		bu_free(lists->indices[i], "csg list");
+	    continue;
+	}
+
+	lists->indices[kept] = lists->indices[i];
+	lists->sizes[kept] = lists->sizes[i];
+	kept++;
+    }
+    lists->count = kept;
+}
+
+
+static void
+free_index_lists(struct index_lists *lists)
+{
+    int i;
+
+    for (i = 0; i < lists->count; i++)
+	bu_free(lists->indices[i], "csg list");
+    if (lists->indices)
+	bu_free(lists->indices, "csg list");
+    if (lists->sizes)
+	bu_free(lists->sizes, "csg list");
+}
 
 
 /*
@@ -693,7 +872,7 @@ parse_cylinder(struct bu_vls *out_name, mat_t xform)
  */
 static int
 poly_is_convex(double verts[][3], int nv,
-	       int faces[][MAX_FACE_VERTS], int face_sizes[], int nf)
+	       int **faces, int face_sizes[], int nf)
 {
     int f, v;
     double tol_dist = 1.0e-6;
@@ -757,7 +936,7 @@ poly_is_convex(double verts[][3], int nv,
  */
 static int
 try_arb8(double verts[][3], int nv,
-	 int faces[][MAX_FACE_VERTS], int face_sizes[], int nf,
+	 int **faces, int face_sizes[], int nf,
 	 fastf_t *pts)
 {
     int i, j, k;
@@ -867,7 +1046,7 @@ try_arb8(double verts[][3], int nv,
  */
 static int
 try_arb4(double verts[][3], int nv,
-	 int UNUSED(faces[][MAX_FACE_VERTS]), int face_sizes[], int nf,
+	 int **UNUSED(faces), int face_sizes[], int nf,
 	 fastf_t *pts)
 {
     int i;
@@ -894,7 +1073,7 @@ try_arb4(double verts[][3], int nv,
  */
 static int
 try_arb5(double verts[][3], int nv,
-	 int faces[][MAX_FACE_VERTS], int face_sizes[], int nf,
+	 int **faces, int face_sizes[], int nf,
 	 fastf_t *pts)
 {
     int i;
@@ -954,7 +1133,7 @@ try_arb5(double verts[][3], int nv,
  */
 static int
 try_arb6(double verts[][3], int nv,
-	 int faces[][MAX_FACE_VERTS], int face_sizes[], int nf,
+	 int **faces, int face_sizes[], int nf,
 	 fastf_t *pts)
 {
     int i, j, k;
@@ -1100,7 +1279,7 @@ try_arb6(double verts[][3], int nv,
  */
 static int
 try_arb7(double verts[][3], int nv,
-	 int faces[][MAX_FACE_VERTS], int face_sizes[], int nf,
+	 int **faces, int face_sizes[], int nf,
 	 fastf_t *pts)
 {
     int i, j, k;
@@ -1233,45 +1412,13 @@ try_arb7(double verts[][3], int nv,
 
 
 /*
- * Remove faces that have fewer than three vertices or refer to a vertex
- * that doesn't exist.  Returns the number of faces left.
- */
-static int
-discard_bad_faces(int faces[][MAX_FACE_VERTS], int face_sizes[], int nf, int nv)
-{
-    int i, j;
-    int kept = 0;
-
-    for (i = 0; i < nf; i++) {
-	int valid = (face_sizes[i] >= 3);
-
-	for (j = 0; valid && j < face_sizes[i]; j++)
-	    valid = (faces[i][j] >= 0 && faces[i][j] < nv);
-
-	if (!valid) {
-	    bu_log("WARNING: skipping invalid polyhedron face %d\n", i);
-	    continue;
-	}
-
-	if (kept != i) {
-	    memcpy(faces[kept], faces[i], sizeof(faces[i]));
-	    face_sizes[kept] = face_sizes[i];
-	}
-	kept++;
-    }
-
-    return kept;
-}
-
-
-/*
  * Create a BOT (Bag of Triangles) from a polyhedron.
  * Triangulates any non-triangular faces using a simple fan.
  */
 static void
 make_bot_from_poly(const char *name,
 		   double verts[][3], int nv,
-		   int faces[][MAX_FACE_VERTS], int face_sizes[], int nf)
+		   int **faces, int face_sizes[], int nf)
 {
     int i, j;
     int tri_count = 0;
@@ -1321,10 +1468,11 @@ static int
 parse_polyhedron(struct bu_vls *out_name, mat_t xform)
 {
     struct bu_vls sname = BU_VLS_INIT_ZERO;
-    double verts[MAX_POLY_VERTS][3];
-    int faces[MAX_POLY_FACES][MAX_FACE_VERTS];
-    int face_sizes[MAX_POLY_FACES];
-    int nv = 0, nf = 0;
+    double (*verts)[3] = NULL;
+    struct index_lists face_lists = {NULL, NULL, 0};
+    int **faces;
+    int *face_sizes;
+    int nv = 0, nf;
     size_t save_pos;
     fastf_t arb_pts[8*3];
 
@@ -1348,28 +1496,7 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
 		skip_ws();
 		if (!expect_char('['))
 		    break;
-		while (nv < MAX_POLY_VERTS) {
-		    skip_ws();
-		    if (pos < buf_len && buf[pos] == ']')
-			break;
-		    if (nv > 0) {
-			skip_ws();
-			if (pos < buf_len && buf[pos] == ',')
-			    pos++;
-		    }
-		    skip_ws();
-		    if (!expect_char('['))
-			break;
-		    verts[nv][0] = parse_double(); skip_ws(); expect_char(',');
-		    verts[nv][1] = parse_double(); skip_ws(); expect_char(',');
-		    verts[nv][2] = parse_double(); skip_ws();
-		    if (!expect_char(']'))
-			break;
-		    nv++;
-		}
-		skip_ws();
-		if (pos < buf_len && buf[pos] == ']')
-		    pos++;
+		verts = (double (*)[3])parse_points(3, &nv);
 	    }
 	    break;
 	}
@@ -1388,42 +1515,7 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
 		skip_ws();
 		if (!expect_char('['))
 		    break;
-		while (nf < MAX_POLY_FACES) {
-		    int fv = 0;
-		    skip_ws();
-		    if (pos < buf_len && buf[pos] == ']')
-			break;
-		    if (nf > 0) {
-			skip_ws();
-			if (pos < buf_len && buf[pos] == ',')
-			    pos++;
-		    }
-		    skip_ws();
-		    if (!expect_char('['))
-			break;
-		    while (fv < MAX_FACE_VERTS) {
-			skip_ws();
-			if (pos < buf_len && buf[pos] == ']')
-			    break;
-			if (fv > 0) {
-			    skip_ws();
-			    if (pos < buf_len && buf[pos] == ',')
-				pos++;
-			}
-			double fval = parse_double();
-			/* -1 marks a value that can't be a vertex index */
-			faces[nf][fv] = (fval >= 0 && fval < MAX_POLY_VERTS) ? (int)fval : -1;
-			fv++;
-		    }
-		    face_sizes[nf] = fv;
-		    skip_ws();
-		    if (pos < buf_len && buf[pos] == ']')
-			pos++;
-		    nf++;
-		}
-		skip_ws();
-		if (pos < buf_len && buf[pos] == ']')
-		    pos++;
+		parse_index_lists(&face_lists);
 	    }
 	    break;
 	}
@@ -1435,10 +1527,16 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
 	pos++;
     if (pos < buf_len) pos++;
 
-    nf = discard_bad_faces(faces, face_sizes, nf, nv);
+    discard_bad_lists(&face_lists, nv, "polyhedron face");
+    faces = face_lists.indices;
+    face_sizes = face_lists.sizes;
+    nf = face_lists.count;
 
     if (nv == 0 || nf == 0) {
 	bu_log("WARNING: polyhedron with no points or faces, skipping\n");
+	free_index_lists(&face_lists);
+	if (verts)
+	    bu_free(verts, "csg list");
 	return 0;
     }
 
@@ -1464,6 +1562,9 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
 	}
 	goto done;
     }
+
+    if (nv > MAX_ARB_VERTS || nf > MAX_ARB_FACES)
+	goto use_bot;
 
     /* Remaining ARB types require convexity */
     if (!poly_is_convex(verts, nv, faces, face_sizes, nf)) {
@@ -1563,6 +1664,8 @@ parse_polyhedron(struct bu_vls *out_name, mat_t xform)
     }
 
 done:
+    free_index_lists(&face_lists);
+    bu_free(verts, "csg list");
     bu_vls_vlscat(out_name, &sname);
     bu_vls_free(&sname);
 
@@ -1915,10 +2018,10 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 	 * Build a sketch from the polygon vertices and line segments,
 	 * then extrude it along Z.
 	 */
-	double poly_pts[MAX_POLY_VERTS][2];
-	int poly_paths[MAX_POLY_FACES][MAX_FACE_VERTS];
-	int path_sizes[MAX_POLY_FACES];
-	int npv = 0, npa = 0;
+	double (*poly_pts)[2] = NULL;
+	struct index_lists paths = {NULL, NULL, 0};
+	int npv = 0;
+	int have_paths;
 	size_t poly_save;
 
 	consume("polygon");
@@ -1939,19 +2042,7 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 		    while (p < buf_len && isspace((int)buf[p])) p++;
 		    if (p < buf_len && buf[p] == '[') {
 			pos = p + 1;
-			while (npv < MAX_POLY_VERTS) {
-			    skip_ws();
-			    if (pos < buf_len && buf[pos] == ']') break;
-			    if (npv > 0) { skip_ws(); if (pos < buf_len && buf[pos] == ',') pos++; }
-			    skip_ws();
-			    if (!expect_char('[')) break;
-			    poly_pts[npv][0] = parse_double(); skip_ws(); expect_char(',');
-			    poly_pts[npv][1] = parse_double(); skip_ws();
-			    if (!expect_char(']')) break;
-			    npv++;
-			}
-			skip_ws();
-			if (pos < buf_len && buf[pos] == ']') pos++;
+			poly_pts = (double (*)[2])parse_points(2, &npv);
 		    }
 		}
 		break;
@@ -1971,29 +2062,7 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 		    while (p < buf_len && isspace((int)buf[p])) p++;
 		    if (p < buf_len && buf[p] == '[') {
 			pos = p + 1;
-			while (npa < MAX_POLY_FACES) {
-			    int pv = 0;
-			    skip_ws();
-			    if (pos < buf_len && buf[pos] == ']') break;
-			    if (npa > 0) { skip_ws(); if (pos < buf_len && buf[pos] == ',') pos++; }
-			    skip_ws();
-			    if (!expect_char('[')) break;
-			    while (pv < MAX_FACE_VERTS) {
-				double fval;
-				skip_ws();
-				if (pos < buf_len && buf[pos] == ']') break;
-				if (pv > 0) { skip_ws(); if (pos < buf_len && buf[pos] == ',') pos++; }
-				fval = parse_double();
-				poly_paths[npa][pv] = (int)fval;
-				pv++;
-			    }
-			    path_sizes[npa] = pv;
-			    skip_ws();
-			    if (pos < buf_len && buf[pos] == ']') pos++;
-			    npa++;
-			}
-			skip_ws();
-			if (pos < buf_len && buf[pos] == ']') pos++;
+			parse_index_lists(&paths);
 		    }
 		}
 		break;
@@ -2011,19 +2080,28 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 	skip_ws();
 	expect_char('}'); /* close linear_extrude block */
 
-	if (npv < 3) {
-	    bu_log("WARNING: polygon with < 3 vertices, skipping\n");
+	have_paths = (paths.count > 0);
+	discard_bad_lists(&paths, npv, "polygon path");
+
+	if (npv < 3 || (have_paths && paths.count == 0)) {
+	    bu_log("WARNING: polygon with < 3 vertices or no valid paths, skipping\n");
+	    free_index_lists(&paths);
+	    if (poly_pts)
+		bu_free(poly_pts, "csg list");
 	    bu_vls_free(&sname);
 	    return 0;
 	}
 
 	/* If no paths provided, default path is all vertices in order */
-	if (npa == 0) {
+	if (!have_paths) {
 	    int vi;
-	    npa = 1;
-	    path_sizes[0] = npv;
+	    paths.indices = (int **)bu_malloc(sizeof(int *), "csg list");
+	    paths.sizes = (int *)bu_malloc(sizeof(int), "csg list");
+	    paths.indices[0] = (int *)bu_malloc(npv * sizeof(int), "csg list");
+	    paths.sizes[0] = npv;
+	    paths.count = 1;
 	    for (vi = 0; vi < npv; vi++)
-		poly_paths[0][vi] = vi;
+		paths.indices[0][vi] = vi;
 	}
 
 	/* Build sketch + extrusion */
@@ -2040,8 +2118,8 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 	    vect_t ext_h, ext_u, ext_v;
 
 	    /* Count total segments across all paths */
-	    for (pi = 0; pi < npa; pi++)
-		nseg += path_sizes[pi];
+	    for (pi = 0; pi < paths.count; pi++)
+		nseg += paths.sizes[pi];
 
 	    verts2d = (point2d_t *)bu_calloc(npv, sizeof(point2d_t), "sketch verts");
 	    lsegs = (struct line_seg *)bu_calloc(nseg, sizeof(struct line_seg), "sketch segs");
@@ -2054,12 +2132,12 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 	    }
 
 	    si = 0;
-	    for (pi = 0; pi < npa; pi++) {
+	    for (pi = 0; pi < paths.count; pi++) {
 		int vi;
-		for (vi = 0; vi < path_sizes[pi]; vi++) {
+		for (vi = 0; vi < paths.sizes[pi]; vi++) {
 		    lsegs[si].magic = CURVE_LSEG_MAGIC;
-		    lsegs[si].start = poly_paths[pi][vi];
-		    lsegs[si].end = poly_paths[pi][(vi + 1) % path_sizes[pi]];
+		    lsegs[si].start = paths.indices[pi][vi];
+		    lsegs[si].end = paths.indices[pi][(vi + 1) % paths.sizes[pi]];
 		    reverses[si] = 0;
 		    segs[si] = (void *)&lsegs[si];
 		    si++;
@@ -2105,8 +2183,10 @@ parse_linear_extrude(struct bu_vls *out_name, mat_t xform)
 
 	    if (debug)
 		bu_log("  linear_extrude(polygon): %s (%d verts, %d paths, h=%g)\n",
-		       bu_vls_cstr(&sname), npv, npa, height);
+		       bu_vls_cstr(&sname), npv, paths.count, height);
 
+	    free_index_lists(&paths);
+	    bu_free(poly_pts, "csg list");
 	    bu_free(verts2d, "sketch verts");
 	    bu_free(lsegs, "sketch segs");
 	    bu_free(reverses, "sketch reverse");
