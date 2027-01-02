@@ -309,7 +309,7 @@ brlcad_add_test(NAME rt_eto_wireframe COMMAND rt_eto_wireframe)
 # VDB objects as solids and as fields
 brlcad_addexec(rt_vdb_shot vdb_shot.cpp "librt;libwdb;libbn;libbu;OpenVDB::openvdb;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_vdb_shot COMMAND rt_vdb_shot "${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.g")
-set_property(SOURCE vdb_shot.cpp APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG})
+set_property(SOURCE vdb_shot.cpp APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG} ${LIBRT_OPENVDB_NO_LTO_FLAG})
 distclean(${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.g ${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.vdb)
 
 set(
