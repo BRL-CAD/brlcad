@@ -9,6 +9,19 @@ if(TARGET gcv-gltf)
   gcv_regress_util("gltf_native" "tetra-gltf2.0.gltf;tetra-glb2.0.glb" DEPS "gcv;gcv-gltf" GCV_OPTIONS "--input-format=gltf")
 endif(TARGET gcv-gltf)
 
+if(TARGET gcv AND TARGET gcv-gltf)
+  brlcad_add_test(
+    NAME regress-gltf-auto
+    COMMAND ${CMAKE_COMMAND}
+      "-DGCV=$<TARGET_FILE:gcv>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/tetra-glb2.0.glb"
+      "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/gltf-auto"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check_auto.cmake"
+  )
+  brlcad_regression_test(regress-gltf-auto "gcv;gcv-gltf" TEST_DEFINED)
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/gltf-auto")
+endif()
+
 if(TARGET gltf-g AND TARGET gcv AND TARGET gcv-gltf AND TARGET mged)
   brlcad_add_test(
     NAME regress-gltf-scene
@@ -40,6 +53,7 @@ endif()
 
 cmakefiles(
   CMakeLists.txt
+  check_auto.cmake
   check_scene.cmake
   check_texture.cmake
   instanced-scene.gltf
