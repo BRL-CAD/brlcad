@@ -2607,7 +2607,12 @@ brlcad::PullbackContext::SurfaceClosestPoint(
 		preparation->rev_x, preparation->rev_y,
 		profile_kind, p, p2d, p3d, current_distance);
 	}
-	if (analytic_solved) {
+	// The angle reduction is analytic, but the NURBS profile
+	// search is local. On a strongly weighted span both seeds
+	// can converge to the wrong end. A miss needs the bounded
+	// span search before it can exclude the surface.
+	if (analytic_solved && (current_distance <= within_distance_tol ||
+		preparation->analytic_kind != Impl::PreparedSurface::AnalyticKind::RevNurbsCurve)) {
 	    m_impl->statistics.primary_search_us += static_cast<uint64_t>(
 		std::chrono::duration_cast<std::chrono::microseconds>(
 		    std::chrono::steady_clock::now() - primary_started).count());

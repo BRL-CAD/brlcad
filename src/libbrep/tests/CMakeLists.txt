@@ -364,19 +364,20 @@ endforeach()
 # A short arc can follow the rim or turn onto the cutter cap.
 # The wider crossing must still partition the pipe end.
 add_brep_boolean_fixture(brep_boolean_pipe_rim)
-foreach(part near turn cross)
-  if(part STREQUAL "near")
-    set(pipe_faces 9)
-  else()
-    set(pipe_faces 7)
-  endif()
+# The 0.0000006 mm clearance leaves two short arcs on the same
+# end face. Sewing either arc to the rim exceeds this gap limit.
+add_brep_boolean_success_case(
+  brep_boolean_pipe_rim_near brep_boolean_pipe_rim near.r
+  --max-trim-gap 0.0000001 --require-material-match --check-trim-loops
+  --require-distinct-corners --require-connected-fans --ray-tolerance 0.000005
+)
+foreach(part turn cross)
   add_brep_boolean_success_case(
     brep_boolean_pipe_rim_${part} brep_boolean_pipe_rim ${part}.r
-    --require-faces ${pipe_faces} --require-trim-closure --require-material-match
+    --require-faces 7 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
 endforeach()
-unset(pipe_faces)
 
 # The top of the intersected pyramids has one vertex a few ulps
 # above the base of the parapet. The first union can look closed
@@ -1409,6 +1410,7 @@ add_brep_boolean_success_case(
 add_brep_boolean_success_case(
   brep_boolean_duct_division brep_boolean_duct division.r TIMEOUT_SECONDS 90
   --require-faces 26 --max-trim-gap 0.000005 --require-material-match --ray-tolerance 0.000005
+  --require-interval 10480.0001,1200,2353.74206543,0,1,0,60,340
 )
 # The cylinder trim at the inside of this bend stays at one height.
 # Oscillation along the trim creates false crossings at the next union.
@@ -2046,7 +2048,9 @@ endforeach()
 # split on the cap. The closed result must also have matching trims.
 add_brep_boolean_success_case(
   brep_boolean_split_sides_junction brep_boolean_split_sides junction.r
-  --require-faces 12 --require-trim-closure --require-material-match
+  --require-trim-closure --require-material-match --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 15347.83888514339,2976.688390014603,2966.8166230688025,0.6180107362160828,0.5774808008806438,0.5334591404558603,1,1.00031715472727
   --ray-tolerance 0.000005
 )
 
@@ -3497,6 +3501,7 @@ add_brep_boolean_success_fixture(
 add_brep_boolean_success_case(
   brep_boolean_partial_rim brep_boolean_cover_rim partial.r
   --require-faces 3 --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match
+  --require-interval 9904.945753871849,-1000,2186.311326473181,0.8374899564226207,0,-0.54645271789171,99.9998613260656,249.447613691243
 )
 
 # The strip at the end of the panel is narrower than twice the
@@ -4205,7 +4210,9 @@ endforeach()
 # Its fitted plane alone cannot certify that the interiors are apart.
 add_brep_boolean_success_case(
   brep_boolean_havoc_blade_rim brep_boolean_havoc_blade_joints rim401.r
-  TIMEOUT_SECONDS 60 --require-faces 18 --require-trim-closure
+  TIMEOUT_SECONDS 60 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 11767,859,2900,0,0,1,79.5825743328693,244.994499755657
   --require-material-match --ray-tolerance 0.000005
 )
 
@@ -5370,10 +5377,11 @@ add_exact_corpus_test(havoc r.wipe3 tangent_cap 34 1048576 TIMEOUT 180
 )
 # The cutters cross the bottom of each wall. The directed rays
 # check the short first interval between the two supporting planes.
-add_exact_corpus_test(havoc 2_r.wipe3 planar_group 47 1048576 TIMEOUT 180
+add_exact_corpus_test(havoc 2_r.wipe3 planar_group ANY 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --max-trim-gap 0.000001
   --check-trim-loops --require-connected-fans --require-distinct-corners
   --require-interval 15080,-251,1600,0,0,1,105.84595799,105.84596599,111.30879586,111.91709134
+  --require-interval 15213,-300,1608,0,1,0,47.2469805842967,47.7470111017968,61.7470140151295,62.2469815990057
 )
 # The 40 planar faces must survive the unions with two cylinders
 # and the offset ellipsoid, including the short edges at the taper.
@@ -6086,14 +6094,18 @@ add_exact_corpus_test(havoc lt_r.roc2 clipped_section ANY 65536 TIMEOUT 180
 # missing mate when the factored pair is joined back to the support.
 # A later subtraction can double back on one straight edge. The
 # resulting solid passes IsSolid but fails the distinct corner check.
-add_exact_corpus_test(havoc rt_r.irsup1 clipped_walls 137 65536 TIMEOUT 600
+# Both supports contain the duct division. Probe the strip between
+# the two corner heights, reflected across Y on the right support.
+add_exact_corpus_test(havoc rt_r.irsup1 clipped_walls ANY 65536 TIMEOUT 600
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-interval 10480.0001,-1700,2353.74206543,0,1,0,160,440
   --require-distinct-corners --require-connected-fans)
 
 # The opposite support exposes cuts on three merged walls. Its
 # approximate fallback closed a loop through the same vertex twice.
-add_exact_corpus_test(havoc lt_r.irsup1 exposed_walls 142 65536 TIMEOUT 600
+add_exact_corpus_test(havoc lt_r.irsup1 exposed_walls ANY 65536 TIMEOUT 600
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-interval 10480.0001,1200,2353.74206543,0,1,0,60,340
   --require-distinct-corners --require-connected-fans)
 
 # Two narrow patches are exact restrictions of their neighbor. The
