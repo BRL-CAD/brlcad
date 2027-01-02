@@ -95,6 +95,7 @@ argument to remove that property.
 * gravel -- turbulence noise applied to color and surface normal.
 * light -- light source.
 * marble -- marble texture.
+* medium -- smoke, fire, and haze inside of objects such as a vdb.
 * mirror -- Phong shader with values set to simulate mirror.
 * plastic -- Phong shader with values set to simulate plastic.
 * rtrans -- random transparency.
