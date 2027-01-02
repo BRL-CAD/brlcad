@@ -394,15 +394,13 @@ _collect_region_csg_metrics(struct _ged_facetize_state *s,
 	    if (worker.metrics_index == SIZE_MAX)
 		continue;
 
-	    facetize_process_drain_stdout(s, worker.process, worker.channel,
-		    &worker.status);
-	    facetize_process_drain_stderr(s, worker.process);
+	    bool worker_exited = facetize_process_update(s, worker.process,
+		    worker.channel, &worker.status);
 	    observed_worker_resident = std::max(observed_worker_resident,
 		    worker.status.resident_size);
-	    bool process_exited = bu_process_poll(worker.process, NULL) != 0;
 	    bool timed_out = !worker.status.result_received && s->max_time > 0 &&
 		bu_gettime() - worker.request_start >= BU_SEC2USEC(s->max_time);
-	    if (!worker.status.result_received && !process_exited && !timed_out)
+	    if (!worker.status.result_received && !worker_exited && !timed_out)
 		continue;
 
 	    RegionCsgMetrics &result = metrics[worker.metrics_index];
@@ -418,7 +416,7 @@ _collect_region_csg_metrics(struct _ged_facetize_state *s,
 			"FACETIZE: CSG reference sampling timed out after %d seconds for %s; validation will be unavailable\n",
 			s->max_time, result.object_name.c_str());
 		_region_csg_worker_stop(s, worker, true);
-	    } else if (process_exited) {
+	    } else if (worker_exited) {
 		if (!worker.status.result_received)
 		    facetize_log(s, 0,
 			    "FACETIZE: CSG validation worker exited while sampling %s; validation will be unavailable\n",
@@ -671,9 +669,8 @@ _evaluate_regions_parallel(struct _ged_facetize_state *s,
 	    if (worker.result_index == SIZE_MAX || worker.awaiting_commit)
 		continue;
 
-	    facetize_process_drain_stdout(s, worker.process, worker.channel,
-		    &worker.status);
-	    facetize_process_drain_stderr(s, worker.process);
+	    bool worker_exited = facetize_process_update(s, worker.process,
+		    worker.channel, &worker.status);
 	    observed_worker_resident = std::max(observed_worker_resident,
 		    worker.status.resident_size);
 	    int64_t now = bu_gettime();
@@ -723,7 +720,7 @@ _evaluate_regions_parallel(struct _ged_facetize_state *s,
 		    interrupted = true;
 		made_progress = true;
 	    }
-	    if (!interrupted && bu_process_poll(worker.process, NULL) != 0)
+	    if (!interrupted && worker_exited)
 		interrupted = true;
 	    if (!interrupted && !worker.status.write_ready && s->max_time > 0 &&
 		    now - worker.request_start >= BU_SEC2USEC(s->max_time)) {
@@ -755,9 +752,8 @@ _evaluate_regions_parallel(struct _ged_facetize_state *s,
 	if (writer.worker_index < workers.size()) {
 	    RegionBoolevalWorker &worker = workers[writer.worker_index];
 	    RegionBoolevalResult &result = results[worker.result_index];
-	    facetize_process_drain_stdout(s, writer.process, writer.channel,
-		    &writer.status);
-	    facetize_process_drain_stderr(s, writer.process);
+	    bool writer_exited = facetize_process_update(s, writer.process,
+		    writer.channel, &writer.status);
 	    int64_t now = bu_gettime();
 	    bool interrupted = false;
 	    if (writer.status.result_received) {
@@ -796,13 +792,17 @@ _evaluate_regions_parallel(struct _ged_facetize_state *s,
 		    interrupted = true;
 		made_progress = true;
 	    }
-	    if (!interrupted && bu_process_poll(writer.process, NULL) != 0)
+	    if (!interrupted && writer_exited)
 		interrupted = true;
 	    if (!interrupted && writer.write_deadline > 0 &&
 		    now >= writer.write_deadline)
 		interrupted = true;
 
 	    if (interrupted) {
+		/* It may have started writing after the last update, so collect
+		 * its final messages before deciding whether that happened. */
+		(void)facetize_process_stop(s, &writer.process, writer.input,
+			writer.channel, true, &writer.status);
 		unsafe_write = writer.status.write_started;
 		if (!unsafe_write) {
 		    result.attempted = false;

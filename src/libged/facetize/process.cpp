@@ -84,10 +84,23 @@ facetize_process_drain_stderr(struct _ged_facetize_state *state,
     }
 }
 
+bool
+facetize_process_update(struct _ged_facetize_state *state,
+	struct bu_process *process, FacetizeWorkerClient &channel,
+	FacetizeWorkerStatus *status)
+{
+    /* Check for exit before reading.  Checking afterward would miss messages
+     * sent between the read and the exit. */
+    bool exited = bu_process_poll(process, NULL) != 0;
+    facetize_process_drain_stdout(state, process, channel, status);
+    facetize_process_drain_stderr(state, process);
+    return exited;
+}
+
 int
 facetize_process_reap(struct _ged_facetize_state *state,
 	struct bu_process **process, FacetizeWorkerClient &channel,
-	bool terminate)
+	bool terminate, FacetizeWorkerStatus *status)
 {
     if (!process || !*process)
 	return BRLCAD_ERROR;
@@ -98,12 +111,12 @@ facetize_process_reap(struct _ged_facetize_state *state,
 	BU_SEC2USEC(FACETIZE_PROCESS_SHUTDOWN_TIMEOUT_SEC);
     int poll_result = bu_process_poll(*process, NULL);
     while (poll_result == 0 && bu_gettime() < deadline) {
-	facetize_process_drain_stdout(state, *process, channel, NULL);
+	facetize_process_drain_stdout(state, *process, channel, status);
 	facetize_process_drain_stderr(state, *process);
 	(void)bu_snooze(FACETIZE_PROCESS_POLL_USEC);
 	poll_result = bu_process_poll(*process, NULL);
     }
-    facetize_process_drain_stdout(state, *process, channel, NULL);
+    facetize_process_drain_stdout(state, *process, channel, status);
     facetize_process_drain_stderr(state, *process);
     if (poll_result != 1)
 	(void)bu_process_terminate(*process);
@@ -113,12 +126,14 @@ facetize_process_reap(struct _ged_facetize_state *state,
 int
 facetize_process_stop(struct _ged_facetize_state *state,
 	struct bu_process **process, FILE *&process_input,
-	FacetizeWorkerClient &channel, bool terminate)
+	FacetizeWorkerClient &channel, bool terminate,
+	FacetizeWorkerStatus *status)
 {
-    int status = facetize_process_reap(state, process, channel, terminate);
+    int exit_status = facetize_process_reap(state, process, channel, terminate,
+	    status);
     process_input = NULL;
     channel.reset(NULL);
-    return status;
+    return exit_status;
 }
 
 int

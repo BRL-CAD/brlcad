@@ -37,21 +37,31 @@ void
 facetize_process_drain_stderr(struct _ged_facetize_state *state,
 	struct bu_process *process);
 
+/* Read all available output and return whether the process had already exited.
+ * When it returns true, status includes everything the process sent. */
+bool
+facetize_process_update(struct _ged_facetize_state *state,
+	struct bu_process *process, FacetizeWorkerClient &channel,
+	FacetizeWorkerStatus *status);
+
 int
 facetize_process_start(struct bu_process **process, FILE **process_input,
 	FacetizeWorkerClient &channel,
 	const std::vector<std::string> &command,
 	const std::string &result_file, const char *mode);
 
+/* If status is supplied, it receives any messages sent before the process
+ * ended. */
 int
 facetize_process_reap(struct _ged_facetize_state *state,
 	struct bu_process **process, FacetizeWorkerClient &channel,
-	bool terminate);
+	bool terminate, FacetizeWorkerStatus *status = NULL);
 
 int
 facetize_process_stop(struct _ged_facetize_state *state,
 	struct bu_process **process, FILE *&process_input,
-	FacetizeWorkerClient &channel, bool terminate);
+	FacetizeWorkerClient &channel, bool terminate,
+	FacetizeWorkerStatus *status = NULL);
 
 double
 facetize_write_timeout_seconds(size_t payload_size,

@@ -1065,9 +1065,8 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 		continue;
 
 	    const char *object_name = object_names[worker.object_index].c_str();
-	    facetize_process_drain_stdout(s, worker.process, worker.channel,
-		    &worker.status);
-	    facetize_process_drain_stderr(s, worker.process);
+	    bool worker_exited = facetize_process_update(s, worker.process,
+		    worker.channel, &worker.status);
 	    observed_worker_resident = std::max(observed_worker_resident,
 		    worker.status.resident_size);
 
@@ -1174,8 +1173,7 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 		}
 	    }
 
-	    if (!request_interrupted &&
-		    bu_process_poll(worker.process, NULL) != 0)
+	    if (!request_interrupted && worker_exited)
 		request_interrupted = true;
 	    if (!request_interrupted && !worker.status.write_ready &&
 		    max_time > 0 && now - worker.request_start >=
@@ -1190,6 +1188,10 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 	    }
 
 	    if (request_interrupted) {
+		/* It may have started writing after the last update, so collect
+		 * its final messages before deciding whether that happened. */
+		(void)facetize_process_stop(s, &worker.process, worker.input,
+			worker.channel, true, &worker.status);
 		if (write_timed_out) {
 		    facetize_log(s, 0,
 			    "FACETIZE: %s write timed out after %.1f seconds for %s with method %s\n",
@@ -1234,9 +1236,8 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 		workers[writer.worker_index];
 	    const char *object_name =
 		object_names[committing_worker.object_index].c_str();
-	    facetize_process_drain_stdout(s, writer.process, writer.channel,
-		    &writer.status);
-	    facetize_process_drain_stderr(s, writer.process);
+	    bool writer_exited = facetize_process_update(s, writer.process,
+		    writer.channel, &writer.status);
 	    observed_worker_resident = std::max(observed_worker_resident,
 		    writer.status.resident_size);
 
@@ -1294,7 +1295,7 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 		made_progress = true;
 	    }
 	    if (!writer_interrupted && writer.worker_index < workers.size() &&
-		    bu_process_poll(writer.process, NULL) != 0)
+		    writer_exited)
 		writer_interrupted = true;
 	    if (!writer_interrupted && writer.worker_index < workers.size() &&
 		    writer.write_permitted && now >= writer.write_deadline) {
@@ -1303,6 +1304,10 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 	    }
 
 	    if (writer_interrupted) {
+		/* It may have started writing after the last update, so collect
+		 * its final messages before deciding whether that happened. */
+		(void)facetize_process_stop(s, &writer.process, writer.input,
+			writer.channel, true, &writer.status);
 		if (writer_timed_out) {
 		    facetize_log(s, 0,
 			    "FACETIZE: working database write timed out after %.1f seconds for %s with method %s\n",
