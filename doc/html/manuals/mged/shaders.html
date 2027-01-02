@@ -130,6 +130,90 @@ Tau     = optical path depth
       <hr>
     </dd>
     <dt>
+      <a class="c1" name="medium" id="medium">medium</a>
+    </dt>
+    <dd>
+      The ``medium'' shader draws smoke, fire, and haze. Where
+      <a href="#air">air</a> is equally dense all over a region,
+      this shader takes the density at each point from the objects
+      that the region is made of: the grid of a vdb object, or the
+      points of a pnts object, each of which is a round puff. Other
+      kinds of objects only give the region its shape.
+      <p>In full light, the smoke has the color of the region.
+      Lights reach it from all sides and are dimmed on their way
+      through it, so that it casts shadows on itself and on other
+      things.</p>
+      <h3>Parameters</h3>
+      <div class="c2">
+        <table border="1">
+          <tr>
+            <th>Parameter</th>
+            <th>Abbreviation</th>
+            <th>Default Value</th>
+          </tr>
+          <tr>
+            <td></td>
+          </tr>
+          <tr>
+            <td>dpm</td>
+            <td align="center">-</td>
+            <td>0.1</td>
+          </tr>
+          <tr>
+            <td>glow</td>
+            <td align="center">-</td>
+            <td>(none)</td>
+          </tr>
+          <tr>
+            <td>kelvin</td>
+            <td align="center">-</td>
+            <td>1</td>
+          </tr>
+          <tr>
+            <td>bright</td>
+            <td align="center">-</td>
+            <td>1</td>
+          </tr>
+        </table>
+      </div>
+      <dl compact>
+        <dt>dpm</dt>
+        <dd>Density per meter. This parameter describes the optical
+        density per unit meter of distance where the values of the
+        object are 1. The higher it is, the thicker the smoke.</dd>
+        <dt>glow</dt>
+        <dd>Name of the grid that holds temperatures. Places glow
+        from about 800 kelvin on, first red, then yellow, then
+        white. Flames often burn where there is no smoke, so give
+        them an object of their own, as in the example. An object
+        whose own grid is the one that glows adds no smoke.</dd>
+        <dt>kelvin</dt>
+        <dd>Temperature in kelvin where the values of that grid are
+        1. Set this if the grid holds something else than kelvin,
+        such as values from 0 to 1.</dd>
+        <dt>bright</dt>
+        <dd>How brightly it glows. The color of the glow depends on
+        its temperature only.</dd>
+      </dl>
+      <h3>Example</h3>
+      <pre>
+        mged&gt; put smoke.s vdb source fire.vdb grid density
+        mged&gt; put flames.s vdb source fire.vdb grid temperature
+        mged&gt; r fire.r u smoke.s u flames.s
+        mged&gt; mater fire.r "medium {dpm 9 glow temperature}" 205 205 208 0
+</pre>
+      <h3>Limitations</h3>
+      <p>If something solid or the camera is inside of the smoke,
+      set the air flag on the region (see <a href=
+      "mged_cmd_index.html#edcodes">edcodes</a>) and run rt with
+      <tt>-U 1</tt>. If the smoke of two regions meets, subtract one
+      from the other. The glow does not light other things, so add
+      a <a href="#light">light</a> where it should.</p>
+    </dd>
+    <dd>
+      <hr>
+    </dd>
+    <dt>
       <a class="c1" name="marble" id="marble">marble</a>
     </dt>
     <dd>
