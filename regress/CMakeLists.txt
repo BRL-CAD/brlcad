@@ -89,6 +89,9 @@ add_subdirectory(nirt)
 # NURBS Regression Tests
 add_subdirectory(nurbs)
 
+# OFF converter regression tests
+add_subdirectory(off)
+
 # fbserv Token-Isolation Stress Tests
 add_subdirectory(fbserv)
 
