@@ -66,6 +66,10 @@ add_test(
   NAME bu_vls_trunc_2
   COMMAND bu_test test_vls 7 "Test 1 2 3" -2 "Test 1 2"
 )
+add_test(
+  NAME bu_vls_trunc_3
+  COMMAND bu_test test_vls 7 "Test 1 2 3" -20 ""
+)
 
 # For function #9 (bu_vls_nibble) the <args> format is as follows:
 #
