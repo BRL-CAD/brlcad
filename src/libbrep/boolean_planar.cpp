@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <vector>
@@ -181,6 +182,25 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
 }
 
 
+static void
+align_contact(Mesh &mesh, const std::vector<Source> &sources, const Source &plane,
+    int axis, double level, double tol)
+{
+    // Only put vertices of coincident faces on the plane. A nearby
+    // vertex of a different wall can bound a real sliver.
+    for (size_t i = 0; i < mesh.NumTri(); ++i) {
+	const Source &source = sources[mesh.faceID[i]];
+	if (!plane.ContainsSupport(source, tol))
+	    continue;
+	for (int j = 0; j < 3; ++j) {
+	    double &coord = mesh.vertProperties[3 * mesh.triVerts[3 * i + j] + axis];
+	    if (fabs(coord - level) <= tol)
+		coord = level;
+	}
+    }
+}
+
+
 // A sign error across a tilted contact can leave two opposite faces
 // spanning an opening, or separate two pieces meeting along a wall.
 // Use signed distance as one coordinate of the polygon computation.
@@ -200,18 +220,7 @@ struct ContactFrame {
 	    double *p = &mesh.vertProperties[3 * i];
 	    p[axis] = ON_DotProduct(normal, ON_3dVector(p) - offset) / normal[axis];
 	}
-	// Only put vertices of coincident faces on the plane. A nearby
-	// vertex of a different wall can bound a real sliver.
-	for (size_t i = 0; i < mesh.NumTri(); ++i) {
-	    const Source &source = sources[mesh.faceID[i]];
-	    if (!plane->ContainsSupport(source, tol))
-		continue;
-	    for (int j = 0; j < 3; ++j) {
-		double &coord = mesh.vertProperties[3 * mesh.triVerts[3 * i + j] + axis];
-		if (fabs(coord) <= tol)
-		    coord = 0.0;
-	    }
-	}
+	align_contact(mesh, sources, *plane, axis, 0.0, tol);
     }
 
     void
@@ -342,7 +351,7 @@ boundary_loops(std::vector<Loop> &loops, std::map<int, int> &next,
 // of one source face become distinct trimmed faces on the original plane.
 static bool
 assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
-    const ON_3dPoint &origin, double tol)
+    const ON_3dPoint &origin, double tol, int &fold)
 {
     if (mesh.numProp != 3 || !mesh.mergeFromVert.empty() ||
 	mesh.faceID.size() != mesh.NumTri() ||
@@ -437,6 +446,14 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 		    }
 		    continue;
 		}
+		// A closed triangle mesh can still double back on itself.
+		// Recompute the contact before turning it into trim loops.
+		const Source &peer = sources[mesh.faceID[neighbor]];
+		if ((source.normal + peer.normal).Length() <= ON_ZERO_TOLERANCE &&
+		    source.ContainsSupport(peer, tol) && peer.ContainsSupport(source, tol)) {
+		    fold = static_cast<int>(id);
+		    return false;
+		}
 		if (source.reversed)
 		    std::swap(edge.first, edge.second);
 		if (!next.insert(edge).second)
@@ -463,23 +480,30 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
     return out.IsSolid();
 }
 
-} // namespace planar_boolean
 
-
-bool
-brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
-    op_type operation, const ON_3dPoint &origin, double tol, bool allow_convex)
+static bool
+evaluate(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
+    op_type operation, const ON_3dPoint &origin, double tol, bool allow_convex, int &fold)
 {
-    using namespace planar_boolean;
-    // XOR can retain both orientations of one source face.
-    if (operation == BOOLEAN_XOR)
-	return false;
-
     Mesh left, right;
     std::vector<Source> sources;
     if (!operand(left, sources, a, false, origin, tol, allow_convex) ||
 	!operand(right, sources, b, operation == BOOLEAN_DIFF, origin, tol, allow_convex))
 	return false;
+
+    if (fold >= 0) {
+	// The ordinary frame centers only one support. At another
+	// flush joint the triangulations can still differ by a few ulps.
+	// Give vertices on that support one common axial coordinate.
+	const Source &support = sources[fold];
+	const int axis = support.normal.MaximumCoordinateIndex();
+	if (fabs(support.normal[axis]) < 1.0 - ON_EPSILON ||
+	    support.bounds.Diagonal()[axis] > tol)
+	    return false;
+	const double level = support.map.m_southwest[axis] - origin[axis];
+	align_contact(left, sources, support, axis, level, tol);
+	align_contact(right, sources, support, axis, level, tol);
+    }
 
     const ContactFrame frame = contact_frame(sources, a.m_F.Count(), origin, tol);
     frame.Align(left, sources, tol);
@@ -516,7 +540,28 @@ brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 	return operation != BOOLEAN_UNION;
     Mesh mesh = result.GetMeshGL64();
     frame.Restore(mesh);
-    return assemble(out, mesh, sources, origin, tol);
+    return assemble(out, mesh, sources, origin, tol, fold);
+}
+
+} // namespace planar_boolean
+
+
+bool
+brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
+    op_type operation, const ON_3dPoint &origin, double tol, bool allow_convex)
+{
+    using namespace planar_boolean;
+    // XOR can retain both orientations of one source face.
+    if (operation == BOOLEAN_XOR)
+	return false;
+
+    int fold = -1;
+    if (evaluate(out, a, b, operation, origin, tol, allow_convex, fold))
+	return true;
+    if (fold < 0)
+	return false;
+    out.Destroy();
+    return evaluate(out, a, b, operation, origin, tol, allow_convex, fold);
 }
 
 

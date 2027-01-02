@@ -1966,17 +1966,19 @@ endforeach()
 # Independent rim projections can disagree even when the incoming SSI
 # triplet is coherent. Preserve its common endpoint, then cancel the
 # isolated planar return identified by the shared model edge.
-# The two sectors of the ruled face must remain separate. Sewing a
-# false seam between them leaves 41 faces and still passes the rays.
+# The left input already contains a folded planar return. Removing
+# that sheet leaves 41 faces with both ruled sectors still separate.
+# A false seam between the sectors can pass the interval checks.
 # MSVC builds with and without AVX2 disagreed on initial corner
 # separation. Verify both sectors after the stitch retry on Linux.
 add_brep_boolean_fixture(brep_boolean_paired_endpoints)
 add_brep_boolean_success_case(
   brep_boolean_paired_endpoints_failure brep_boolean_paired_endpoints failure.r
-  TIMEOUT_SECONDS 90 --require-faces 42 --rays 65536
+  TIMEOUT_SECONDS 90 --require-faces 41 --rays 65536
   --require-trim-closure --max-trim-gap 0.0001 --require-material-match
   --check-trim-loops --require-distinct-corners --require-connected-fans
   --ray-tolerance 0.000005
+  --require-interval 15495,280,1416,0,1,0,32.042183715,33.330254108,38.228106003,38.228176486
 )
 
 # A third trace cuts one use of a retained trim. Its coincident peer
@@ -3577,11 +3579,12 @@ add_brep_boolean_success_case(
   --require-interval 8800,214,1867,1,0,0,4.76516723633,6.76512049543
   TIMEOUT_SECONDS 90
 )
-# Both curved walls split the rib at its end. Sections along a rim
-# have no second interior cut on the adjacent face of the panel.
+# Both curved walls split the rib at its end. A merged outline
+# can cover its concave cut with an opposing interior cap. Check
+# the exposed material on both sides and reject folded boundaries.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_partitioned brep_boolean_return_clearance partitioned.r
-  --require-faces 51 --require-trim-closure --check-trim-loops
+  --require-connected-fans --require-distinct-corners --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8800,85,2149.1,1,0,0,42.409946289062,44.019285142246
   --require-interval 8800,-85,2149.1,1,0,0,42.409946289062,44.019285142246
@@ -4905,9 +4908,13 @@ endforeach()
 # tangent to a third member. Probe the two drilled walls and
 # require separate edge fans at the tangent point. The flush joint
 # must not introduce an isolated pair of coincident planar faces.
-add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore 218 65536 TIMEOUT 90
+# The transverse chords cross the shared patch at X = 790.575
+# and the exposed wall beyond it. Triangulation can split the faces.
+add_exact_corpus_test(toyjeep chassis_jeep.r shared_bore ANY 65536 TIMEOUT 90
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans
+  --require-interval 0,270,360,1,0,0,466.725,490.973318508,688.975,793.75,835.025,838.2,1104.9,1108.075
+  --require-interval 0,300,360,1,0,0,773.403992352,776.967378157,790.575,793.75,1104.9,1108.075
   --require-interval 836,88.9,0,0,0,1,152.4,377.825,390.525,457.2
   --require-interval 859,88.9,0,0,0,1,247.65,377.825,390.525,393.7)
 
@@ -5531,8 +5538,14 @@ add_exact_corpus_test(havoc r.tur1 deeper_cuts ANY 262144 TIMEOUT 120
   --require-interval 14163,700,45.4,0,-1,0,81.686972481,81.973394128,1318.026605872,1318.313027519)
 
 # Two other subtractions separate an enclosing cut from a covered
-# one. Evaluating both leaves four extra faces on the wall.
-add_exact_corpus_test(havoc r.s_box2 covered_cut 21 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# one. The former 21-face result folded the exposed lip back
+# across the opening at Y = -871.03247. Check both elevations.
+add_exact_corpus_test(havoc r.s_box2 covered_cut ANY 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 12693.819,-1000,354,0,1,0,128.1232910157,128.9675292969
+  --require-interval 12693.819,-1000,540,0,1,0,9.3973999024,10.3973999024
+)
 
 # Factoring the first two of three directly cut bodies produces a
 # closed intermediate whose rim no longer joins the third body.
@@ -5835,9 +5848,15 @@ add_exact_corpus_test(havoc r.tgear4 shared_bore 65 262144 TIMEOUT 90
 )
 
 # A succession of subtractions leaves a narrow face beside a chain
-# of short connectors. Keeping the entire chain leaves an open edge.
-add_exact_corpus_test(havoc r.wind3 short_connector 46 65536 TIMEOUT 120
+# of short connectors. A folded intermediate forced a different cut
+# order and 46 faces. Check the short material interval on the negative
+# side, the continuous opposite wall and the end of the narrow face.
+add_exact_corpus_test(havoc r.wind3 short_connector ANY 65536 TIMEOUT 120
   --ray-tolerance 0.000005 --max-trim-gap 0.00004
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 14130,-411.40637,1751.6,1,0,0,10.266356621915,16.600833333334,16.600983238557,16.601003298073
+  --require-interval 14130,411.40637,1751.6,1,0,0,10.267331572544,16.600492558907
+  --require-interval 14130,-362,1949.999,1,0,0,5.730193778066,8.316448006186
 )
 
 # A straight edge spans two uses of the same input rim. The final
@@ -6187,12 +6206,16 @@ add_exact_corpus_test(m35 r206 collapsed_seam 11 16384
 )
 
 # Recutting the pocket ends after boring lost a thin wall in r698.
+# The 42-face result kept that wall but doubled back at Y = 395.73193.
+# Cross the old fold and check where the inclined wall starts.
+add_exact_corpus_test(
+  m35 r698 mixed_cuts ANY 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 3230,200,1818.4,1,0,0,0.879824638617,0.879882813
+  --require-interval 3231.1,0,1818.65,0,1,0,397.126015291613,747.77595520022
+)
 # In r700 the former 24-face result included three planar faces
 # whose two straight trims retraced each other. Keep the curved seam.
-add_exact_corpus_test(
-  m35 r698 mixed_cuts 42 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001
-  --require-interval 3230,200,1818.4,1,0,0,0.879824638617,0.879882813
-)
 add_exact_corpus_test(m35 r700 collapsed_seam 21 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 
 # A previous cone cut leaves a partial shell. The final extrusion

@@ -34329,6 +34329,29 @@ reentrant_cap_cut(int patch, int cap_index, const ON_BrepFace &cap,
 }
 
 
+// A short end or a rim that doubles back within the intersection
+// tolerance can lose one of its cuts. Check the lifted segments
+// because even a large cap can taper to a thin return.
+static bool
+narrow_planar_rim(const TrimmedFace &face)
+{
+    const auto &loop = face.m_outerloop;
+    const auto *surface = face.m_face->SurfaceOf();
+    for (int i = 0; i < loop.Count(); ++i) {
+	const auto *a = loop[i], *b = loop[(i + 1) % loop.Count()];
+	if (a->Degree() != 1 || a->SpanCount() != 1 || b->Degree() != 1 || b->SpanCount() != 1)
+	    continue;
+	const auto p = boolean_surface_point_at(surface, a->PointAtStart());
+	const auto q = boolean_surface_point_at(surface, a->PointAtEnd());
+	const auto r = boolean_surface_point_at(surface, b->PointAtEnd());
+	if (ON_Line(p, q).MinimumDistanceTo(r) < INTERSECTION_TOL ||
+	    ON_Line(q, r).MinimumDistanceTo(p) < INTERSECTION_TOL)
+	    return true;
+    }
+    return false;
+}
+
+
 static void
 replace_partial_coplanar_union_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -34421,12 +34444,16 @@ replace_partial_coplanar_union_faces(
 	    std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane))
 	    continue;
 
-	// Only one side splits when the section follows the other cap's rim.
+	// Following a reflex rim cuts the opposite patch. The cap itself
+	// can also be split by a different wall in the same union.
+	// Keep that partition when a merged outline could erase a
+	// narrow return. Ordinary crossing cuts can still consolidate.
 	if (face_indices.size() == 2 && shared_plane(face_indices[1])) {
 	    const int a = face_indices[0], b = face_indices[1];
 	    const auto cut = [&](int patch, int cap) {
-		return trimmed_faces[patch].Count() > 1 && trimmed_faces[cap].Count() == 1 &&
-		    reentrant_cap_cut(patch, cap, *original_faces[cap]->m_face, sections);
+		return trimmed_faces[patch].Count() > 1 && trimmed_faces[cap].Count() &&
+		    reentrant_cap_cut(patch, cap, *original_faces[cap]->m_face, sections) &&
+		    (trimmed_faces[cap].Count() == 1 || narrow_planar_rim(*original_faces[cap]));
 	    };
 	    if (cut(a, b) || cut(b, a))
 		continue;
@@ -34887,12 +34914,22 @@ replace_partial_coplanar_difference_pair(
 	    trimmed_faces[peer].Count() != 1 || peers[peer] != 1)
 	    return false;
     }
-    // For a single pair the existing partitions can already account
-    // for the entire contact, including the holes. Cutting them again
-    // can replace a shared section by two independently fitted rims.
-    // A perforated cap with multiple peers still needs each attachment
-    // clipped against the remaining material.
-    if (both_split && (unique_pair || !perforated) &&
+    // Cutting an already partitioned contact again can replace a
+    // shared section by two independently fitted rims. With multiple
+    // peers, holes and strips narrower than the intersection tolerance
+    // can hide a cut. Both ends of a strip may be buried in the cap
+    // without either end crossing two sides of a piece.
+    // A tapered attachment with one peer already has a single
+    // partition of its tip. Clipping it again can leave a triangle
+    // with no mate. Only a narrow strip needs both ends checked.
+    const auto needs_clip = [&](int side) {
+	const auto &face = *original_faces[side];
+	if (peers[side] > 1)
+	    return narrow_planar_rim(face);
+	double u, v;
+	return face.m_face->GetSurfaceSize(&u, &v) && std::min(u, v) < INTERSECTION_TOL;
+    };
+    if (both_split && (unique_pair || (!perforated && !needs_clip(a) && !needs_clip(b))) &&
 	!coplanar_rim_crosses_piece(trimmed_faces[a], trimmed_faces[b], roundoff) &&
 	!coplanar_rim_crosses_piece(trimmed_faces[b], trimmed_faces[a], roundoff))
 	return false;
@@ -44149,6 +44186,44 @@ boolean_has_short_naked_edge(const ON_Brep &brep, double closure_tolerance,
 enum class BooleanPartitionPass { JUNCTIONS, BEFORE_STITCH, CLOSED_RIMS, AFTER_STITCH, BOUNDARY_CHAINS };
 
 
+// Two projected intervals can bracket a short third edge whose lift
+// is offset from the reference. A coarse stitch can then pair that
+// edge with a neighbor on the same side. Look for a unique candidate
+// while the endpoints are still distinct. This only chooses a scale
+// for the full coverage and topology checks below.
+static double
+partition_gap_precision(const ON_Brep &brep, const ON_BrepEdge &reference,
+    const std::vector<int> &edges, double start, double end, double tolerance)
+{
+    const auto p = reference.PointAt(reference.Domain().ParameterAt(start));
+    const auto q = reference.PointAt(reference.Domain().ParameterAt(end));
+    const double length = p.DistanceTo(q);
+    if (!(length > 2.0 * tolerance && length <= INTERSECTION_TOL))
+	return 0.0;
+
+    double precision = 0.0;
+    for (int index : edges) {
+	const auto &edge = brep.m_E[index];
+	if (&edge == &reference)
+	    continue;
+	const auto a = edge.PointAtStart(), b = edge.PointAtEnd();
+	const double error = std::min(std::max(p.DistanceTo(a), q.DistanceTo(b)),
+		std::max(p.DistanceTo(b), q.DistanceTo(a)));
+	// Stay strictly between the fit error and the point at which
+	// the two endpoint neighborhoods would overlap.
+	const double limit = std::min(BOOLEAN_REFINED_SSI_TOL, 0.5 * std::min(length, a.DistanceTo(b)));
+	if (!(error < limit))
+	    continue;
+	if (precision > 0.0 || error <= tolerance)
+	    return 0.0;
+	precision = 0.5 * (error + limit);
+	if (!(precision > error && precision < limit))
+	    return 0.0;
+    }
+    return precision;
+}
+
+
 static double
 boolean_partition_precision(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
     const ON_Brep &first, const ON_Brep &second)
@@ -44207,8 +44282,10 @@ repair_boolean_naked_edge_partitions(
     }
     const double provenance_tolerance = 2.0 * tolerance;
 
+    bool retried_gap = false;
     int repaired_count = 0;
     for (;;) {
+	double gap_precision = 0.0;
 	BooleanNakedEdgePartitionEvidence iteration_evidence;
 	std::vector<int> naked_edges;
 	for (int edge_index = 0; edge_index < brep->m_E.Count();
@@ -44453,6 +44530,12 @@ repair_boolean_naked_edge_partitions(
 		    if (coverage[interval].first > covered_end +
 			normalized_tolerance)
 		    {
+			if (before_stitch && !retried_gap && tolerance <= BOOLEAN_REFINED_TRIM_TOL) {
+			    const double precision = partition_gap_precision(*brep, reference_edge,
+				naked_edges, covered_end, coverage[interval].first, tolerance);
+			    if (precision > tolerance && (!(gap_precision > 0.0) || precision < gap_precision))
+				gap_precision = precision;
+			}
 			complete_coverage = false;
 			break;
 		    }
@@ -44589,6 +44672,14 @@ repair_boolean_naked_edge_partitions(
 	}
 
 	if (!repaired) {
+	    // Retry the remaining chains together at the smallest
+	    // indicated scale. A neighboring chain can supply a shared
+	    // vertex needed to certify the short interval.
+	    if (gap_precision > tolerance) {
+		tolerance = gap_precision;
+		retried_gap = true;
+		continue;
+	    }
 	    if (unresolved_partition != NULL &&
 		iteration_evidence.reference_edge_index >= 0)
 	    {
@@ -54750,17 +54841,16 @@ map_boolean_planar_loop(ON_Brep &trial, const ON_BrepFace &face, const AffinePla
 }
 
 
-// Two different section histories can survive on one internal edge
-// after the adjacent regions have been united. Keep new cuts and
-// shared sections intact. Joining a chain pairwise would make the
-// choice of neighboring support depend on edge enumeration order.
+// Preserve the original charts through intersection. At consolidation
+// a common input interval can separate two continuations of a wall,
+// or it can belong to an inherited fold. In the latter case cancel
+// the entire common chain in one chart, keeping its signed exterior.
 static bool
 join_boolean_planar_partition(ON_Brep &brep, const ON_BrepEdge &edge, double tolerance)
 {
     const auto &a = *edge.Trim(0), &b = *edge.Trim(1);
     const auto x = brep_boolean_trim_origin(a), y = brep_boolean_trim_origin(b);
-    if (!x.source || !y.source || x.source == y.source ||
-	!same_boolean_input_interval(x, y, a.m_bRev3d != b.m_bRev3d))
+    if (!x.source || !y.source || !same_boolean_input_interval(x, y, a.m_bRev3d != b.m_bRev3d))
 	return false;
 
     const auto &first = *a.Face(), &second = *b.Face();
@@ -54770,14 +54860,17 @@ join_boolean_planar_partition(ON_Brep &brep, const ON_BrepEdge &edge, double tol
 	!affine_planar_surface_mapping(second.SurfaceOf(), right, tolerance))
 	return false;
     const auto plane = left.SupportingPlane();
-    const auto coplanar = [&](const ON_BrepFace &face, const ON_Plane &support) {
-	return std::fabs(plane.DistanceTo(support.origin)) <= tolerance &&
-	    plane.zaxis.IsParallelTo(support.zaxis, ON_ZERO_TOLERANCE) == (face.m_bRev == first.m_bRev ? 1 : -1);
+    const auto orientation = [&](const ON_BrepFace &face, const ON_Plane &support) {
+	if (std::fabs(plane.DistanceTo(support.origin)) > tolerance)
+	    return 0;
+	const int direction = plane.zaxis.IsParallelTo(support.zaxis, ON_ZERO_TOLERANCE);
+	return face.m_bRev == first.m_bRev ? direction : -direction;
     };
-    if (!coplanar(second, right.SupportingPlane()))
+    const bool inherited = x.source == y.source;
+    if (orientation(second, right.SupportingPlane()) != (inherited ? -1 : 1))
 	return false;
 
-    std::vector<int> exterior;
+    std::vector<int> interior, exterior;
     for (const auto *face : {&first, &second}) {
 	const auto *loop = face->OuterLoop();
 	if (!loop || boolean_loop_direction(*loop) != LOOP_DIRECTION_CCW)
@@ -54787,11 +54880,15 @@ join_boolean_planar_partition(ON_Brep &brep, const ON_BrepEdge &edge, double tol
 	    const auto *adjacent = trim->Edge();
 	    if (!adjacent || adjacent->TrimCount() != 2)
 		return false;
-	    if (adjacent == &edge)
-		continue;
 	    const auto *neighbor = adjacent->Trim(adjacent->Trim(0) == trim)->Face();
+	    if (neighbor == face)
+		return false;
+	    if (adjacent == &edge || (inherited && (neighbor == &first || neighbor == &second))) {
+		interior.push_back(trim->m_trim_index);
+		continue;
+	    }
 	    ON_Plane support;
-	    if (neighbor == face || (neighbor->IsPlanar(&support, tolerance) && coplanar(*neighbor, support)))
+	    if (neighbor->IsPlanar(&support, tolerance) && orientation(*neighbor, support) == 1)
 		return false;
 	    exterior.push_back(trim->m_trim_index);
 	}
@@ -54818,10 +54915,30 @@ join_boolean_planar_partition(ON_Brep &brep, const ON_BrepEdge &edge, double tol
 	    face.m_bRev = first.m_bRev;
 	}
     }
-    bool reverse = false;
-    if (!brep_curves_coincident(trial.m_T[a.m_trim_index], trial.m_T[b.m_trim_index], tolerance, &reverse) ||
-	!reverse || !boolean_order_outer_cycle(trial, exterior) ||
-	!join_boolean_outer_loops(trial, brep, first, second, {a.m_trim_index, b.m_trim_index}, exterior, tolerance) ||
+    for (int ti : interior) {
+	const auto &trim = trial.m_T[ti];
+	if (trim.Face() != &trial.m_F[first.m_face_index])
+	    continue;
+	const auto *mate = boolean_opposite_trim(&trim);
+	if (!mate)
+	    return false;
+	// Independent cuts can give the two ends of the same source
+	// interval slightly different parameters. Verify the full span
+	// in the common chart before dropping any additional partition.
+	const bool additional = trim.m_ei != edge.m_edge_index;
+	if (additional) {
+	    const auto u = brep_boolean_trim_origin(brep.m_T[ti]);
+	    const auto v = brep_boolean_trim_origin(brep.m_T[mate->m_trim_index]);
+	    if (!u.source || u.source != v.source || !u.input_edge || u.input_edge != v.input_edge ||
+		u.trace_only || v.trace_only)
+		return false;
+	}
+	bool reverse = false;
+	if (!brep_curves_coincident(trim, *mate, additional ? BOOLEAN_REFINED_TRIM_TOL : tolerance, &reverse) || !reverse)
+	    return false;
+    }
+    if (!boolean_order_outer_cycle(trial, exterior) ||
+	!join_boolean_outer_loops(trial, brep, first, second, interior, exterior, tolerance) ||
 	boolean_maximum_trim_gap(trial) > boolean_maximum_trim_gap(brep) + tolerance)
 	return false;
     brep = trial;
