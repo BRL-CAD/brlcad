@@ -39,20 +39,6 @@ __BEGIN_DECLS
 #define RT_VDB_SCHEMA_VERSION 1u
 #define RT_VDB_SHA256_LEN 32u
 
-/** Interpretation of the selected scalar grid. */
-typedef enum {
-    RT_VDB_MODE_MEDIUM = 0,
-    RT_VDB_MODE_LEVEL_SET = 1,
-    RT_VDB_MODE_ISOVALUE = 2
-} rt_vdb_mode;
-
-/** Sampling filter used by an OpenVDB-backed field evaluator. */
-typedef enum {
-    RT_VDB_INTERP_NEAREST = 0,
-    RT_VDB_INTERP_LINEAR = 1,
-    RT_VDB_INTERP_QUADRATIC = 2
-} rt_vdb_interpolation;
-
 /**
  * Persistent, implementation-language-neutral VDB primitive state.
  *
@@ -60,15 +46,20 @@ typedef enum {
  * model space.  An empty source is an unresolved, editable manifest.  An
  * empty grid name requests the file's unambiguous default grid; backends must
  * reject an empty name when the file has multiple grids.
+ *
+ * The object occupies the part of the grid whose linearly interpolated values
+ * lie from lo through hi.  Space that the grid does not store is empty no
+ * matter what the limits are, so every object is finite.  Without limits the
+ * object occupies everything stored.
  */
 struct rt_vdb_internal {
     uint32_t magic;
     uint32_t schema_version;
     struct bu_vls source;
+    struct bu_vls source_dir;	/**< @brief folder of a relative source, set by import and not stored */
     struct bu_vls grid;
-    rt_vdb_mode mode;
-    rt_vdb_interpolation interpolation;
-    fastf_t iso_value;
+    fastf_t lo;			/**< @brief lowest value inside, -INFINITY for no limit */
+    fastf_t hi;			/**< @brief highest value inside, INFINITY for no limit */
     mat_t grid2model;
     int digest_present;
     unsigned char digest[RT_VDB_SHA256_LEN];
@@ -76,8 +67,11 @@ struct rt_vdb_internal {
 #define RT_VDB_CK_MAGIC(_p) BU_CKMAG(_p, RT_VDB_INTERNAL_MAGIC, "rt_vdb_internal")
 
 struct application;
+struct bg_tess_tol;
 struct bn_tol;
 struct bu_external;
+struct bu_list;
+struct bview;
 struct db_i;
 struct hit;
 struct rt_db_internal;
@@ -90,9 +84,15 @@ struct xray;
 
 /**
  * Open this manifest through the renderer-neutral field interface.
- * Relative source paths are resolved beside dbip's database file.  Builds
- * without an OpenVDB backend return RT_FIELD_STATUS_UNSUPPORTED and append an
- * explanatory diagnostic when messages is non-NULL.
+ *
+ * Channel 0 is the object's own grid.  The other scalar grids of the file
+ * follow it, so that a renderer can combine them, such as density with
+ * temperature.  They are read when first used.
+ *
+ * Relative source paths are resolved beside dbip's database file, or in
+ * source_dir when dbip is NULL.  Builds without an OpenVDB backend return
+ * RT_FIELD_STATUS_UNSUPPORTED and append an explanatory diagnostic when
+ * messages is non-NULL.
  */
 RT_EXPORT extern enum rt_field_status rt_vdb_field_open(struct rt_field **field,
 	const struct rt_vdb_internal *vdb, const struct db_i *dbip,
@@ -107,10 +107,8 @@ RT_EXPORT extern int rt_vdb_functab_validate(struct bu_vls *messages,
 	const struct rt_db_internal *ip, const struct bn_tol *tol);
 
 /**
- * Geometry callbacks are deliberately unsupported until explicit surface
- * semantics are implemented.  In particular, medium mode is participating
- * media rather than an implicit surface and must never synthesize surface
- * segments.
+ * Geometry callbacks treat the object as a solid.  Builds without an OpenVDB
+ * backend cannot read grids, so prep, bbox and plot fail there with a message.
  */
 RT_EXPORT extern int rt_vdb_prep(struct soltab *stp,
 	struct rt_db_internal *ip, struct rt_i *rtip);
@@ -120,6 +118,9 @@ RT_EXPORT extern void rt_vdb_norm(struct hit *hitp, struct soltab *stp,
 	struct xray *ray);
 RT_EXPORT extern int rt_vdb_bbox(struct rt_db_internal *ip, point_t *min,
 	point_t *max, const struct bn_tol *tol);
+RT_EXPORT extern int rt_vdb_plot(struct bu_list *vhead,
+	struct rt_db_internal *ip, const struct bg_tess_tol *ttol,
+	const struct bn_tol *tol, const struct bview *info);
 RT_EXPORT extern void rt_vdb_free(struct soltab *stp);
 
 RT_EXPORT extern int rt_vdb_import5(struct rt_db_internal *ip,
