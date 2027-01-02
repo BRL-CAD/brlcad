@@ -420,7 +420,9 @@ extern "C"
 	NULL, NULL, gltf_read
     };
 
-    static const struct gcv_filter * const filters[] = { &gcv_conv_gltf_read, NULL, NULL };
+    extern const struct gcv_filter gcv_conv_gltf_write;
+
+    static const struct gcv_filter * const filters[] = { &gcv_conv_gltf_read, &gcv_conv_gltf_write, NULL };
 
     const struct gcv_plugin gcv_plugin_info_s = { filters };
 
