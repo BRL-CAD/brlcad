@@ -958,6 +958,58 @@ Recipe:
 in blob vol f voxels.data 24 24 24 128 255 0.5 0.5 0.5
 ----
 
+=== vdb -- OpenVDB grid
+
+A VDB refers to a grid in an OpenVDB file, such as a CT scan or the result of a
+smoke simulation.  While a `vol` says which cells are filled, a grid says how
+much of something is at each point.
+
+[cols="2,2,3"]
+|===
+| |`vol` |`vdb`
+
+|Describes |which cells are filled |how much of something is at each point
+|Data |one block of bytes |named grids, such as density, temperature, or distance
+|Surface |cubes |smooth
+|Smoke, fire, haze |no |yes
+|===
+
+The object says where something is: `lo` and `hi` cut a solid out of the grid,
+and without them it covers everything that the grid stores.  The region says how
+it looks: most shaders draw the surface, while
+link:../manuals/mged/shaders.html#medium[`medium`] draws the smoke, fire, or
+haze inside.
+
+[cols="1,1,4"]
+|===
+|Parameter |Type |Description
+|source |string |The `.vdb` file.  Relative paths start beside the `.g` file.
+|grid |string |Name of the grid.  Only needed if the file has more than one.
+|lo, hi |scalar or `none` |Value range (inclusive) that counts as solid.
+|mat |matrix |Places the grid in the model.  Unless set, its units are mm.
+|digest |string or `none` |SHA-256 checksum that the file must have, if set.
+|===
+
+A solid needs `lo` where values are higher inside, such as a density, and `hi 0`
+where they are distances to a surface (a level set).  Space that the grid does
+not store is empty in either case.
+
+A wireframe shows the outlines of the solid where evenly spaced planes cut
+through it, or its box if they miss it.  Details smaller than the tolerance set
+by `tol` are left out.  Drawing an object for the first time reads its grid,
+which can take some seconds for a large one.
+
+Recipes (`put` takes the parameters by name):
+
+[source]
+----
+put bone.s vdb source head.vdb lo 0.47
+
+put smoke.s vdb source fire.vdb grid density
+r smoke.r u smoke.s
+mater smoke.r "medium {dpm 9}" 205 205 208 0
+----
+
 === hf -- Height field (legacy)
 
 The HF is an older height-field primitive superseded by `dsp`.  It reads
@@ -1335,6 +1387,7 @@ ID name and functional group.
 |`dsp` |Displacement map (ID_DSP) |Sampled
 |`ebm` |Extruded bit-map (ID_EBM) |Sampled
 |`vol` |Volumetric voxels (ID_VOL) |Sampled
+|`vdb` |OpenVDB grid (ID_VDB) |Sampled
 |`hf` |Height field (ID_HF) |Sampled
 |`pipe` |Piped solid (ID_PIPE) |Piped/points
 |`pnts` |Point cloud (ID_PNTS) |Piped/points
