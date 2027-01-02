@@ -17,6 +17,9 @@ endif()
 brlcad_addexec(rt_v4_region_test v4_region.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_v4_region COMMAND rt_v4_region_test)
 
+brlcad_addexec(rt_v4_poly_test v4_poly.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_v4_poly COMMAND rt_v4_poly_test)
+
 if(TARGET librt-static)
   brlcad_addexec(rt_static_init static_init.cpp "librt-static;${M_LIBRARY}" TEST)
   brlcad_add_test(NAME rt_static_init COMMAND rt_static_init)

@@ -43,6 +43,8 @@
 
 #define TRI_NULL ((struct tri_specific *)0)
 
+#define MAX_V4_NPTS 5	/* vertices that fit in a version 4 polygon record */
+
 static int rt_pgface(struct soltab *stp, fastf_t *ap, fastf_t *bp, fastf_t *cp, const struct bn_tol *tol);
 
 /* Describe algorithm here */
@@ -665,7 +667,7 @@ rt_pg_import4(struct rt_db_internal *ip, const struct bu_external *ep, const fas
     union record *rp;
     size_t i;
     size_t rno;		/* current record number */
-    size_t p;		/* current polygon index */
+    size_t nrecords;
 
     if (dbip) RT_CK_DBI(dbip);
 
@@ -685,30 +687,35 @@ rt_pg_import4(struct rt_db_internal *ip, const struct bu_external *ep, const fas
     pgp = (struct rt_pg_internal *)ip->idb_ptr;
     pgp->magic = RT_PG_INTERNAL_MAGIC;
 
-    pgp->npoly = (ep->ext_nbytes - sizeof(union record)) /
+    nrecords = (ep->ext_nbytes - sizeof(union record)) /
 	sizeof(union record);
-    if (pgp->npoly <= 0) {
+    if (nrecords == 0) {
 	bu_log("rt_pg_import4: polysolid with no polygons!\n");
 	return -1;
     }
-    if (pgp->npoly)
-	pgp->poly = (struct rt_pg_face_internal *)bu_malloc(
-	    pgp->npoly * sizeof(struct rt_pg_face_internal), "rt_pg_face_internal");
-    pgp->max_npts = 0;
+    pgp->poly = (struct rt_pg_face_internal *)bu_malloc(
+	nrecords * sizeof(struct rt_pg_face_internal), "rt_pg_face_internal");
 
     if (mat == NULL) mat = bn_mat_identity;
-    for (p=0; p < pgp->npoly; p++) {
-	struct rt_pg_face_internal *pp;
+    /* npoly only counts the polygons read so far, so that the caller can
+     * free an incomplete polysolid
+     */
+    for (rno=1; rno <= nrecords; rno++) {
+	struct rt_pg_face_internal *pp = &pgp->poly[pgp->npoly];
+	int npts = rp[rno].q.q_count;
 
-	pp = &pgp->poly[p];
-	rno = p+1;
 	if (rp[rno].q.q_id != ID_P_DATA) {
 	    bu_log("rt_pg_import4: defective data record\n");
 	    return -1;
 	}
-	pp->npts = rp[rno].q.q_count;
+	if (npts < 3 || npts > MAX_V4_NPTS) {
+	    bu_log("rt_pg_import4: skipping polygon with invalid vertex count (%d)\n", npts);
+	    continue;
+	}
+	pp->npts = npts;
 	pp->verts = (fastf_t *)bu_malloc(pp->npts * 3 * sizeof(fastf_t), "pg verts[]");
 	pp->norms = (fastf_t *)bu_malloc(pp->npts * 3 * sizeof(fastf_t), "pg norms[]");
+	pgp->npoly++;
 	for (i=0; i < pp->npts; i++) {
 	    point_t pnt;
 	    vect_t vec;
@@ -727,9 +734,8 @@ rt_pg_import4(struct rt_db_internal *ip, const struct bu_external *ep, const fas
 	}
 	if (pp->npts > pgp->max_npts) pgp->max_npts = pp->npts;
     }
-    if (pgp->max_npts < 3) {
-	bu_log("rt_pg_import4: polysolid with all polygons of less than %zu vertices!\n", pgp->max_npts);
-	/* XXX free storage */
+    if (pgp->npoly == 0) {
+	bu_log("rt_pg_import4: polysolid with no valid polygons!\n");
 	return -1;
     }
     return 0;
@@ -768,7 +774,7 @@ rt_pg_export4(struct bu_external *ep, const struct rt_db_internal *ip, double lo
 
 	rno = p+1;
 	pp = &pgp->poly[p];
-	if (pp->npts < 3 || pp->npts > 5) {
+	if (pp->npts < 3 || pp->npts > MAX_V4_NPTS) {
 	    bu_log("rt_pg_export4:  unable to support npts=%zu\n",
 		   pp->npts);
 	    return -1;
@@ -899,7 +905,7 @@ rt_pg_ifree(struct rt_db_internal *ip)
 	bu_free((char *)pgp->poly[i].verts, "pg verts[]");
 	bu_free((char *)pgp->poly[i].norms, "pg norms[]");
     }
-    if (pgp->npoly)
+    if (pgp->poly)
 	bu_free((char *)pgp->poly, "pg poly[]");
     pgp->magic = 0;			/* sanity */
     pgp->npoly = 0;
