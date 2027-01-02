@@ -30030,6 +30030,40 @@ get_point_inside_trimmed_face(const TrimmedFace *tface)
 }
 
 
+// A round end fitting can meet a tube just off its equator. Treating
+// the displaced cap as a diameter can discard the whole exposed lobe
+// without opening the shell. Check the rim as well as the cap plane.
+static bool
+thin_sphere_cap(const ON_Brep &body, const ON_Brep &peer)
+{
+    ON_Sphere sphere;
+    if (body.m_F.Count() != 1 || !body.m_F[0].IsSphere(&sphere, BOOLEAN_REFINED_TRIM_TOL))
+	return false;
+    for (int i = 0; i < peer.m_F.Count(); ++i) {
+	const auto &face = peer.m_F[i];
+	ON_Plane plane;
+	if (!face.IsPlanar(&plane))
+	    continue;
+	const double gap = std::fabs(plane.DistanceTo(sphere.Center()));
+	if (gap <= BOOLEAN_REFINED_TRIM_TOL || gap >= INTERSECTION_TOL)
+	    continue;
+	const auto *rim = face.OuterLoop();
+	for (int j = 0; rim && j < rim->TrimCount(); ++j) {
+	    const auto *edge = rim->Trim(j)->Edge();
+	    if (!edge || edge->IsLinear())
+		continue;
+	    const auto on_sphere = [&](const ON_3dPoint &point) {
+		return std::fabs(point.DistanceTo(sphere.Center()) - sphere.Radius()) < INTERSECTION_TOL;
+	    };
+	    if (on_sphere(edge->PointAtStart()) && on_sphere(edge->PointAtEnd()) &&
+		on_sphere(edge->PointAt(edge->Domain().Mid())))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 // A cap just beyond the axial extent of a torus leaves a narrow
 // strip on the adjoining wall. Bound the gap over the entire ring
 // to exclude tangency and cuts through only part of the rim.
@@ -31663,6 +31697,9 @@ inherited_cap_rim(const ON_BrepLoop &rim, const ON_BrepLoop &loop)
 }
 
 
+static bool narrow_planar_rim(const ON_BrepFace &, double min_side = 0.0);
+
+
 static bool
 projected_cap_contact(const ON_BrepFace &a, const ON_BrepFace &b, bool coplanar)
 {
@@ -31891,15 +31928,22 @@ get_face_intersection_curves(
 		const bool aligned = !resolve && planar_surfaces_are_coplanar(surf1, surf2);
 		const bool projected = !resolve && operation == BOOLEAN_UNION &&
 		    projected_cap_contact(brep1->m_F[i], brep2->m_F[j], aligned);
-		const bool coplanar = aligned || projected;
+		// Projecting a return onto the neighboring plane moves
+		// the entire panel, even when the two interiors are
+		// disjoint. Require a return along two resolved sides.
+		// A short end alone can belong to a shared wall.
+		const bool disjoint_interiors = (aligned || projected) &&
+		    planar_face_boundaries_have_disjoint_interiors(brep1->m_F[i], brep2->m_F[j]);
+		const bool step = operation == BOOLEAN_UNION && aligned && disjoint_interiors &&
+		    !planar_surfaces_are_coplanar(surf1, surf2, BOOLEAN_REFINED_TRIM_TOL) &&
+		    (narrow_planar_rim(brep1->m_F[i], INTERSECTION_TOL) ||
+		     narrow_planar_rim(brep2->m_F[j], INTERSECTION_TOL));
+		const bool coplanar = (aligned && !step) || projected;
 		const bool same_domain = coplanar &&
 		    brep_faces_have_matching_planar_boundaries(brep1->m_F[i], brep2->m_F[j],
 			[](const ON_BrepTrim &a, const ON_BrepTrim &b) {
 			    return curves_have_matching_full_overlap(a.EdgeCurveOf(), b.EdgeCurveOf());
 			});
-		const bool disjoint_interiors = coplanar &&
-		    planar_face_boundaries_have_disjoint_interiors(brep1->m_F[i],
-			brep2->m_F[j]);
 		if (coplanar && !disjoint_interiors && classification.m_caps)
 		    classification.m_caps->Record(brep1->m_F[i], brep2->m_F[j]);
 		const char *ruled = "-";
@@ -31920,7 +31964,7 @@ get_face_intersection_curves(
 			classification.m_matching_faces.emplace(i, face_count1 + j);
 		    continue;
 		}
-		if (disjoint_interiors) {
+		if (coplanar && disjoint_interiors) {
 		    /* Coplanar exterior faces from solids which meet only at their
 		     * boundaries still need a planar union.  Otherwise the shared
 		     * boundary remains on both faces after the intervening solid face
@@ -34333,17 +34377,21 @@ reentrant_cap_cut(int patch, int cap_index, const ON_BrepFace &cap,
 // tolerance can lose one of its cuts. Check the lifted segments
 // because even a large cap can taper to a thin return.
 static bool
-narrow_planar_rim(const TrimmedFace &face)
+narrow_planar_rim(const ON_BrepFace &face, double min_side)
 {
-    const auto &loop = face.m_outerloop;
-    const auto *surface = face.m_face->SurfaceOf();
-    for (int i = 0; i < loop.Count(); ++i) {
-	const auto *a = loop[i], *b = loop[(i + 1) % loop.Count()];
+    const auto *loop = face.OuterLoop();
+    if (!loop)
+	return false;
+    const auto *surface = face.SurfaceOf();
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const auto *a = loop->Trim(i), *b = loop->Trim((i + 1) % loop->TrimCount());
 	if (a->Degree() != 1 || a->SpanCount() != 1 || b->Degree() != 1 || b->SpanCount() != 1)
 	    continue;
 	const auto p = boolean_surface_point_at(surface, a->PointAtStart());
 	const auto q = boolean_surface_point_at(surface, a->PointAtEnd());
 	const auto r = boolean_surface_point_at(surface, b->PointAtEnd());
+	if (p.DistanceTo(q) < min_side || q.DistanceTo(r) < min_side)
+	    continue;
 	if (ON_Line(p, q).MinimumDistanceTo(r) < INTERSECTION_TOL ||
 	    ON_Line(q, r).MinimumDistanceTo(p) < INTERSECTION_TOL)
 	    return true;
@@ -34453,7 +34501,7 @@ replace_partial_coplanar_union_faces(
 	    const auto cut = [&](int patch, int cap) {
 		return trimmed_faces[patch].Count() > 1 && trimmed_faces[cap].Count() &&
 		    reentrant_cap_cut(patch, cap, *original_faces[cap]->m_face, sections) &&
-		    (trimmed_faces[cap].Count() == 1 || narrow_planar_rim(*original_faces[cap]));
+		    (trimmed_faces[cap].Count() == 1 || narrow_planar_rim(*original_faces[cap]->m_face));
 	    };
 	    if (cut(a, b) || cut(b, a))
 		continue;
@@ -34925,7 +34973,7 @@ replace_partial_coplanar_difference_pair(
     const auto needs_clip = [&](int side) {
 	const auto &face = *original_faces[side];
 	if (peers[side] > 1)
-	    return narrow_planar_rim(face);
+	    return narrow_planar_rim(*face.m_face);
 	double u, v;
 	return face.m_face->GetSurfaceSize(&u, &v) && std::min(u, v) < INTERSECTION_TOL;
     };
@@ -50397,6 +50445,52 @@ align_straight_edge_end(ON_Brep &brep, ON_BrepEdge &edge, bool end, double round
 }
 
 
+// On a shallow crossing two independent clips of the transverse
+// face can disagree far along its rim. At a four-way junction use
+// the section endpoint confirmed by both of its trims. Require a
+// unique target on all incident lines before changing any of them.
+static bool
+boolean_section_anchor(const ON_Brep &brep, const ON_BrepVertex &vertex,
+    double max_motion, ON_3dPoint &point)
+{
+    if (vertex.EdgeCount() != 4)
+	return false;
+    bool found = false;
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const auto &edge = brep.m_E[vertex.m_ei[i]];
+	if (edge.TrimCount() != 2 || edge.IsClosed() || edge.Degree() != 1 || edge.SpanCount() != 1)
+	    return false;
+	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
+	const ON_3dPoint corner = edge.PointAt(edge.Domain()[end]);
+	const auto reaches = [&](int side) {
+	    const auto &trim = *edge.Trim(side);
+	    const auto lifted = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+	    return lifted.DistanceTo(corner) <= BOOLEAN_REFINED_TRIM_TOL;
+	};
+	if (reaches(0) && reaches(1)) {
+	    if (found && corner.DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
+		return false;
+	    point = corner;
+	    found = true;
+	}
+    }
+    if (!found || !point.IsValid() || point.DistanceTo(vertex.Point()) > max_motion)
+	return false;
+
+    bool displaced = false;
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const auto &edge = brep.m_E[vertex.m_ei[i]];
+	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
+	const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+	const double gap = line[end].DistanceTo(point);
+	if (gap >= line.Length() || gap > max_motion || line.DistanceTo(point) > INTERSECTION_TOL)
+	    return false;
+	displaced = displaced || gap > BN_TOL_DIST;
+    }
+    return displaced;
+}
+
+
 // A polyline section may have stopped short of an existing corner.
 // Require at least two independently incident edges to agree with the
 // vertex.  Neither proximity alone nor a successful stitch proves that
@@ -50410,8 +50504,12 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 	const ON_BrepVertex &v = brep.m_V[i];
 	if (v.EdgeCount() < 3)
 	    continue;
+	ON_3dPoint target;
+	const bool anchored = boolean_section_anchor(brep, v, max_motion, target);
+	if (anchored && !brep.m_V[i].SetPoint(target))
+	    return false;
 	const ON_3dPoint point = v.Point();
-	int section = -1;
+	bool adjusted = false;
 	for (int j = 0; j < v.EdgeCount(); ++j) {
 	    ON_BrepEdge &edge = brep.m_E[v.m_ei[j]];
 	    const ON_3dPoint corner = edge.m_vi[1] == i ?
@@ -50427,17 +50525,14 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 		    return false;
 		continue;
 	    }
-	    if (section >= 0 || gap > max_motion)
+	    if ((!anchored && adjusted) || gap > max_motion)
 		return false;
-	    section = edge.m_edge_index;
+	    ON_Curve *curve = boolean_adjusted_endpoint(edge, edge.m_vi[1] == i, point);
+	    if (!curve || !edge.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
+		return false;
+	    adjusted = true;
 	}
-	if (section >= 0) {
-	    ON_BrepEdge &polyline = brep.m_E[section];
-	    ON_Curve *curve = boolean_adjusted_endpoint(polyline,
-		polyline.m_vi[1] == i, point);
-	    if (!curve || !polyline.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
-		return false;
-	} else if (!boolean_anchored_corner(brep, v)) {
+	if (!adjusted && !boolean_anchored_corner(brep, v)) {
 	    continue;
 	}
 	for (int j = 0; j < v.EdgeCount(); ++j) {
@@ -56183,7 +56278,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	 boolean_needs_short_sides(*brep2, INTERSECTION_TOL));
     if (boolean_ssi_tolerance >= INTERSECTION_TOL && (thin_union ||
 	    (operation == BOOLEAN_UNION &&
-	     (thin_torus_cap(*brep1, *brep2) || thin_torus_cap(*brep2, *brep1))) ||
+	     (thin_torus_cap(*brep1, *brep2) || thin_torus_cap(*brep2, *brep1) ||
+	      thin_sphere_cap(*brep1, *brep2) || thin_sphere_cap(*brep2, *brep1))) ||
 	    ((operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	     boolean_thin_overlap(*brep1, *brep2, BOOLEAN_REFINED_TRIM_TOL))))
     {
@@ -58070,14 +58166,21 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// Recompute both sides at the same finer resolution.
 	// If the second operand spans shells, it can also own a coincident
 	// face. Try that order only if the original ownership fails.
-	enum class Retry { Section, Ownership, Corners, Wall, Partitions };
+	enum class Retry { Section, Ownership, Corners, Wall, Partitions, Rims };
 	BooleanWallPartition wall;
-	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners, Retry::Wall, Retry::Partitions}) {
+	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners, Retry::Wall,
+		Retry::Partitions, Retry::Rims}) {
 	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION)
 		break;
 	    if (retry == Retry::Wall && wall.edge < 0)
 		continue;
 	    const bool corners = retry == Retry::Corners || retry == Retry::Wall;
+	    // A projected boundary can lose one side even when all
+	    // of its faces split. Resolve short arcs only if preserving
+	    // the original partitions could not close the union.
+	    const bool rims = retry == Retry::Rims;
+	    if (rims && (refine_rims || !evidence.displaced_trim || evidence.merges.partitioned.empty()))
+		continue;
 	    const bool partitions = retry == Retry::Partitions;
 	    const bool exposed = partitions && evidence.merges.partitioned.empty();
 	    const auto &keep = exposed ? evidence.merges.exposed : evidence.merges.partitioned;
@@ -58102,10 +58205,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		continue;
 
 	    brep_boolean_failure_info diagnostic;
-	    const double tolerance = (exposed || swap_operands) ? BOOLEAN_REFINED_TRIM_TOL :
+	    const bool fine = exposed || swap_operands || rims;
+	    const double tolerance = fine ? BOOLEAN_REFINED_TRIM_TOL :
 		(partitions ? INTERSECTION_TOL : BOOLEAN_REFINED_SSI_TOL);
 	    BooleanEvaluationScope trial(&diagnostic, tolerance, tolerance);
-	    if (swap_operands || exposed)
+	    if (fine)
 		boolean_arc_tolerance = tolerance;
 	    int refined;
 	    try {
@@ -58185,7 +58289,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		return !new_gaps() || (align_boolean_section_ends(*evaluated_brep) && !new_gaps());
 	    };
 	    if (refined == BREP_BOOLEAN_SUCCESS && fits() &&
-		(!partitions || (!boolean_pinched_planar_loop(*evaluated_brep) &&
+		(!(partitions || rims) || (!boolean_pinched_planar_loop(*evaluated_brep) &&
 		    boolean_folded_edge(*evaluated_brep) < 0))) {
 		*failure = diagnostic;
 		return finish(refined);

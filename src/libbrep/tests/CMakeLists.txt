@@ -3545,12 +3545,14 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 150
 )
 
+# Keeping offset panels on their own supports can subdivide the
+# return differently. Check the fans and the actual material spans.
 # Joining the opposite wall leaves two pairs of almost parallel
 # edges. Each pair shares a vertex at one end. The second probe
 # crosses a strip only 0.000061 mm wide at the other end.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_anchored brep_boolean_return_clearance anchored.r
-  --require-faces 59 --require-trim-closure --check-trim-loops
+  --require-connected-fans --require-distinct-corners --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8800,-81.24798,2119.5,1,0,0,4.765136718750,5.753366029748
   --require-interval 8800,-81.249,2117,1,0,0,4.769199957636,4.769260625595
@@ -3571,12 +3573,15 @@ add_brep_boolean_success_case(
 
 # A narrow return visits the same arrangement node twice. The
 # transition across the removed wall and the return must both survive.
-# Extending the adjacent cap moves the first hit by 0.00003052 mm.
+# Merging either wall into the panel moves its entry by 0.00003052 mm.
+# Probe both walls and the panel to distinguish their support planes.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_splice brep_boolean_return_clearance splice.r
-  --require-faces 15 --require-trim-closure --check-trim-loops
+  --require-connected-fans --require-distinct-corners --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8800,214,1867,1,0,0,4.76516723633,6.76512049543
+  --require-interval 8800,-214,1867,1,0,0,4.76516723633,6.76512049543
+  --require-interval 8800,-81.24798,2119.5,1,0,0,4.765136718750,5.753366029748
   TIMEOUT_SECONDS 90
 )
 # Both curved walls split the rib at its end. A merged outline
@@ -3596,7 +3601,7 @@ add_brep_boolean_success_case(
 # them fills the gap on the first ray and shortens the second ray.
 add_brep_boolean_success_case(
   brep_boolean_return_clearance_crossing brep_boolean_return_clearance crossing.r
-  --require-faces 95 --require-trim-closure --check-trim-loops
+  --require-connected-fans --require-distinct-corners --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8800,81.2479,2118.4,1,0,0,3.731198547,4.765625,4.765861191,4.766113281
   --require-interval 8800,81.248,2118.4,1,0,0,3.731198920,4.765625
