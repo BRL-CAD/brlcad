@@ -201,6 +201,7 @@ static int polyline_vert_indices_max = 0;
 #define POLYLINE_VERTEX_BLOCK	10
 
 static point_t pts[4];
+static int pts_seen[4];	/* corners given for the current 3DFACE */
 
 #define UNKNOWN_ENTITY 0
 #define POLYLINE_VERTEX 1
@@ -1031,6 +1032,8 @@ process_entities_unknown_code(int code)
 		break;
 	    } else if (!bu_strncmp(line, "3DFACE", 6)) {
 		curr_state->sub_state = FACE3D_ENTITY_STATE;
+		memset(pts, 0, sizeof(pts));
+		memset(pts_seen, 0, sizeof(pts_seen));
 		if (verbose) {
 		    bu_log("sub_state changed to %d\n", curr_state->sub_state);
 		}
@@ -2909,12 +2912,44 @@ process_spline_entities_code(int code)
 
     return 0;
 }
+
+static void
+add_3dface(void)
+{
+    int vert_no;
+    int face[4];
+
+    if (!pts_seen[0] || !pts_seen[1] || !pts_seen[2]) {
+	bu_log("Skipping 3DFACE with fewer than 3 corners\n");
+	return;
+    }
+
+    get_layer();
+    if (verbose) {
+	bu_log("\tmaking two triangles\n");
+    }
+    layers[curr_layer]->face3d_count++;
+    for (vert_no = 0; vert_no < 4; vert_no++) {
+	point_t tmp_pt1;
+	MAT4X3PNT(tmp_pt1, curr_state->xform, pts[vert_no]);
+	VMOVE(pts[vert_no], tmp_pt1);
+	face[vert_no] = (int)bg_vert_tree_add(layers[curr_layer]->vert_tree,
+					      V3ARGS(pts[vert_no]),
+					      tol_sq);
+    }
+    add_triangle(face[0], face[1], face[2], curr_layer);
+    add_triangle(face[2], face[3], face[0], curr_layer);
+    if (verbose) {
+	bu_log("finished face\n");
+    }
+}
+
+
 static int
 process_3dface_entities_code(int code)
 {
     int vert_no;
     int coord;
-    int face[5];
 
     switch (code) {
 	case 8:
@@ -2938,6 +2973,7 @@ process_3dface_entities_code(int code)
 	    vert_no = code % 10;
 	    coord = code / 10 - 1;
 	    pts[vert_no][coord] = atof(line) * units_conv[units] * scale_factor;
+	    pts_seen[vert_no] = 1;
 	    if (verbose) {
 		bu_log("3dface vertex #%d coord #%d = %g\n", vert_no, coord, pts[vert_no][coord]);
 	    }
@@ -2950,27 +2986,10 @@ process_3dface_entities_code(int code)
 	    break;
 	case 0:
 	    /* end of this 3dface */
-	    get_layer();
 	    if (verbose) {
 		bu_log("Found end of 3DFACE\n");
 	    }
-	    if (verbose) {
-		bu_log("\tmaking two triangles\n");
-	    }
-	    layers[curr_layer]->face3d_count++;
-	    for (vert_no = 0; vert_no < 4; vert_no++) {
-		point_t tmp_pt1;
-		MAT4X3PNT(tmp_pt1, curr_state->xform, pts[vert_no]);
-		VMOVE(pts[vert_no], tmp_pt1);
-		face[vert_no] = (int)bg_vert_tree_add(layers[curr_layer]->vert_tree,
-						      V3ARGS(pts[vert_no]),
-						      tol_sq);
-	    }
-	    add_triangle(face[0], face[1], face[2], curr_layer);
-	    add_triangle(face[2], face[3], face[0], curr_layer);
-	    if (verbose) {
-		bu_log("finished face\n");
-	    }
+	    add_3dface();
 
 	    curr_state->sub_state = UNKNOWN_ENTITY_STATE;
 	    process_entities_code[curr_state->sub_state](code);

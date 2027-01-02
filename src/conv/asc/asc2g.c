@@ -55,6 +55,7 @@
 #define SIZE (128*1024*1024)
 #define TYPE_LEN 255
 #define NAME_LEN 255
+#define POLY_RECORD_NPTS 5	/* points in a polysolid 'Q' record, used or not */
 
 
 /* GED database record */
@@ -1046,12 +1047,13 @@ polyhbld(void)
     char *name;
     b_off_t startpos;
     size_t nlines;
+    size_t nvalid = 0;
     struct rt_pg_internal *pg;
     struct rt_db_internal intern;
     struct bn_tol tol;
 
     (void)strtok(buf, " ");	/* skip the ident character */
-    cp = strtok(NULL, " \n");
+    cp = strtok(NULL, " \r\n");
     name = bu_strdup(cp);
 
     /* Count up the number of poly data lines which follow */
@@ -1068,7 +1070,7 @@ polyhbld(void)
     pg->npoly = nlines;
     pg->poly = (struct rt_pg_face_internal *)bu_calloc(pg->npoly,
 						       sizeof(struct rt_pg_face_internal), "poly[]");
-    pg->max_npts = 0;
+    pg->max_npts = POLY_RECORD_NPTS;
 
     /* Return to first 'Q' record */
     bu_fseek(ifp, startpos, 0);
@@ -1076,27 +1078,33 @@ polyhbld(void)
     for (nlines = 0; nlines < pg->npoly; nlines++) {
 	struct rt_pg_face_internal *fp = &pg->poly[nlines];
 	int i;
+	int npts;
 
 	if (bu_fgets(buf, BUFSIZE, ifp) == NULL) break;
 	if (buf[0] != ID_P_DATA) bu_exit(1, "mis-count of Q records?\n");
 
-	/* Input always has 5 points, even if all aren't significant */
-	fp->verts = (fastf_t *)bu_malloc(5*3*sizeof(fastf_t), "verts[]");
-	fp->norms = (fastf_t *)bu_malloc(5*3*sizeof(fastf_t), "norms[]");
+	fp->verts = (fastf_t *)bu_malloc(POLY_RECORD_NPTS*3*sizeof(fastf_t), "verts[]");
+	fp->norms = (fastf_t *)bu_malloc(POLY_RECORD_NPTS*3*sizeof(fastf_t), "norms[]");
 
 	cp = buf;
 	cp++;				/* ident */
 	cp = nxt_spc(cp);		/* skip the space */
 
-	fp->npts = (char)atoi(cp);
-	CLAMP(pg->max_npts, fp->npts, pg->npoly * 3);
+	npts = atoi(cp);
+	if (npts < 3 || npts > POLY_RECORD_NPTS) {
+	    bu_log("Skipping polygon with invalid vertex count (%d) in [%s]\n", npts, name);
+	    npts = 0;
+	} else {
+	    nvalid++;
+	}
+	fp->npts = npts;
 
-	for (i = 0; i < 5*3; i++) {
+	for (i = 0; i < POLY_RECORD_NPTS*3; i++) {
 	    cp = nxt_spc(cp);
 	    fp->verts[i] = atof(cp);
 	}
 
-	for (i = 0; i < 5*3; i++) {
+	for (i = 0; i < POLY_RECORD_NPTS*3; i++) {
 	    cp = nxt_spc(cp);
 	    fp->norms[i] = atof(cp);
 	}
@@ -1108,6 +1116,13 @@ polyhbld(void)
     intern.idb_type = ID_POLY;
     intern.idb_meth = &OBJ[ID_POLY];
     intern.idb_ptr = pg;
+
+    if (!nvalid) {
+	bu_log("Skipping polysolid [%s], it has no valid polygons\n", name);
+	rt_db_free_internal(&intern);
+	bu_free(name, "name");
+	return;
+    }
 
     /* this tolerance structure is only used for converting polysolids
      * to BOT's use zero distance to avoid losing any polysolid facets

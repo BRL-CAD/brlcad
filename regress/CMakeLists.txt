@@ -68,6 +68,9 @@ add_subdirectory(licenses)
 # light tests
 add_subdirectory(lights)
 
+# Mesh importer tests
+add_subdirectory(mesh_import)
+
 # MGED command tests
 add_subdirectory(mged)
 
@@ -88,6 +91,9 @@ add_subdirectory(nirt)
 
 # NURBS Regression Tests
 add_subdirectory(nurbs)
+
+# OFF converter regression tests
+add_subdirectory(off)
 
 # fbserv Token-Isolation Stress Tests
 add_subdirectory(fbserv)
