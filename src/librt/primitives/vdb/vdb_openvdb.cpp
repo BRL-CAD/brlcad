@@ -21,9 +21,8 @@
 /** @{ */
 /** @file primitives/vdb/vdb_openvdb.cpp
  *
- * OpenVDB implementation of the renderer-neutral LIBRT field API.
- * OpenVDB types are confined to this translation unit so neither the
- * public C ABI nor ordinary LIBRT consumers inherit its C++ ABI.
+ * Reads OpenVDB files for the VDB primitive, and offers their grids through
+ * the renderer-neutral LIBRT field API.
  */
 /** @} */
 
@@ -34,22 +33,21 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
-#include <new>
-#include <stdexcept>
 #include <string>
+#include <system_error>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include <openvdb/io/File.h>
-#include <openvdb/io/Stream.h>
-#include <openvdb/math/Ray.h>
 #include <openvdb/openvdb.h>
-#include <openvdb/tools/Interpolation.h>
-#include <openvdb/tools/Morphology.h>
-#include <openvdb/tools/RayIntersector.h>
+#include <openvdb/tree/LeafManager.h>
 
 #include "bu/defines.h"
 #include "bu/malloc.h"
@@ -61,31 +59,16 @@
 #include "rt/field.h"
 #include "rt/primitives/vdb.h"
 #include "../../field_private.h"
+#include "./vdb_private.h"
 
 
 namespace {
 
-using TraversalGrid = openvdb::BoolGrid;
-using Intersector = openvdb::tools::VolumeRayIntersector<TraversalGrid>;
-using Ray = openvdb::math::Ray<double>;
-
-constexpr size_t DENSITY_CHANNEL = 0;
-constexpr int LINEAR_DILATION = 1;
 constexpr size_t SHA256_BLOCK_BYTES = 64;
 constexpr size_t SHA256_DIGEST_BYTES = RT_VDB_SHA256_LEN;
 constexpr size_t HASH_READ_BYTES = 64 * 1024;
 
-
-class FieldError : public std::runtime_error
-{
-public:
-    FieldError(enum rt_field_status error_status, const std::string &message) :
-	std::runtime_error(message), status(error_status)
-    {
-    }
-
-    enum rt_field_status status;
-};
+using Digest = std::array<unsigned char, SHA256_DIGEST_BYTES>;
 
 
 /* A private streaming SHA-256 implementation keeps manifest verification
@@ -104,7 +87,7 @@ public:
     void update(const unsigned char *data, size_t size)
     {
 	if (size > std::numeric_limits<uint64_t>::max() - byte_count)
-	    throw FieldError(RT_FIELD_STATUS_BACKEND, "VDB source is too large to hash");
+	    throw VdbError(RT_FIELD_STATUS_BACKEND, "VDB source is too large to hash");
 	byte_count += size;
 
 	while (size) {
@@ -120,7 +103,7 @@ public:
 	}
     }
 
-    std::array<unsigned char, SHA256_DIGEST_BYTES> finish()
+    Digest finish()
     {
 	const uint64_t bit_count = byte_count * 8u;
 	buffer[buffer_size++] = 0x80u;
@@ -135,7 +118,7 @@ public:
 	    buffer[SHA256_BLOCK_BYTES - 1 - i] = static_cast<unsigned char>(bit_count >> (8u * i));
 	compress(buffer.data());
 
-	std::array<unsigned char, SHA256_DIGEST_BYTES> digest = {};
+	Digest digest = {};
 	for (size_t i = 0; i < state.size(); ++i) {
 	    digest[4 * i] = static_cast<unsigned char>(state[i] >> 24u);
 	    digest[4 * i + 1] = static_cast<unsigned char>(state[i] >> 16u);
@@ -227,45 +210,94 @@ private:
 };
 
 
-struct OpenVdbField {
-    openvdb::FloatGrid::ConstPtr grid;
-    TraversalGrid::Ptr traversal_grid;
-    std::unique_ptr<Intersector> master_intersector;
-    openvdb::Vec3d support_min;
-    openvdb::Vec3d support_max;
-    mat_t vdb_to_model;
-    mat_t model_to_vdb;
-    rt_vdb_mode mode = RT_VDB_MODE_MEDIUM;
-    rt_vdb_interpolation interpolation = RT_VDB_INTERP_LINEAR;
-    fastf_t majorant = RT_FIELD_MAJORANT_UNAVAILABLE;
-    double traversal_offset = 0.0;
-};
+Digest
+hash_file(const std::string &path)
+{
+    std::ifstream input(path, std::ios::binary);
+    Sha256 hash;
+    std::array<unsigned char, HASH_READ_BYTES> buffer = {};
+    while (input) {
+	input.read(reinterpret_cast<char *>(buffer.data()), buffer.size());
+	const std::streamsize count = input.gcount();
+	if (count > 0)
+	    hash.update(buffer.data(), static_cast<size_t>(count));
+    }
+    if (!input.eof())
+	throw VdbError(RT_FIELD_STATUS_BACKEND, "could not read VDB file " + path);
+    return hash.finish();
+}
 
 
-struct OpenVdbCursor {
-    explicit OpenVdbCursor(const OpenVdbField &field) :
-	intersector(*field.master_intersector),
-	accessor(field.grid->getConstAccessor())
+/* Tells what a file holds now from what it held before someone rewrote it */
+using FileState = std::pair<std::filesystem::file_time_type, std::uintmax_t>;
+
+FileState
+file_state(const std::string &path)
+{
+    std::error_code time_error;
+    std::error_code size_error;
+    const FileState state(std::filesystem::last_write_time(path, time_error),
+	    std::filesystem::file_size(path, size_error));
+    if (time_error || size_error)
+	throw VdbError(RT_FIELD_STATUS_BACKEND, "could not open VDB file " + path);
+    return state;
+}
+
+
+enum rt_field_semantic
+grid_semantic(const openvdb::GridBase &grid)
+{
+    switch (grid.getGridClass()) {
+	case openvdb::GRID_LEVEL_SET:
+	    return RT_FIELD_SEMANTIC_SIGNED_DISTANCE;
+	case openvdb::GRID_FOG_VOLUME:
+	    return RT_FIELD_SEMANTIC_DENSITY;
+	default:
+	    return RT_FIELD_SEMANTIC_UNSPECIFIED;
+    }
+}
+
+
+/* Finds the smallest and largest value of a grid */
+class ValueRange
+{
+public:
+    explicit ValueRange(const std::string &name) : grid_name(name)
     {
     }
 
-    Intersector intersector;
-    openvdb::FloatGrid::ConstAccessor accessor;
-    double ray_offset = 0.0;
-    double nominal_step = 0.0;
-    bool ray_has_spans = false;
+    ValueRange(const ValueRange &other, tbb::split) : grid_name(other.grid_name)
+    {
+    }
+
+    void operator()(const openvdb::FloatTree::LeafNodeType &leaf, size_t)
+    {
+	const float *values = leaf.buffer().data();
+	for (openvdb::Index i = 0; i < openvdb::FloatTree::LeafNodeType::SIZE; ++i)
+	    add(values[i]);
+    }
+
+    void join(const ValueRange &other)
+    {
+	lowest = std::min(lowest, other.lowest);
+	highest = std::max(highest, other.highest);
+    }
+
+    void add(float value)
+    {
+	if (!std::isfinite(value))
+	    throw VdbError(RT_FIELD_STATUS_BACKEND,
+		    "grid '" + grid_name + "' has values that are not finite numbers");
+	lowest = std::min(lowest, value);
+	highest = std::max(highest, value);
+    }
+
+    float lowest = std::numeric_limits<float>::infinity();
+    float highest = -std::numeric_limits<float>::infinity();
+
+private:
+    const std::string &grid_name;
 };
-
-
-void
-append_message(struct bu_vls *messages, const std::string &message)
-{
-    if (!messages)
-	return;
-    if (bu_vls_strlen(messages))
-	bu_vls_strcat(messages, "; ");
-    bu_vls_strcat(messages, message.c_str());
-}
 
 
 void
@@ -293,236 +325,409 @@ resolve_source(const struct rt_vdb_internal *vdb, const struct db_i *dbip)
 {
     const char *source = bu_vls_cstr(&vdb->source);
     if (!source[0])
-	throw FieldError(RT_FIELD_STATUS_INVALID, "VDB source reference is empty");
+	throw VdbError(RT_FIELD_STATUS_INVALID, "no source file is set");
     if (path_is_absolute(source))
 	return source;
-    if (!dbip || !dbip->dbi_filename || !dbip->dbi_filename[0])
-	throw FieldError(RT_FIELD_STATUS_INVALID,
-		"relative VDB source requires a database filename");
 
-    char *directory = bu_path_dirname(dbip->dbi_filename);
-    std::string resolved(directory);
-    bu_free(directory, "VDB source directory");
-    if (!resolved.empty() && resolved.back() != '/' && resolved.back() != '\\')
+    std::string resolved(bu_vls_cstr(&vdb->source_dir));
+    if (dbip && dbip->dbi_filename) {
+	char *directory = bu_path_dirname(dbip->dbi_filename);
+	resolved = directory;
+	bu_free(directory, "VDB source directory");
+    }
+    if (resolved.empty())
+	throw VdbError(RT_FIELD_STATUS_INVALID,
+		"relative VDB source requires a database filename");
+    if (resolved.back() != '/' && resolved.back() != '\\')
 	resolved.push_back(BU_DIR_SEPARATOR);
     resolved.append(source);
     return resolved;
 }
 
+} /* namespace */
 
-std::array<unsigned char, SHA256_DIGEST_BYTES>
-hash_stream(std::ifstream &input)
+
+/* A file of grids, as it was when first looked at */
+class VdbFile
 {
-    Sha256 hash;
-    std::array<unsigned char, HASH_READ_BYTES> buffer = {};
-    while (input) {
-	input.read(reinterpret_cast<char *>(buffer.data()), buffer.size());
-	const std::streamsize count = input.gcount();
-	if (count > 0)
-	    hash.update(buffer.data(), static_cast<size_t>(count));
+public:
+    /* A grid that holds single numbers; the name tells it from all others */
+    struct Entry {
+	std::string name;
+	enum rt_field_semantic semantic;
+    };
+
+    VdbFile(const std::string &file_path, const FileState &present_state);
+
+    const Entry &find(const std::string &name) const;
+    openvdb::FloatGrid::Ptr read(const std::string &name) const;
+    void check_digest(const unsigned char *expected) const;
+
+    const FileState state;
+    std::vector<Entry> entries;		/* in order of name */
+    mutable VdbCache<std::string, VdbGrid> grids;
+    /* By name of the grid, lo and hi */
+    mutable VdbCache<std::tuple<std::string, fastf_t, fastf_t>, VdbOutline, std::shared_ptr> outlines;
+
+private:
+    void open(openvdb::io::File &archive) const;
+
+    std::string path;
+    mutable std::mutex digest_mutex;
+    mutable std::unique_ptr<const Digest> digest;
+};
+
+
+VdbFile::VdbFile(const std::string &file_path, const FileState &present_state) :
+    state(present_state), path(file_path)
+{
+    openvdb::io::File archive(path);
+    open(archive);
+    for (auto name = archive.beginName(); name != archive.endName(); ++name) {
+	const openvdb::GridBase::Ptr grid = archive.readGridMetadata(*name);
+	if (grid->isType<openvdb::FloatGrid>())
+	    entries.push_back({*name, grid_semantic(*grid)});
     }
-    if (!input.eof())
-	throw FieldError(RT_FIELD_STATUS_BACKEND, "failed while reading VDB source digest");
-    return hash.finish();
-}
-
-
-bool
-digest_matches(const std::array<unsigned char, SHA256_DIGEST_BYTES> &actual,
-	const unsigned char *expected)
-{
-    unsigned int difference = 0;
-    for (size_t i = 0; i < actual.size(); ++i)
-	difference |= static_cast<unsigned int>(actual[i] ^ expected[i]);
-    return difference == 0;
-}
-
-
-openvdb::FloatGrid::Ptr
-select_float_grid(const openvdb::GridPtrVec &grids, const char *requested_name)
-{
-    openvdb::GridBase::Ptr selected;
-    if (requested_name && requested_name[0]) {
-	for (const openvdb::GridBase::Ptr &candidate : grids) {
-	    if (candidate && candidate->getName() == requested_name) {
-		selected = candidate;
-		break;
-	    }
-	}
-	if (!selected)
-	    throw FieldError(RT_FIELD_STATUS_BACKEND, "requested VDB grid was not found");
-    } else {
-	for (const openvdb::GridBase::Ptr &candidate : grids) {
-	    if (!candidate || !candidate->isType<openvdb::FloatGrid>())
-		continue;
-	    if (selected)
-		throw FieldError(RT_FIELD_STATUS_INVALID,
-			"multiple FloatGrids require an explicit grid name");
-	    selected = candidate;
-	}
-    }
-
-    if (!selected)
-	throw FieldError(RT_FIELD_STATUS_UNSUPPORTED, "VDB source contains no FloatGrid");
-    openvdb::FloatGrid::Ptr grid = openvdb::gridPtrCast<openvdb::FloatGrid>(selected);
-    if (!grid)
-	throw FieldError(RT_FIELD_STATUS_UNSUPPORTED, "selected VDB grid is not a FloatGrid");
-    return grid;
-}
-
-
-openvdb::FloatGrid::Ptr
-load_float_grid_from_stream(std::ifstream &input, const char *requested_name)
-{
-    input.clear();
-    input.seekg(0, std::ios::beg);
-    if (!input)
-	throw FieldError(RT_FIELD_STATUS_BACKEND, "could not rewind VDB source after hashing");
-
-    // OpenVDB 14 removed delayed loading; older versions need the explicit opt-out.
-#if OPENVDB_LIBRARY_MAJOR_VERSION_NUMBER >= 14
-    openvdb::io::Stream archive(input);
-#else
-    openvdb::io::Stream archive(input, false);
-#endif
-    openvdb::GridPtrVecPtr grids = archive.getGrids();
-    if (!grids)
-	throw FieldError(RT_FIELD_STATUS_BACKEND, "VDB source contains no grids");
-    return select_float_grid(*grids, requested_name);
-}
-
-
-openvdb::FloatGrid::Ptr
-load_float_grid_from_file(const std::string &filename, const char *requested_name)
-{
-    openvdb::io::File file(filename);
-#if OPENVDB_LIBRARY_MAJOR_VERSION_NUMBER >= 14
-    file.open();
-#else
-    file.open(false);
-#endif
-
-    openvdb::GridBase::Ptr selected;
-    if (requested_name && requested_name[0]) {
-	selected = file.readGrid(requested_name);
-    } else {
-	bool found_float_grid = false;
-	std::string only_float_grid;
-	for (auto name = file.beginName(); name != file.endName(); ++name) {
-	    const std::string candidate = name.gridName();
-	    openvdb::GridBase::Ptr metadata = file.readGridMetadata(candidate);
-	    if (!metadata || !metadata->isType<openvdb::FloatGrid>())
-		continue;
-	    if (found_float_grid)
-		throw FieldError(RT_FIELD_STATUS_INVALID,
-			"multiple FloatGrids require an explicit grid name");
-	    found_float_grid = true;
-	    only_float_grid = candidate;
-	}
-	if (found_float_grid)
-	    selected = file.readGrid(only_float_grid);
-    }
-    file.close();
-
-    if (!selected)
-	throw FieldError(RT_FIELD_STATUS_UNSUPPORTED, "VDB source contains no FloatGrid");
-    openvdb::FloatGrid::Ptr grid = openvdb::gridPtrCast<openvdb::FloatGrid>(selected);
-    if (!grid)
-	throw FieldError(RT_FIELD_STATUS_UNSUPPORTED, "selected VDB grid is not a FloatGrid");
-    return grid;
-}
-
-
-openvdb::FloatGrid::Ptr
-load_float_grid(const std::string &filename, const struct rt_vdb_internal *vdb)
-{
-    const char *requested_name = bu_vls_cstr(&vdb->grid);
-    if (!vdb->digest_present)
-	return load_float_grid_from_file(filename, requested_name);
-
-    std::ifstream input(filename, std::ios::binary);
-    if (!input)
-	throw FieldError(RT_FIELD_STATUS_BACKEND, "could not open VDB source");
-    const std::array<unsigned char, SHA256_DIGEST_BYTES> actual = hash_stream(input);
-    if (!digest_matches(actual, vdb->digest))
-	throw FieldError(RT_FIELD_STATUS_BACKEND, "VDB source SHA-256 does not match manifest");
-    return load_float_grid_from_stream(input, requested_name);
-}
-
-
-TraversalGrid::Ptr
-make_traversal_grid(const openvdb::FloatGrid &grid,
-	rt_vdb_interpolation interpolation)
-{
-    TraversalGrid::Ptr traversal = TraversalGrid::create(false);
-    traversal->tree().topologyUnion(grid.tree(), true);
-    if (interpolation == RT_VDB_INTERP_LINEAR) {
-	/* A trilinear sample uses all eight cell corners.  Vertex-neighbor
-	 * dilation therefore covers the full interpolation footprint. */
-	openvdb::tools::dilateActiveValues(
-		traversal->tree(), LINEAR_DILATION,
-		openvdb::tools::NN_FACE_EDGE_VERTEX,
-		openvdb::tools::PRESERVE_TILES);
-    }
-    traversal->setTransform(openvdb::math::Transform::createLinearTransform(1.0));
-    return traversal;
-}
-
-
-fastf_t
-validate_values(const openvdb::FloatGrid &grid, rt_vdb_mode mode)
-{
-    if (!std::isfinite(grid.background()))
-	throw FieldError(RT_FIELD_STATUS_BACKEND, "selected FloatGrid has a non-finite background");
-    if (mode == RT_VDB_MODE_MEDIUM && grid.background() != 0.0f)
-	throw FieldError(RT_FIELD_STATUS_BACKEND,
-		"bounded medium traversal requires a zero grid background");
-
-    double majorant = 0.0;
-    for (auto value = grid.tree().cbeginValueOn(); value; ++value) {
-	if (!std::isfinite(*value))
-	    throw FieldError(RT_FIELD_STATUS_BACKEND,
-		    "selected FloatGrid has a non-finite active value");
-	if (mode == RT_VDB_MODE_MEDIUM && *value < 0.0f)
-	    throw FieldError(RT_FIELD_STATUS_BACKEND,
-		    "density grids cannot contain negative active values");
-	majorant = std::max(majorant, static_cast<double>(*value));
-    }
-    for (auto value = grid.tree().cbeginValueOff(); value; ++value) {
-	if (!std::isfinite(*value))
-	    throw FieldError(RT_FIELD_STATUS_BACKEND,
-		    "selected FloatGrid has a non-finite inactive value");
-	if (mode == RT_VDB_MODE_MEDIUM && *value != 0.0f)
-	    throw FieldError(RT_FIELD_STATUS_BACKEND,
-		    "bounded medium traversal requires every inactive value to be zero");
-    }
-
-    return mode == RT_VDB_MODE_MEDIUM ? static_cast<fastf_t>(majorant) :
-	RT_FIELD_MAJORANT_UNAVAILABLE;
+    if (entries.empty())
+	throw VdbError(RT_FIELD_STATUS_UNSUPPORTED,
+		"VDB file " + path + " contains no FloatGrid");
 }
 
 
 void
-support_bounds(const openvdb::CoordBBox &active,
-	rt_vdb_interpolation interpolation,
-	openvdb::Vec3d &minimum, openvdb::Vec3d &maximum)
+VdbFile::open(openvdb::io::File &archive) const
 {
-    minimum = active.min().asVec3d();
-    maximum = active.max().asVec3d();
-    if (interpolation == RT_VDB_INTERP_NEAREST) {
-	minimum -= openvdb::Vec3d(0.5);
-	maximum += openvdb::Vec3d(0.5);
-    } else {
-	minimum -= openvdb::Vec3d(1.0);
-	maximum += openvdb::Vec3d(1.0);
+    // OpenVDB 14 removed delayed loading; older versions need the explicit opt-out.
+#if OPENVDB_LIBRARY_MAJOR_VERSION_NUMBER >= 14
+    archive.open();
+#else
+    archive.open(false);
+#endif
+}
+
+
+/* Look up a grid, where an empty name asks for the only one */
+const VdbFile::Entry &
+VdbFile::find(const std::string &name) const
+{
+    if (name.empty() && entries.size() == 1)
+	return entries.front();
+
+    std::string known;
+    for (const Entry &entry : entries) {
+	if (entry.name == name)
+	    return entry;
+	known += " '" + entry.name + "'";
     }
+    throw VdbError(RT_FIELD_STATUS_INVALID, (name.empty() ?
+	    "a grid must be named because the VDB file has several:" :
+	    "FloatGrid '" + name + "' is not in the VDB file, which has:") + known);
+}
+
+
+openvdb::FloatGrid::Ptr
+VdbFile::read(const std::string &name) const
+{
+    /* Grids are read when first used, which can be long after the listing */
+    if (file_state(path) != state)
+	throw VdbError(RT_FIELD_STATUS_BACKEND,
+		"VDB file " + path + " changed while it was in use");
+
+    openvdb::io::File archive(path);
+    open(archive);
+    return openvdb::gridPtrCast<openvdb::FloatGrid>(archive.readGrid(name));
+}
+
+
+void
+VdbFile::check_digest(const unsigned char *expected) const
+{
+    std::lock_guard<std::mutex> guard(digest_mutex);
+    if (!digest)
+	digest = std::make_unique<const Digest>(hash_file(path));
+    if (!std::equal(digest->begin(), digest->end(), expected))
+	throw VdbError(RT_FIELD_STATUS_BACKEND,
+		"VDB file " + path + " does not match the object's SHA-256 digest");
+}
+
+
+namespace {
+
+std::shared_ptr<const VdbFile>
+open_file(const struct rt_vdb_internal *vdb, const struct db_i *dbip)
+{
+    /* Every file stays known until it changes, and its outlines with it */
+    static std::mutex mutex;
+    static std::map<std::string, std::shared_ptr<const VdbFile>> files;
+
+    initialize_openvdb();
+    const std::string path = resolve_source(vdb, dbip);
+    const FileState state = file_state(path);
+    std::shared_ptr<const VdbFile> file;
+    {
+	std::lock_guard<std::mutex> guard(mutex);
+	std::shared_ptr<const VdbFile> &latest = files[path];
+	if (!latest || latest->state != state)
+	    latest = std::make_shared<const VdbFile>(path, state);
+	file = latest;
+    }
+    if (vdb->digest_present)
+	file->check_digest(vdb->digest);
+    return file;
+}
+
+
+std::shared_ptr<const VdbGrid>
+read_grid(const std::shared_ptr<const VdbFile> &file, const std::string &name)
+{
+    return file->grids.get(name, [&]() {
+	return std::make_shared<const VdbGrid>(file, name, file->read(name));
+    });
+}
+
+} /* namespace */
+
+
+void
+vdb_append_message(struct bu_vls *messages, const std::string &message)
+{
+    if (!messages)
+	return;
+    if (bu_vls_strlen(messages))
+	bu_vls_strcat(messages, "; ");
+    bu_vls_strcat(messages, message.c_str());
+}
+
+
+VdbGrid::VdbGrid(const std::shared_ptr<const VdbFile> &source,
+	const std::string &grid_name, const openvdb::FloatGrid::ConstPtr &grid) :
+    name(grid_name), values(grid), file(source)
+{
+    if (!values->transform().isLinear())
+	throw VdbError(RT_FIELD_STATUS_UNSUPPORTED,
+		"grid '" + name + "' is placed by a transform that is not linear");
+    if (values->empty())
+	throw VdbError(RT_FIELD_STATUS_INVALID, "grid '" + name + "' is empty");
+
+    ValueRange range(name);
+    /* Values at the edge of what is stored blend into this one */
+    range.add(values->background());
+    auto tile = values->tree().cbeginValueAll();
+    tile.setMaxDepth(openvdb::FloatTree::ValueAllCIter::LEAF_DEPTH - 1);
+    for (; tile; ++tile)
+	range.add(*tile);
+    openvdb::tree::LeafManager<const openvdb::FloatTree> leaves(values->tree());
+    leaves.reduce(range);
+    lowest = range.lowest;
+    highest = range.highest;
+}
+
+
+std::shared_ptr<const VdbGrid>
+vdb_grid(const struct rt_vdb_internal *vdb, const struct db_i *dbip)
+{
+    const std::shared_ptr<const VdbFile> file = open_file(vdb, dbip);
+    return read_grid(file, file->find(bu_vls_cstr(&vdb->grid)).name);
+}
+
+
+std::shared_ptr<const VdbOutline>
+vdb_outline(const struct rt_vdb_internal *vdb)
+{
+    const std::shared_ptr<const VdbFile> file = open_file(vdb, NULL);
+    const std::string &name = file->find(bu_vls_cstr(&vdb->grid)).name;
+    return file->outlines.get({name, vdb->lo, vdb->hi}, [&]() {
+	return std::make_shared<const VdbOutline>(VdbSolid(read_grid(file, name), vdb).outline());
+    });
+}
+
+
+VdbPlacement::VdbPlacement(const std::shared_ptr<const VdbGrid> &vdb_grid,
+	const mat_t grid2model) :
+    grid(vdb_grid)
+{
+    /* OpenVDB multiplies row vectors, so its matrix is the transpose of ours */
+    const openvdb::Mat4d index2grid =
+	grid->values->transform().baseMap()->getAffineMap()->getMat4();
+    mat_t to_grid;
+    for (int row = 0; row < 4; ++row)
+	for (int column = 0; column < 4; ++column)
+	    to_grid[4 * row + column] = index2grid(column, row);
+
+    bn_mat_mul(index2model, grid2model, to_grid);
+    if (!bn_mat_inverse(model2index, index2model))
+	throw VdbError(RT_FIELD_STATUS_INVALID,
+		"the transform of grid '" + grid->name + "' cannot be inverted");
+    /* The inverse of an affine map is affine.  Rounding left in this row would
+     * misplace points in proportion to their distance. */
+    VSETALL(&model2index[12], 0.0);
 }
 
 
 openvdb::Vec3d
-to_vec3(const fastf_t value[3])
+VdbPlacement::point_to_index(const point_t point) const
 {
-    return openvdb::Vec3d(value[0], value[1], value[2]);
+    point_t index;
+    MAT4X3PNT(index, model2index, point);
+    return openvdb::Vec3d(index);
+}
+
+
+openvdb::Vec3d
+VdbPlacement::vector_to_index(const vect_t vector) const
+{
+    vect_t index;
+    MAT4X3VEC(index, model2index, vector);
+    return openvdb::Vec3d(index);
+}
+
+
+void
+VdbPlacement::normal_to_model(vect_t normal, const openvdb::Vec3d &index_normal) const
+{
+    const vect_t index = {index_normal[0], index_normal[1], index_normal[2]};
+    VEC3X4MAT(normal, index, model2index);
+}
+
+
+namespace {
+
+/* An object as a field: its own grid is channel 0, and the others follow in
+ * order of name.  The object's solid tells where the field is. */
+class OpenVdbField
+{
+public:
+    OpenVdbField(const struct rt_vdb_internal *vdb, const struct db_i *dbip) :
+	solid(vdb_grid(vdb, dbip), vdb), file(open_file(vdb, dbip))
+    {
+	entries.push_back(file->find(solid.placement.grid->name));
+	for (const VdbFile::Entry &entry : file->entries) {
+	    if (entry.name != entries.front().name)
+		entries.push_back(entry);
+	}
+	placements.resize(entries.size());
+	placements.front() = std::make_shared<const VdbPlacement>(solid.placement);
+	MAT_COPY(grid2model, vdb->grid2model);
+    }
+
+    std::vector<struct rt_field_channel> channels() const
+    {
+	std::vector<struct rt_field_channel> descriptions;
+	for (const VdbFile::Entry &entry : entries) {
+	    struct rt_field_channel description = {};
+	    /* Files may leave a grid unnamed, but channels need a name */
+	    bu_strlcpy(description.name, entry.name.empty() ? "unnamed" : entry.name.c_str(),
+		    sizeof(description.name));
+	    description.components = RT_FIELD_COMPONENTS_SCALAR;
+	    description.semantic = entry.semantic;
+	    descriptions.push_back(description);
+	}
+	return descriptions;
+    }
+
+    /* Grid of a channel, read when first asked for */
+    std::shared_ptr<const VdbPlacement> channel(size_t index) const
+    {
+	std::lock_guard<std::mutex> guard(mutex);
+	std::shared_ptr<const VdbPlacement> &placement = placements[index];
+	if (!placement)
+	    placement = std::make_shared<const VdbPlacement>(
+		    read_grid(file, entries[index].name), grid2model);
+	return placement;
+    }
+
+    VdbSolid solid;
+
+private:
+    std::shared_ptr<const VdbFile> file;
+    std::vector<VdbFile::Entry> entries;	/* by channel */
+    mat_t grid2model;
+    mutable std::mutex mutex;
+    mutable std::vector<std::shared_ptr<const VdbPlacement>> placements;	/* by channel */
+};
+
+
+/* What one thread needs to look up the values of a channel */
+struct ChannelReader {
+    explicit ChannelReader(const std::shared_ptr<const VdbPlacement> &channel) :
+	placement(channel),
+	values(channel->grid->values->getConstUnsafeAccessor())
+    {
+    }
+
+    fastf_t majorant() const
+    {
+	return std::max(0.0f, placement->grid->highest);
+    }
+
+    std::shared_ptr<const VdbPlacement> placement;
+    /* Not registered with the tree, which never changes */
+    openvdb::FloatGrid::ConstUnsafeAccessor values;
+};
+
+
+class OpenVdbCursor
+{
+public:
+    explicit OpenVdbCursor(const OpenVdbField &vdb_field) : field(vdb_field)
+    {
+    }
+
+    ChannelReader &reader(size_t channel)
+    {
+	if (channel >= readers.size())
+	    readers.resize(channel + 1);
+	if (!readers[channel])
+	    readers[channel] = std::make_unique<ChannelReader>(field.channel(channel));
+	return *readers[channel];
+    }
+
+    void set_ray(size_t channel, const struct xray *ray);
+    bool next_span(struct rt_field_span *span);
+
+private:
+    const OpenVdbField &field;
+    std::vector<std::unique_ptr<ChannelReader>> readers;	/* by channel */
+
+    std::vector<VdbSpan> spans;
+    size_t next = 0;
+    fastf_t t_min = 0.0;
+    fastf_t t_max = 0.0;
+    fastf_t nominal_step = 0.0;
+    fastf_t majorant = 0.0;
+};
+
+
+void
+OpenVdbCursor::set_ray(size_t channel, const struct xray *ray)
+{
+    const ChannelReader &values = reader(channel);
+    const openvdb::Vec3d direction = values.placement->vector_to_index(ray->r_dir);
+
+    spans = field.solid.spans(ray->r_pt, ray->r_dir, ray->r_min, ray->r_max);
+    next = 0;
+    t_min = ray->r_min;
+    t_max = ray->r_max;
+    /* As far as the ray gets while it passes one voxel */
+    nominal_step = MAGNITUDE(ray->r_dir) / openvdb::math::Max(
+	    std::abs(direction[0]), std::abs(direction[1]), std::abs(direction[2]));
+    majorant = values.majorant();
+}
+
+
+bool
+OpenVdbCursor::next_span(struct rt_field_span *span)
+{
+    while (next < spans.size()) {
+	const VdbSpan &inside = spans[next++];
+	span->t0 = std::max(inside.t0, t_min);
+	span->t1 = std::min(inside.t1, t_max);
+	span->nominal_step = nominal_step;
+	span->majorant = majorant;
+	if (span->t0 < span->t1)
+	    return true;
+    }
+    return false;
 }
 
 
@@ -534,95 +739,12 @@ finite_vec3(const fastf_t value[3])
 }
 
 
-openvdb::Vec3d
-transform_point(const mat_t matrix, const openvdb::Vec3d &point)
-{
-    point_t input = {point[0], point[1], point[2]};
-    point_t output;
-    MAT4X3PNT(output, matrix, input);
-    return openvdb::Vec3d(output[0], output[1], output[2]);
-}
-
-
-openvdb::Vec3d
-transform_vector(const mat_t matrix, const openvdb::Vec3d &vector)
-{
-    vect_t input = {vector[0], vector[1], vector[2]};
-    vect_t output;
-    MAT4X3VEC(output, matrix, input);
-    return openvdb::Vec3d(output[0], output[1], output[2]);
-}
-
-
-void
-model_bounds(const OpenVdbField &field, point_t minimum, point_t maximum)
-{
-    VSETALL(minimum, std::numeric_limits<fastf_t>::infinity());
-    VSETALL(maximum, -std::numeric_limits<fastf_t>::infinity());
-    for (size_t mask = 0; mask < 8; ++mask) {
-	const openvdb::Vec3d index(
-		(mask & 1u) ? field.support_max[0] : field.support_min[0],
-		(mask & 2u) ? field.support_max[1] : field.support_min[1],
-		(mask & 4u) ? field.support_max[2] : field.support_min[2]);
-	const openvdb::Vec3d vdb_world = field.grid->indexToWorld(index);
-	const openvdb::Vec3d model = transform_point(field.vdb_to_model, vdb_world);
-	if (!std::isfinite(model[0]) || !std::isfinite(model[1]) ||
-		!std::isfinite(model[2]))
-	    throw FieldError(RT_FIELD_STATUS_BACKEND,
-		    "VDB transform produced non-finite model bounds");
-	for (size_t axis = 0; axis < 3; ++axis) {
-	    minimum[axis] = std::min(minimum[axis], static_cast<fastf_t>(model[axis]));
-	    maximum[axis] = std::max(maximum[axis], static_cast<fastf_t>(model[axis]));
-	}
-    }
-}
-
-
-bool
-clip_axis(double origin, double direction, double minimum, double maximum,
-	double &t0, double &t1)
-{
-    if (direction == 0.0)
-	return origin >= minimum && origin <= maximum;
-
-    double near_time = (minimum - origin) / direction;
-    double far_time = (maximum - origin) / direction;
-    if (near_time > far_time)
-	std::swap(near_time, far_time);
-    t0 = std::max(t0, near_time);
-    t1 = std::min(t1, far_time);
-    return t0 < t1;
-}
-
-
-bool
-clip_ray(const openvdb::Vec3d &origin, const openvdb::Vec3d &direction,
-	const openvdb::Vec3d &minimum, const openvdb::Vec3d &maximum,
-	double &t0, double &t1)
-{
-    for (size_t axis = 0; axis < 3; ++axis) {
-	if (!clip_axis(origin[axis], direction[axis], minimum[axis],
-		maximum[axis], t0, t1))
-	    return false;
-    }
-    return t0 < t1;
-}
-
-
 enum rt_field_status
 cursor_open(const void *field_data, void **cursor_data)
 {
-    if (!field_data || !cursor_data)
-	return RT_FIELD_STATUS_INVALID;
-    *cursor_data = nullptr;
-
-    try {
-	*cursor_data = new OpenVdbCursor(
-		*static_cast<const OpenVdbField *>(field_data));
-	return RT_FIELD_STATUS_OK;
-    } catch (...) {
-	return RT_FIELD_STATUS_BACKEND;
-    }
+    return vdb_guard(NULL, [&]() {
+	*cursor_data = new OpenVdbCursor(*static_cast<const OpenVdbField *>(field_data));
+    });
 }
 
 
@@ -634,228 +756,71 @@ cursor_close(const void *, void *cursor_data)
 
 
 enum rt_field_status
-set_ray(const void *field_data, void *cursor_data, size_t channel_index,
-	const struct xray *ray)
+set_ray(const void *, void *cursor_data, size_t channel, const struct xray *ray)
 {
-    if (!field_data || !cursor_data || !ray || channel_index != DENSITY_CHANNEL)
-	return RT_FIELD_STATUS_INVALID;
     if (!finite_vec3(ray->r_pt) || !finite_vec3(ray->r_dir) ||
-	std::isnan(ray->r_min) || std::isnan(ray->r_max) ||
-	ray->r_min > ray->r_max)
+	    ZERO(MAGSQ(ray->r_dir)))
 	return RT_FIELD_STATUS_INVALID;
-
-    const OpenVdbField &field = *static_cast<const OpenVdbField *>(field_data);
-    OpenVdbCursor &cursor = *static_cast<OpenVdbCursor *>(cursor_data);
-    cursor.ray_has_spans = false;
-    cursor.ray_offset = 0.0;
-    cursor.nominal_step = 0.0;
-    const openvdb::Vec3d model_origin = to_vec3(ray->r_pt);
-    const openvdb::Vec3d model_direction = to_vec3(ray->r_dir);
-    if (!(model_direction.lengthSqr() > 0.0))
-	return RT_FIELD_STATUS_INVALID;
-    /* Active topology is complete support only for bounded media.  Level-set
-     * and isovalue grids may have meaningful inactive tiles, so sampling is
-     * supported for them but sparse ray traversal is not yet advertised. */
-    if (field.mode != RT_VDB_MODE_MEDIUM)
-	return RT_FIELD_STATUS_UNSUPPORTED;
-    if (ray->r_min == ray->r_max)
-	return RT_FIELD_STATUS_OK;
-
-    try {
-	const openvdb::Vec3d vdb_origin =
-	    transform_point(field.model_to_vdb, model_origin);
-	const openvdb::Vec3d vdb_direction =
-	    transform_vector(field.model_to_vdb, model_direction);
-	const openvdb::math::MapBase::ConstPtr map =
-	    field.grid->transform().baseMap();
-	const openvdb::Vec3d index_origin = map->applyInverseMap(vdb_origin);
-	const openvdb::Vec3d index_direction =
-	    map->applyInverseJacobian(vdb_direction);
-
-	double clipped_min = ray->r_min;
-	double clipped_max = ray->r_max;
-	cursor.ray_has_spans = clip_ray(index_origin, index_direction,
-		field.support_min, field.support_max,
-		clipped_min, clipped_max);
-	cursor.ray_offset = clipped_min;
-
-	const double max_component = std::max({
-		std::abs(index_direction[0]), std::abs(index_direction[1]),
-		std::abs(index_direction[2])});
-	if (!(max_component > 0.0) || !std::isfinite(max_component))
-	    return RT_FIELD_STATUS_INVALID;
-	cursor.nominal_step = model_direction.length() / max_component;
-	if (!(cursor.nominal_step > 0.0) || !std::isfinite(cursor.nominal_step))
-	    return RT_FIELD_STATUS_INVALID;
-
-	if (!cursor.ray_has_spans)
-	    return RT_FIELD_STATUS_OK;
-	openvdb::Vec3d clipped_origin =
-	    index_origin + index_direction * clipped_min;
-	clipped_origin += openvdb::Vec3d(field.traversal_offset);
-	const Ray index_ray(clipped_origin, index_direction, 0.0,
-		clipped_max - clipped_min);
-	cursor.ray_has_spans = cursor.intersector.setIndexRay(index_ray);
-	return RT_FIELD_STATUS_OK;
-    } catch (...) {
-	cursor.ray_has_spans = false;
-	return RT_FIELD_STATUS_BACKEND;
-    }
+    return vdb_guard(NULL, [&]() {
+	static_cast<OpenVdbCursor *>(cursor_data)->set_ray(channel, ray);
+    });
 }
 
 
 enum rt_field_status
-next_span(const void *field_data, void *cursor_data,
-	struct rt_field_span *span)
+next_span(const void *, void *cursor_data, struct rt_field_span *span)
 {
-    if (!field_data || !cursor_data || !span)
-	return RT_FIELD_STATUS_INVALID;
-
-    const OpenVdbField &field = *static_cast<const OpenVdbField *>(field_data);
-    OpenVdbCursor &cursor = *static_cast<OpenVdbCursor *>(cursor_data);
-    if (!cursor.ray_has_spans)
-	return RT_FIELD_STATUS_END;
-
-    try {
-	double t0 = 0.0;
-	double t1 = 0.0;
-	if (!cursor.intersector.march(t0, t1)) {
-	    cursor.ray_has_spans = false;
-	    return RT_FIELD_STATUS_END;
-	}
-	span->t0 = cursor.ray_offset + t0;
-	span->t1 = cursor.ray_offset + t1;
-	span->nominal_step = cursor.nominal_step;
-	span->majorant = field.majorant;
-	return RT_FIELD_STATUS_OK;
-    } catch (...) {
-	cursor.ray_has_spans = false;
-	return RT_FIELD_STATUS_BACKEND;
-    }
+    return static_cast<OpenVdbCursor *>(cursor_data)->next_span(span) ?
+	RT_FIELD_STATUS_OK : RT_FIELD_STATUS_END;
 }
 
 
+/* Hand action the cell around a point and the point's place within it */
+template <typename Action>
 enum rt_field_status
-sample_scalar(const void *field_data, void *cursor_data,
-	size_t channel_index, const point_t point, fastf_t *value)
+look_up(void *cursor_data, size_t channel, const point_t point, Action action)
 {
-    if (!field_data || !cursor_data || !point || !value ||
-	channel_index != DENSITY_CHANNEL)
-	return RT_FIELD_STATUS_INVALID;
-    *value = 0.0;
     if (!finite_vec3(point))
 	return RT_FIELD_STATUS_INVALID;
-
-    const OpenVdbField &field = *static_cast<const OpenVdbField *>(field_data);
-    OpenVdbCursor &cursor = *static_cast<OpenVdbCursor *>(cursor_data);
-    try {
-	const openvdb::Vec3d vdb_world =
-	    transform_point(field.model_to_vdb, to_vec3(point));
-	const openvdb::Vec3d index = field.grid->worldToIndex(vdb_world);
-	double sampled_value = 0.0;
-	if (field.interpolation == RT_VDB_INTERP_NEAREST)
-	    sampled_value = openvdb::tools::PointSampler::sample(cursor.accessor, index);
-	else
-	    sampled_value = openvdb::tools::BoxSampler::sample(cursor.accessor, index);
-	if (!std::isfinite(sampled_value))
-	    return RT_FIELD_STATUS_BACKEND;
-	*value = static_cast<fastf_t>(sampled_value);
-	return RT_FIELD_STATUS_OK;
-    } catch (...) {
-	return RT_FIELD_STATUS_BACKEND;
-    }
+    return vdb_guard(NULL, [&]() {
+	const ChannelReader &reader =
+	    static_cast<OpenVdbCursor *>(cursor_data)->reader(channel);
+	const openvdb::Vec3d index = reader.placement->point_to_index(point);
+	const openvdb::Coord cell = openvdb::Coord::floor(index);
+	action(*reader.placement, VdbCell(reader.values, cell), index - cell.asVec3d());
+    });
 }
 
 
 enum rt_field_status
-sample_vec3(const void *, void *, size_t, const point_t, vect_t)
+sample_scalar(const void *, void *cursor_data, size_t channel,
+	const point_t point, fastf_t *value)
 {
-    return RT_FIELD_STATUS_UNSUPPORTED;
+    return look_up(cursor_data, channel, point,
+	    [&](const VdbPlacement &, const VdbCell &cell, const openvdb::Vec3d &place) {
+		*value = cell.value(place);
+	    });
 }
 
 
 enum rt_field_status
-gradient_scalar(const void *field_data, void *cursor_data,
-	size_t channel_index, const point_t point, vect_t gradient)
+gradient_scalar(const void *, void *cursor_data, size_t channel,
+	const point_t point, vect_t gradient)
 {
-    if (!field_data || !cursor_data || !point || !gradient ||
-	channel_index != DENSITY_CHANNEL)
-	return RT_FIELD_STATUS_INVALID;
-    VSETALL(gradient, 0.0);
-    if (!finite_vec3(point))
-	return RT_FIELD_STATUS_INVALID;
-
-    const OpenVdbField &field = *static_cast<const OpenVdbField *>(field_data);
-    if (field.interpolation == RT_VDB_INTERP_NEAREST)
-	return RT_FIELD_STATUS_UNSUPPORTED;
-    OpenVdbCursor &cursor = *static_cast<OpenVdbCursor *>(cursor_data);
-    try {
-	const openvdb::Vec3d vdb_world =
-	    transform_point(field.model_to_vdb, to_vec3(point));
-	const openvdb::Vec3d index = field.grid->worldToIndex(vdb_world);
-	const openvdb::Coord base = openvdb::Coord::floor(index);
-	const openvdb::Vec3d weight = index - base.asVec3d();
-	float values[2][2][2];
-	openvdb::tools::BoxSampler::getValues(values, cursor.accessor, base);
-
-	const double one_x = 1.0 - weight[0];
-	const double one_y = 1.0 - weight[1];
-	const double one_z = 1.0 - weight[2];
-	openvdb::Vec3d index_gradient(0.0);
-	for (size_t y = 0; y < 2; ++y) {
-	    const double wy = y ? weight[1] : one_y;
-	    for (size_t z = 0; z < 2; ++z) {
-		const double wz = z ? weight[2] : one_z;
-		index_gradient[0] +=
-		    (values[1][y][z] - values[0][y][z]) * wy * wz;
-	    }
-	}
-	for (size_t x = 0; x < 2; ++x) {
-	    const double wx = x ? weight[0] : one_x;
-	    for (size_t z = 0; z < 2; ++z) {
-		const double wz = z ? weight[2] : one_z;
-		index_gradient[1] +=
-		    (values[x][1][z] - values[x][0][z]) * wx * wz;
-	    }
-	}
-	for (size_t x = 0; x < 2; ++x) {
-	    const double wx = x ? weight[0] : one_x;
-	    for (size_t y = 0; y < 2; ++y) {
-		const double wy = y ? weight[1] : one_y;
-		index_gradient[2] +=
-		    (values[x][y][1] - values[x][y][0]) * wx * wy;
-	    }
-	}
-
-	const openvdb::Vec3d vdb_gradient =
-	    field.grid->transform().baseMap()->applyIJT(index_gradient, index);
-	vect_t vdb_gradient_array = {
-	    vdb_gradient[0], vdb_gradient[1], vdb_gradient[2]
-	};
-	VEC3X4MAT(gradient, vdb_gradient_array, field.model_to_vdb);
-	if (!finite_vec3(gradient)) {
-	    VSETALL(gradient, 0.0);
-	    return RT_FIELD_STATUS_BACKEND;
-	}
-	return RT_FIELD_STATUS_OK;
-    } catch (...) {
-	VSETALL(gradient, 0.0);
-	return RT_FIELD_STATUS_BACKEND;
-    }
+    return look_up(cursor_data, channel, point,
+	    [&](const VdbPlacement &placement, const VdbCell &cell, const openvdb::Vec3d &place) {
+		placement.normal_to_model(gradient, cell.gradient(place));
+	    });
 }
 
 
 enum rt_field_status
-scalar_majorant(const void *field_data, size_t channel_index,
-	fastf_t *majorant)
+scalar_majorant(const void *field_data, size_t channel, fastf_t *majorant)
 {
-    if (!field_data || !majorant || channel_index != DENSITY_CHANNEL)
-	return RT_FIELD_STATUS_INVALID;
-    const OpenVdbField &field = *static_cast<const OpenVdbField *>(field_data);
-    if (field.majorant < 0.0)
-	return RT_FIELD_STATUS_UNSUPPORTED;
-    *majorant = field.majorant;
-    return RT_FIELD_STATUS_OK;
+    return vdb_guard(NULL, [&]() {
+	*majorant = ChannelReader(
+		static_cast<const OpenVdbField *>(field_data)->channel(channel)).majorant();
+    });
 }
 
 
@@ -866,37 +831,17 @@ destroy(void *field_data)
 }
 
 
-const struct rt_field_ops &
-openvdb_ops()
-{
-    static const struct rt_field_ops operations = {
-	cursor_open,
-	cursor_close,
-	set_ray,
-	next_span,
-	sample_scalar,
-	sample_vec3,
-	gradient_scalar,
-	scalar_majorant,
-	destroy
-    };
-    return operations;
-}
-
-
-enum rt_field_semantic
-field_semantic(rt_vdb_mode mode)
-{
-    switch (mode) {
-	case RT_VDB_MODE_MEDIUM:
-	    return RT_FIELD_SEMANTIC_DENSITY;
-	case RT_VDB_MODE_LEVEL_SET:
-	    return RT_FIELD_SEMANTIC_SIGNED_DISTANCE;
-	case RT_VDB_MODE_ISOVALUE:
-	    return RT_FIELD_SEMANTIC_UNSPECIFIED;
-    }
-    return RT_FIELD_SEMANTIC_UNSPECIFIED;
-}
+const struct rt_field_ops operations = {
+    cursor_open,
+    cursor_close,
+    set_ray,
+    next_span,
+    sample_scalar,
+    NULL /* sample_vec3 */,
+    gradient_scalar,
+    scalar_majorant,
+    destroy
+};
 
 } /* namespace */
 
@@ -907,95 +852,24 @@ rt_vdb_field_open(struct rt_field **field, const struct rt_vdb_internal *vdb,
 {
     if (!field)
 	return RT_FIELD_STATUS_INVALID;
-    *field = nullptr;
+    *field = NULL;
     if (rt_vdb_validate(vdb, messages))
 	return RT_FIELD_STATUS_INVALID;
-    if (vdb->interpolation == RT_VDB_INTERP_QUADRATIC) {
-	append_message(messages,
-		"quadratic VDB interpolation is not supported by this backend");
-	return RT_FIELD_STATUS_UNSUPPORTED;
-    }
 
-    try {
-	initialize_openvdb();
-	const std::string filename = resolve_source(vdb, dbip);
-	std::unique_ptr<OpenVdbField> data = std::make_unique<OpenVdbField>();
-	data->grid = load_float_grid(filename, vdb);
-	if (data->grid->empty())
-	    throw FieldError(RT_FIELD_STATUS_BACKEND, "selected FloatGrid is empty");
-	if (!data->grid->transform().baseMap()->isLinear())
-	    throw FieldError(RT_FIELD_STATUS_UNSUPPORTED,
-		    "nonlinear VDB grid transforms are not supported");
-
-	MAT_COPY(data->vdb_to_model, vdb->grid2model);
-	if (!bn_mat_inverse(data->model_to_vdb, data->vdb_to_model))
-	    throw FieldError(RT_FIELD_STATUS_INVALID,
-		    "VDB model transform is not invertible");
-	data->mode = vdb->mode;
-	data->interpolation = vdb->interpolation;
-	data->traversal_offset =
-	    vdb->interpolation == RT_VDB_INTERP_NEAREST ? 0.5 : 0.0;
-	data->majorant = validate_values(*data->grid, vdb->mode);
-	const openvdb::CoordBBox active =
-	    data->grid->evalActiveVoxelBoundingBox();
-	support_bounds(active, vdb->interpolation,
-		data->support_min, data->support_max);
-	data->traversal_grid =
-	    make_traversal_grid(*data->grid, vdb->interpolation);
-	data->master_intersector =
-	    std::make_unique<Intersector>(*data->traversal_grid);
-	/* OpenVDB 13's VolumeRayIntersector copy constructor copies mTmax,
-	 * while its master constructors leave that member uninitialized until
-	 * setIndexRay() succeeds.  Seed the master with a ray that starts inside
-	 * its non-empty topology bounds before cursors make shallow copies. */
-	const openvdb::CoordBBox &traversal_bounds =
-	    data->master_intersector->bbox();
-	const openvdb::Vec3d seed_origin =
-	    traversal_bounds.min().asVec3d() + openvdb::Vec3d(0.5);
-	const double seed_component = 1.0 / std::sqrt(3.0);
-	const Ray seed_ray(seed_origin,
-		openvdb::Vec3d(seed_component), 0.0, 1.0);
-	if (!data->master_intersector->setIndexRay(seed_ray))
-	    throw FieldError(RT_FIELD_STATUS_BACKEND,
-		    "could not initialize VDB traversal state");
-
-	point_t bounds_min;
-	point_t bounds_max;
-	model_bounds(*data, bounds_min, bounds_max);
-	struct rt_field_channel channel = {};
-	bu_strlcpy(channel.name, data->grid->getName().c_str(),
-		sizeof(channel.name));
-	if (!channel.name[0])
-	    bu_strlcpy(channel.name,
-		    vdb->mode == RT_VDB_MODE_MEDIUM ? "density" : "field",
-		    sizeof(channel.name));
-	channel.components = RT_FIELD_COMPONENTS_SCALAR;
-	channel.semantic = field_semantic(vdb->mode);
-
-	const struct rt_field_ops &operations = openvdb_ops();
-	const enum rt_field_status status = rt_field_backend_create(
-		field, &operations, data.get(), &channel, 1,
-		bounds_min, bounds_max);
-	if (status != RT_FIELD_STATUS_OK) {
-	    append_message(messages,
+    return vdb_guard(messages, [&]() {
+	std::unique_ptr<OpenVdbField> data = std::make_unique<OpenVdbField>(vdb, dbip);
+	const std::vector<struct rt_field_channel> channels = data->channels();
+	point_t minimum;
+	point_t maximum;
+	data->solid.bounds(minimum, maximum);
+	const enum rt_field_status status = rt_field_backend_create(field,
+		&operations, data.get(), channels.data(), channels.size(),
+		minimum, maximum);
+	if (status != RT_FIELD_STATUS_OK)
+	    throw VdbError(status,
 		    "renderer-neutral field wrapper rejected the VDB backend");
-	    return status;
-	}
 	data.release();
-	return RT_FIELD_STATUS_OK;
-    } catch (const FieldError &error) {
-	append_message(messages, error.what());
-	return error.status;
-    } catch (const std::bad_alloc &) {
-	append_message(messages, "memory allocation failed while opening VDB field");
-	return RT_FIELD_STATUS_BACKEND;
-    } catch (const std::exception &error) {
-	append_message(messages, error.what());
-	return RT_FIELD_STATUS_BACKEND;
-    } catch (...) {
-	append_message(messages, "unknown failure while opening VDB field");
-	return RT_FIELD_STATUS_BACKEND;
-    }
+    });
 }
 
 /*

@@ -303,6 +303,12 @@ brlcad_add_test(NAME rt_obj_dispatch COMMAND rt_obj_dispatch)
 brlcad_addexec(rt_eto_wireframe eto_wireframe.c "librt;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_eto_wireframe COMMAND rt_eto_wireframe)
 
+# VDB objects as solids and as fields
+brlcad_addexec(rt_vdb_shot vdb_shot.cpp "librt;libwdb;libbn;libbu;OpenVDB::openvdb;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_vdb_shot COMMAND rt_vdb_shot "${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.g")
+set_property(SOURCE vdb_shot.cpp APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG})
+distclean(${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.g ${CMAKE_CURRENT_BINARY_DIR}/vdb_shot.vdb)
+
 set(
   distcheck_files
   CMakeLists.txt
@@ -356,6 +362,7 @@ set(
   tess_timing.c
   timer.c
   tree_prune.c
+  vdb_shot.cpp
   vds_tree.c
 )
 

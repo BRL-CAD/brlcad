@@ -2699,7 +2699,7 @@ const struct rt_functab OBJ[] = {
     {
 	/* 47 */
 	RT_FUNCTAB_MAGIC, "ID_VDB", "vdb",
-	0, /* ft_use_rpp */
+	1, /* ft_use_rpp */
 	RTFUNCTAB_FUNC_PREP_CAST(rt_vdb_prep),
 	RTFUNCTAB_FUNC_SHOT_CAST(rt_vdb_shot),
 	NULL, /* print */
@@ -2710,7 +2710,7 @@ const struct rt_functab OBJ[] = {
 	NULL, /* curve */
 	NULL, /* classify */
 	RTFUNCTAB_FUNC_FREE_CAST(rt_vdb_free),
-	NULL, /* plot */
+	RTFUNCTAB_FUNC_PLOT_CAST(rt_vdb_plot),
 	NULL, /* adaptive_plot */
 	NULL, /* vshot */
 	NULL, /* tess */
