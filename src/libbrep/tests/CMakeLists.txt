@@ -5232,9 +5232,13 @@ add_exact_corpus_test(havoc 2_r.trot10 shared_bores 59 65536 TIMEOUT 300
   --require-interval 1074.2593240937838,-677.25,3652.7638875306934,0.6052941089511946,0,-0.7960019105937997,100,180.000076261)
 # Four sections retrace sampled edges of the same bore. Clipping
 # each sample separately generated hundreds of apparent crossings.
-add_exact_corpus_test(havoc 4_r.trot10 shared_bores 56 65536 TIMEOUT 300
+# The old 56-face result also lost a narrow return at each end.
+# Probe both strips halfway across their 0.000099 mm width.
+add_exact_corpus_test(havoc 4_r.trot10 shared_bores ANY 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
-  --require-distinct-corners --require-connected-fans)
+  --require-distinct-corners --require-connected-fans
+  --require-interval 864.8115329254995,-677.25,3267.3658820211585,-0.7960019804663945,0,-0.6052940170640859,100,192.360634093422
+  --require-interval 864.8115329254995,-586.75,3267.3658820211585,-0.7960019804663945,0,-0.6052940170640859,100,192.360634093422)
 
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
@@ -6420,10 +6424,14 @@ function(add_havoc_antenna_case panel_test antenna)
       --require-distinct-corners
       --require-connected-fans
       --require-trim-closure
+      ${ARGN}
   )
   set_tests_properties(${panel_test} PROPERTIES TIMEOUT 375)
 endfunction()
-add_havoc_antenna_case(brep_corpus_havoc_r.ant5_panel r.ant5)
+# The end shell and hollow beam share one support. A displaced seam
+# splits this continuous material interval into two separate hits.
+add_havoc_antenna_case(brep_corpus_havoc_r.ant5_panel r.ant5
+  --require-interval 15633.686449092111,312.70336873179502,1360.4393375199718,0.76081793152664767,0.56302731006875728,0.32273258773209257,1,4.0981736882028681)
 add_havoc_antenna_case(brep_corpus_havoc_r.ant13_union_retry r.ant13)
 
 # HRT and metaball conversion samples implicit surfaces into closed faceted

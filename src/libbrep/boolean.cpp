@@ -37941,6 +37941,72 @@ partition_new_rim(ON_SimpleArray<TrimmedFace *> &pieces, TrimmedFace &peer,
 }
 
 
+// A cut along a hole can leave a sliver narrower than the clearance
+// used to classify its interior. If the first face supports the entire
+// second solid from outside, both the exposed and the coincident parts
+// belong to the first operand. Keep its original boundary when the two
+// classifications disagree, provided the peer contributes no sheet here.
+static bool
+whole_union_support(const TrimmedFace &original, const ON_SimpleArray<TrimmedFace *> &pieces,
+    const ON_Brep &other, const ON_SimpleArray<TrimmedFace *> &peers)
+{
+    bool kept = false, dropped = false;
+    for (int i = 0; i < pieces.Count(); ++i) {
+	const auto *piece = pieces[i];
+	if (piece->m_face != original.m_face || piece->m_rev)
+	    return false;
+	if (piece->m_belong_to_final == TrimmedFace::BELONG)
+	    kept = true;
+	else if (piece->m_belong_to_final == TrimmedFace::NOT_BELONG)
+	    dropped = true;
+    }
+    if (!kept || !dropped)
+	return false;
+
+    const auto &face = *original.m_face;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(other.BoundingBox());
+    ON_Plane plane;
+    if (!(roundoff > 0.0 && roundoff < BOOLEAN_REFINED_TRIM_TOL) ||
+	!face.SurfaceOf()->IsPlanar(&plane, roundoff))
+	return false;
+    const auto normal = face.m_bRev ? -plane.zaxis : plane.zaxis;
+    if (!boolean_hulls_in_halfspace(other, plane.origin, normal, roundoff))
+	return false;
+
+    // Bound each retained loop by its lifted controls. A UV box
+    // transformed through a skew chart can reach across the hole.
+    const auto loop_bounds = [roundoff](const TrimmedFace &patch, ON_BoundingBox &box) {
+	AffinePlanarSurface map;
+	if (!affine_planar_surface_mapping(patch.m_face->SurfaceOf(), map, roundoff))
+	    return false;
+	for (int j = 0; j < patch.m_outerloop.Count(); ++j) {
+	    ON_NurbsCurve curve;
+	    if (!patch.m_outerloop[j]->GetNurbForm(curve))
+		return false;
+	    for (int k = 0; k < curve.CVCount(); ++k) {
+		ON_3dPoint uv;
+		if (!(curve.Weight(k) > 0.0) || !curve.GetCV(k, uv) ||
+		    !uv.IsValid() || !box.Set(map.PointAt(ON_2dPoint(uv)), true))
+		    return false;
+	    }
+	}
+	return box.IsValid();
+    };
+    ON_BoundingBox bounds;
+    if (!loop_bounds(original, bounds))
+	return false;
+    for (int i = 0; i < peers.Count(); ++i) {
+	const auto &peer = *peers[i];
+	if (peer.m_belong_to_final != TrimmedFace::BELONG)
+	    continue;
+	ON_BoundingBox box;
+	if (!loop_bounds(peer, box) || box.MinimumDistanceTo(bounds) <= INTERSECTION_TOL)
+	    return false;
+    }
+    return true;
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -38309,6 +38375,23 @@ get_evaluated_faces(
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_CLASSIFICATION,
 	    BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION);
 	throw;
+    }
+    if (operation == BOOLEAN_UNION && boolean_ssi_tolerance < INTERSECTION_TOL) {
+	for (int j = 0; j < coplanar_pairs.Count(); ++j) {
+	    const auto *pair = coplanar_pairs[j].m_face_index;
+	    const int index = pair[0], peer = pair[1] - face_count1;
+	    auto &pieces = trimmed_faces[index];
+	    auto &original = original_faces[index];
+	    if (!original || pieces.Count() < 2 || brep2->m_F[peer].LoopCount() < 2 ||
+		classification.m_prefer_second.count({index, peer}) ||
+		coplanar_face_peer_count(index, coplanar_pairs) != 1 ||
+		!whole_union_support(*original, pieces, *brep2, trimmed_faces[pair[1]]))
+		continue;
+	    clear_boolean_trimmed_faces(pieces);
+	    original->m_belong_to_final = TrimmedFace::BELONG;
+	    pieces.Append(original);
+	    original = nullptr;
+	}
     }
     if (classification.m_whole) {
 	for (int i = 0; i < trimmed_faces.Count(); ++i) {
@@ -58381,7 +58464,10 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const bool missing_junction = operation == BOOLEAN_UNION &&
 		error > BOOLEAN_REFINED_SSI_TOL && error <= INTERSECTION_TOL &&
 		boolean_missing_junction(*evaluated_brep, missing_side);
-	    const double endpoint_limit = prefer_planar && operation == BOOLEAN_UNION ?
+	    // A section filtered against a curved rim can sew both ends
+	    // of a narrow return to that rim. Revisit new displacements
+	    // at section precision while both operands are available.
+	    const double endpoint_limit = (prefer_planar || boolean_rim_contact) && operation == BOOLEAN_UNION ?
 		BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL;
 	    // Scaling separates an inset plane from a curved body's cap,
 	    // but endpoint repair can still move a clipped section back
